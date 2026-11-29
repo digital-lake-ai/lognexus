@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.6.3] - 2026-11-29
+
+### Summary
+A Token Shield hardening, telemetry ignore classification, active model catalog alignment, and v1.6.3 release (`#100`, PR `#101`, `#102`). Delivers `--protect-tokens=strict|types` mode selection with strict CLI parsing and transition notices (`#100`), migrates `.claude/settings.json` Token Shield rules to root-anchored `/` prefixes and monorepo `**/node_modules/**` coverage while removing dead `Grep(...)` rules and safely pruning legacy `1.6.0–1.6.2` managed rules (`#102`), adds `.rooignore`/`.codeiumignore`/`.aiderignore` and `.lognexus/**/*.jsonl` coverage to telemetry and Token Shield, aligns active model catalogs across CLI/MCP/plugin surfaces, and keeps `0` modifications to `src/mcp/tools.ts` for **TDQS Grade A in Security & Schema Integrity** with `"lognexusPolicy.minCriticalVersion": "0.0.0"`.
+
+### Added
+- **Opt-In `--protect-tokens=strict|types` Profile & Notices (`#100`, PR `#101`, `src/scaffold.ts`, `src/cli.ts`):**
+  - Added `--protect-tokens=types` allowing Claude Code to `Read` `.d.ts`/`.mts`/`.cts` declarations in `node_modules` via 12 granular deny rules (`Edit(**/node_modules/**)`, `.js`/`.mjs`/`.cjs`/`.map`/`.wasm`/`.node`, `.cache/**`, `.vite/**`, `.package-lock.json`, `.pnpm/lock.yaml`, `.yarn-state.yml`) while keeping IDE ignore files excluding `node_modules/`.
+  - Added strict lowercase CLI parsing (`strict` | `types`) with visible `strict -> types` / `types -> strict` transition notices and `GEMINI.md`-only advisory hints.
+- **Extended Ignore & JSONL Archive Coverage (`#102`, `src/telemetry/detector.ts`, `src/scaffold.ts`):**
+  - Classified `.rooignore`, `.codeiumignore`, and `.aiderignore` under `CONFIG_EXTENSIONS` (`"config"` category) in telemetry diff analysis.
+  - Added `.lognexus/**/*.jsonl` to `LOGNEXUS_GITIGNORE_ENTRIES`, `TOKEN_SHIELD_PATTERNS`, `CLAUDE_DENY_RULES`, and repository hygiene files.
+
+### Changed
+- **Token Shield Root Anchoring, Monorepo Coverage & Safe Legacy Pruning (`#102`, `src/scaffold.ts`, `.claude/settings.json`):**
+  - Migrated project-root `./` deny rules to `/` root-anchored rules (`Read(/package-lock.json)`, `Read(/.lognexus/**/*.jsonl)`, etc.), replaced `Read(./node_modules/**)` with monorepo-wide `Read(**/node_modules/**)` (and `**/node_modules/` for the 12 `types` rules), and removed the 4 dead `Grep(...)` entries.
+  - Added explicit `LEGACY_CLAUDE_MANAGED_RULES` pruning so `1.6.0–1.6.2 -> 1.6.3` migrations (`strict -> strict`, `strict -> types`, `types -> strict`) clean legacy managed rules while preserving custom user `./` rules such as `Read(./.env)`.
+- **Active Model Catalog & 7-Surface Release Sync (`#102`):**
+  - Aligned active model examples across `src/scaffold.ts`, `src/status.ts`, `src/mcp/prompts.ts`, `.lognexus/routing.md`, `README.md`, `commands/lognexus/*.md`, and `skills/lognexus/**` (`GPT-6.2 Astra`, `GPT-6.2 Sol`, `GPT-6 Luna`, `GLM-5.3`, `Qwen4 Max`, `Grok 4.7`, `DeepSeek V4-Pro`).
+  - Bumped all 7 version surfaces (`package.json`, `package-lock.json`, `.claude-plugin/plugin.json`, `server.json`, `pyproject.toml`, `python/lognexus_mcp/__init__.py`, `src/cli.ts`), `site/index.html`, `site/llms.txt`, and `docs/TELEMETRY_PRIVACY.md` to `1.6.3`.
+
+### Security
+- **TDQS Grade A in Security & Schema Integrity:**
+  - `0` modifications to `src/mcp/tools.ts`.
+  - `"lognexusPolicy.minCriticalVersion"` remains locked at `"0.0.0"`, PEP 639 fields in `pyproject.toml` remain intact, and `Policy Version: 2.0.0` remains strictly isolated.
+
 ## [1.6.2] - 2026-11-26
 
 ### Summary
