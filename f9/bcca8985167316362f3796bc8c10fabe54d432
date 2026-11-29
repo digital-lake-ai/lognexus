@@ -1,0 +1,49 @@
+{
+  "$schema": "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
+  "generator": "LogNexus",
+  "version": "1.6.2",
+  "timestamp": "2026-11-29T03:17:29.263Z",
+  "issue": {
+    "id": 102,
+    "title": "chore(release): v1.6.3 — Token Shield root anchoring, telemetry extensions & model catalog sync",
+    "tier": "tier-2"
+  },
+  "subtask": {
+    "id": "T4",
+    "title": "Sync plugin commands/skills model catalog and bump 7 version surfaces to 1.6.3",
+    "status": "completed",
+    "contract": {
+      "allowedFiles": [
+        "commands/lognexus/hunt.md",
+        "commands/lognexus/models.md",
+        "skills/lognexus/SKILL.md",
+        "skills/lognexus/references/model-routing.md",
+        "skills/lognexus/references/artifact-envelopes.md",
+        "package.json",
+        "package-lock.json",
+        ".claude-plugin/plugin.json",
+        "server.json",
+        "pyproject.toml",
+        "python/lognexus_mcp/__init__.py",
+        "src/cli.ts",
+        "CHANGELOG.md"
+      ],
+      "forbiddenFiles": [
+        "src/mcp/tools.ts"
+      ],
+      "decisionBudget": "narrow",
+      "verificationCmd": "npm run version:check && npm run lint",
+      "assignee": "google/gemini-4-hydrogen-high (antigravity)",
+      "isolation": "swarm",
+      "swarmWorkers": 1
+    },
+    "durationSec": 58
+  },
+  "tier": "tier-2",
+  "tierExplicit": false,
+  "author": "google/gemini-4-hydrogen-high (antigravity)",
+  "swarm": {
+    "workers": 1,
+    "posts": 4
+  }
+}
