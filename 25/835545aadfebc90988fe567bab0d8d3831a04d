@@ -1,0 +1,40 @@
+{
+  "$schema": "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
+  "generator": "LogNexus",
+  "version": "1.6.2",
+  "timestamp": "2026-11-29T02:20:37.949Z",
+  "issue": {
+    "id": 100,
+    "title": "feat(scaffold): add granular --protect-tokens=types profile alongside strict default",
+    "tier": "tier-2"
+  },
+  "subtask": {
+    "id": "T1",
+    "title": "Implement Token Shield strict and types profiles in scaffold",
+    "status": "completed",
+    "contract": {
+      "allowedFiles": [
+        "src/scaffold.ts",
+        "tests/scaffold.test.ts"
+      ],
+      "forbiddenFiles": [
+        "src/mcp/tools.ts",
+        "package.json",
+        "CHANGELOG.md"
+      ],
+      "decisionBudget": "narrow",
+      "verificationCmd": "npx vitest run tests/scaffold.test.ts",
+      "assignee": "google/gemini-4-hydrogen-high (antigravity)",
+      "isolation": "swarm",
+      "swarmWorkers": 1
+    },
+    "durationSec": 75
+  },
+  "tier": "tier-2",
+  "tierExplicit": false,
+  "author": "google/gemini-4-hydrogen-high (antigravity)",
+  "swarm": {
+    "workers": 1,
+    "posts": 1
+  }
+}
