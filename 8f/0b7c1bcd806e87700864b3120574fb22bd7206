@@ -1,0 +1,39 @@
+{
+  "$schema": "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
+  "generator": "LogNexus",
+  "version": "1.6.2",
+  "timestamp": "2026-11-29T03:21:16.245Z",
+  "issue": {
+    "id": 102,
+    "title": "chore(release): v1.6.3 — Token Shield root anchoring, telemetry extensions & model catalog sync",
+    "tier": "tier-3"
+  },
+  "subtask": {
+    "id": "T5",
+    "title": "Sync static SEO hub and privacy docs to v1.6.3",
+    "status": "completed",
+    "contract": {
+      "allowedFiles": [
+        "site/index.html",
+        "site/llms.txt",
+        "docs/TELEMETRY_PRIVACY.md"
+      ],
+      "forbiddenFiles": [
+        "src/mcp/tools.ts"
+      ],
+      "decisionBudget": "narrow",
+      "verificationCmd": "npm run version:check && npm run lint && npm test && npm run build",
+      "assignee": "google/gemini-4-hydrogen-high (antigravity)",
+      "isolation": "swarm",
+      "swarmWorkers": 1
+    },
+    "durationSec": 219
+  },
+  "tier": "tier-2",
+  "tierExplicit": false,
+  "author": "google/gemini-4-hydrogen-high (antigravity)",
+  "swarm": {
+    "workers": 1,
+    "posts": 5
+  }
+}
