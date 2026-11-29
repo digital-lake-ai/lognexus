@@ -16,7 +16,7 @@ import {
   pushNotes,
   searchNotesMemory,
 } from "./notes/notes.js";
-import { initProject } from "./scaffold.js";
+import { initProject, parseTokenShieldMode, type TokenShieldMode } from "./scaffold.js";
 import {
   generateContextHandoff,
   renderCompactDispatchPrompt,
@@ -164,7 +164,8 @@ function printUsage() {
 
 Commands:
   init         Scaffold .lognexus/ configuration and rules in current repository
-               (--protect-tokens) also writes multi-model token-ignore files
+               (--protect-tokens[=strict|types]) also writes multi-model token-ignore files
+               (strict default; types applies only to Claude Code .claude/settings.json)
                (--enable-telemetry | --no-telemetry | --disable-telemetry) set local telemetry choice
   doctor [--mcp]  Check Git, GitHub CLI, rules/policy health, and optional --mcp client configs
   status       Inspect current branch, active issue, and recommended tier
@@ -271,19 +272,43 @@ Examples:
 async function handleInit(args: string[] = []) {
   printHeader();
 
-  let protectTokens = false;
+  let protectTokens: TokenShieldMode | undefined;
   let enableTelemetryFlag = false;
   let disableTelemetryFlag = false;
 
-  for (const arg of args) {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
     if (arg === "--protect-tokens") {
-      protectTokens = true;
+      const nextArg = args[i + 1];
+      if (nextArg !== undefined && !nextArg.startsWith("-")) {
+        console.error(
+          `[ERROR] Unexpected positional argument '${nextArg}' after --protect-tokens. Pass --protect-tokens=strict or --protect-tokens=types.\n`,
+        );
+        printUsage();
+        process.exit(1);
+      }
+      protectTokens = "strict";
+    } else if (arg.startsWith("--protect-tokens=")) {
+      const rawMode = arg.slice("--protect-tokens=".length);
+      const parsedMode = parseTokenShieldMode(rawMode);
+      if (parsedMode === null) {
+        console.error(
+          `[ERROR] Invalid --protect-tokens mode '${rawMode}'. Expected 'strict' or 'types'.\n`,
+        );
+        printUsage();
+        process.exit(1);
+      }
+      protectTokens = parsedMode;
     } else if (arg === "--enable-telemetry") {
       enableTelemetryFlag = true;
     } else if (arg === "--no-telemetry" || arg === "--disable-telemetry") {
       disableTelemetryFlag = true;
     } else if (arg.startsWith("-")) {
       console.error(`[ERROR] Unknown init option: ${arg}\n`);
+      printUsage();
+      process.exit(1);
+    } else {
+      console.error(`[ERROR] Unexpected argument for init: ${arg}\n`);
       printUsage();
       process.exit(1);
     }
@@ -298,7 +323,7 @@ async function handleInit(args: string[] = []) {
 
   console.log("Initializing LogNexus in current repository...\n");
   const cwd = process.cwd();
-  const res = initProject(cwd, { protectTokens });
+  const res = initProject(cwd, { protectTokens: protectTokens ?? false });
 
   if (res.created.length > 0) {
     console.log("Created files:");
@@ -312,6 +337,22 @@ async function handleInit(args: string[] = []) {
     for (const f of res.skipped) {
       console.log(`  [.] ${f}`);
     }
+  }
+
+  if (res.tokenShieldModeChange) {
+    console.log(
+      `[NOTICE] Claude Code Token Shield mode transitioned: ${res.tokenShieldModeChange.from} -> ${res.tokenShieldModeChange.to} (.claude/settings.json).`,
+    );
+  }
+
+  if (
+    protectTokens === "types" &&
+    !res.created.includes(".claude/settings.json") &&
+    !res.skipped.includes(".claude/settings.json")
+  ) {
+    console.log(
+      "[NOTICE] --protect-tokens=types applies only to Claude Code (.claude/settings.json), which was not detected; IDE ignore files keep node_modules/ excluded.",
+    );
   }
 
   if (enableTelemetryFlag) {

@@ -3,7 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parseRoutingConfigContent } from "../src/routing/profile.js";
-import { initProject, LOGNEXUS_GITIGNORE_ENTRIES } from "../src/scaffold.js";
+import {
+  CLAUDE_DENY_RULES,
+  CLAUDE_NODE_MODULES_TYPES_RULES,
+  initProject,
+  LOGNEXUS_GITIGNORE_ENTRIES,
+  parseTokenShieldMode,
+} from "../src/scaffold.js";
 
 describe("initProject", () => {
   let tempDir: string;
@@ -264,5 +270,147 @@ describe("initProject token shield (--protect-tokens)", () => {
     expect(settings.permissions.deny).toContain("Read(./.env)");
     expect(settings.permissions.deny).toContain("Read(./package-lock.json)");
     expect(new Set(settings.permissions.deny).size).toBe(settings.permissions.deny.length);
+  });
+
+  it("produces identical strict output for protectTokens: true and protectTokens: 'strict'", () => {
+    const dirBool = mkdtempSync(join(tmpdir(), "lognexus-ts-bool-"));
+    const dirStrict = mkdtempSync(join(tmpdir(), "lognexus-ts-strict-"));
+    try {
+      initProject(dirBool, { protectTokens: true });
+      initProject(dirStrict, { protectTokens: "strict" });
+
+      for (const rel of [
+        ".geminiignore",
+        ".aiexclude",
+        ".cursorignore",
+        join(".claude", "settings.json"),
+      ]) {
+        expect(readFileSync(join(dirStrict, rel), "utf8")).toBe(
+          readFileSync(join(dirBool, rel), "utf8"),
+        );
+      }
+
+      const settings = JSON.parse(
+        readFileSync(join(dirStrict, ".claude", "settings.json"), "utf8"),
+      ) as { permissions: { deny: string[] } };
+      expect(settings.permissions.deny).toEqual([...CLAUDE_DENY_RULES]);
+    } finally {
+      rmSync(dirBool, { recursive: true, force: true });
+      rmSync(dirStrict, { recursive: true, force: true });
+    }
+  });
+
+  it("applies types mode by omitting Read(./node_modules/**), adding all 12 types rules, and keeping IDE ignores untouched", () => {
+    const res = initProject(tempDir, { protectTokens: "types" });
+
+    expect(res.created).toContain(".claude/settings.json");
+    expect(res.tokenShieldModeChange).toBeUndefined();
+
+    const settings = JSON.parse(
+      readFileSync(join(tempDir, ".claude", "settings.json"), "utf8"),
+    ) as { permissions: { deny: string[] } };
+    expect(settings.permissions.deny).not.toContain("Read(./node_modules/**)");
+    for (const rule of CLAUDE_NODE_MODULES_TYPES_RULES) {
+      expect(settings.permissions.deny).toContain(rule);
+    }
+    expect(settings.permissions.deny).toContain("Read(./package-lock.json)");
+    expect(settings.permissions.deny).toContain("Grep(./package-lock.json)");
+    expect(settings.permissions.deny).toContain("Read(./dist/**)");
+
+    for (const file of [".geminiignore", ".aiexclude", ".cursorignore"]) {
+      const content = readFileSync(join(tempDir, file), "utf8");
+      expect(content.split(/\r?\n/).map((l) => l.trim())).toContain("node_modules/");
+    }
+  });
+
+  it("never blocks .d.ts / .ts / .mts / .cts declarations in CLAUDE_NODE_MODULES_TYPES_RULES", () => {
+    expect(CLAUDE_NODE_MODULES_TYPES_RULES).toHaveLength(12);
+    for (const rule of CLAUDE_NODE_MODULES_TYPES_RULES) {
+      expect(rule.endsWith(".ts)")).toBe(false);
+      expect(rule.endsWith(".mts)")).toBe(false);
+      expect(rule.endsWith(".cts)")).toBe(false);
+    }
+  });
+
+  it("supports round-trip transitions strict -> types -> strict while preserving custom rules", () => {
+    mkdirSync(join(tempDir, ".claude"), { recursive: true });
+    writeFileSync(
+      join(tempDir, ".claude", "settings.json"),
+      JSON.stringify({ permissions: { deny: ["Read(./.env)"] } }, null, 2),
+      "utf8",
+    );
+
+    const first = initProject(tempDir, { protectTokens: "strict" });
+    expect(first.tokenShieldModeChange).toBeUndefined();
+
+    const toTypes = initProject(tempDir, { protectTokens: "types" });
+    expect(toTypes.created).toContain(".claude/settings.json");
+    expect(toTypes.tokenShieldModeChange).toEqual({ from: "strict", to: "types" });
+
+    let settings = JSON.parse(readFileSync(join(tempDir, ".claude", "settings.json"), "utf8")) as {
+      permissions: { deny: string[] };
+    };
+    expect(settings.permissions.deny).toContain("Read(./.env)");
+    expect(settings.permissions.deny).not.toContain("Read(./node_modules/**)");
+    for (const rule of CLAUDE_NODE_MODULES_TYPES_RULES) {
+      expect(settings.permissions.deny).toContain(rule);
+    }
+
+    const typesIdempotent = initProject(tempDir, { protectTokens: "types" });
+    expect(typesIdempotent.skipped).toContain(".claude/settings.json");
+    expect(typesIdempotent.tokenShieldModeChange).toBeUndefined();
+
+    const toStrict = initProject(tempDir, { protectTokens: "strict" });
+    expect(toStrict.created).toContain(".claude/settings.json");
+    expect(toStrict.tokenShieldModeChange).toEqual({ from: "types", to: "strict" });
+
+    settings = JSON.parse(readFileSync(join(tempDir, ".claude", "settings.json"), "utf8")) as {
+      permissions: { deny: string[] };
+    };
+    expect(settings.permissions.deny).toContain("Read(./.env)");
+    expect(settings.permissions.deny).toContain("Read(./node_modules/**)");
+
+    const strictIdempotent = initProject(tempDir, { protectTokens: "strict" });
+    expect(strictIdempotent.skipped).toContain(".claude/settings.json");
+    expect(strictIdempotent.tokenShieldModeChange).toBeUndefined();
+  });
+
+  it("updates .claude/settings.json when deny length matches target length but content differs", () => {
+    mkdirSync(join(tempDir, ".claude"), { recursive: true });
+    // Construct a deny list whose length equals target types length, yet still contains
+    // Read(./node_modules/**) and omits the last rule of CLAUDE_NODE_MODULES_TYPES_RULES.
+    const typesWithoutLast = CLAUDE_NODE_MODULES_TYPES_RULES.slice(0, -1);
+    const sameLengthDifferentContent = [
+      "Read(./node_modules/**)",
+      ...CLAUDE_DENY_RULES.filter((r) => r !== "Read(./node_modules/**)"),
+      ...typesWithoutLast,
+    ];
+    writeFileSync(
+      join(tempDir, ".claude", "settings.json"),
+      JSON.stringify({ permissions: { deny: sameLengthDifferentContent } }, null, 2),
+      "utf8",
+    );
+
+    const res = initProject(tempDir, { protectTokens: "types" });
+    expect(res.created).toContain(".claude/settings.json");
+    expect(res.tokenShieldModeChange).toEqual({ from: "strict", to: "types" });
+
+    const settings = JSON.parse(
+      readFileSync(join(tempDir, ".claude", "settings.json"), "utf8"),
+    ) as { permissions: { deny: string[] } };
+    expect(settings.permissions.deny).not.toContain("Read(./node_modules/**)");
+    expect(settings.permissions.deny).toContain(
+      CLAUDE_NODE_MODULES_TYPES_RULES[CLAUDE_NODE_MODULES_TYPES_RULES.length - 1],
+    );
+  });
+
+  it("parses token shield modes strictly", () => {
+    expect(parseTokenShieldMode("strict")).toBe("strict");
+    expect(parseTokenShieldMode("types")).toBe("types");
+    expect(parseTokenShieldMode("STRICT")).toBeNull();
+    expect(parseTokenShieldMode("TYPES")).toBeNull();
+    expect(parseTokenShieldMode(" strict")).toBeNull();
+    expect(parseTokenShieldMode("")).toBeNull();
+    expect(parseTokenShieldMode("loose")).toBeNull();
   });
 });

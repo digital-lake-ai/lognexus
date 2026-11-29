@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hasStandaloneHelpFlag, main } from "../src/cli.js";
 import { attachNote } from "../src/notes/notes.js";
+import { CLAUDE_NODE_MODULES_TYPES_RULES } from "../src/scaffold.js";
 
 describe("Universal CLI --help handling", () => {
   let tempDir: string;
@@ -327,5 +328,123 @@ describe("Universal CLI --help handling", () => {
     expect(lines.length).toBe(1);
     const parsed = JSON.parse(lines[0]) as { subject: string };
     expect(parsed.subject).toContain("feat(#82/T1): add sample");
+  });
+});
+
+describe("CLI init --protect-tokens parsing and notices", () => {
+  let tempDir: string;
+  let originalCwd: string;
+  let originalExitCode: typeof process.exitCode;
+
+  beforeEach(() => {
+    originalCwd = process.cwd();
+    originalExitCode = process.exitCode;
+    tempDir = mkdtempSync(join(tmpdir(), "lognexus-cli-init-"));
+    process.chdir(tempDir);
+  });
+
+  afterEach(() => {
+    process.chdir(originalCwd);
+    process.exitCode = originalExitCode;
+    vi.restoreAllMocks();
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it("supports bare --protect-tokens and --protect-tokens=strict as strict mode", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const exitSpy = vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
+      throw new Error(`EXIT:${code ?? 0}`);
+    }) as never);
+
+    await main(["init", "--protect-tokens"]);
+    expect(exitSpy).not.toHaveBeenCalled();
+
+    const settingsBare = JSON.parse(
+      readFileSync(join(tempDir, ".claude", "settings.json"), "utf8"),
+    ) as { permissions: { deny: string[] } };
+    expect(settingsBare.permissions.deny).toContain("Read(./node_modules/**)");
+
+    const strictDir = mkdtempSync(join(tmpdir(), "lognexus-cli-init-strict-"));
+    try {
+      process.chdir(strictDir);
+      await main(["init", "--protect-tokens=strict"]);
+      expect(exitSpy).not.toHaveBeenCalled();
+
+      const settingsExplicit = JSON.parse(
+        readFileSync(join(strictDir, ".claude", "settings.json"), "utf8"),
+      ) as { permissions: { deny: string[] } };
+      expect(settingsExplicit.permissions.deny).toEqual(settingsBare.permissions.deny);
+    } finally {
+      process.chdir(tempDir);
+      rmSync(strictDir, { recursive: true, force: true });
+    }
+  });
+
+  it("supports --protect-tokens=types and emits visible mode transition notices", async () => {
+    const logs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((...parts: unknown[]) => {
+      logs.push(parts.map(String).join(" "));
+    });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
+      throw new Error(`EXIT:${code ?? 0}`);
+    }) as never);
+
+    await main(["init", "--protect-tokens=strict"]);
+    logs.length = 0;
+
+    await main(["init", "--protect-tokens=types"]);
+    expect(logs.join("\n")).toContain("strict -> types");
+
+    const settingsTypes = JSON.parse(
+      readFileSync(join(tempDir, ".claude", "settings.json"), "utf8"),
+    ) as { permissions: { deny: string[] } };
+    expect(settingsTypes.permissions.deny).not.toContain("Read(./node_modules/**)");
+    for (const rule of CLAUDE_NODE_MODULES_TYPES_RULES) {
+      expect(settingsTypes.permissions.deny).toContain(rule);
+    }
+
+    logs.length = 0;
+    await main(["init", "--protect-tokens=strict"]);
+    expect(logs.join("\n")).toContain("types -> strict");
+  });
+
+  it.each([
+    [["init", "--protect-tokens=TYPES"], "Invalid --protect-tokens mode 'TYPES'"],
+    [["init", "--protect-tokens=foo"], "Invalid --protect-tokens mode 'foo'"],
+    [["init", "--protect-tokens="], "Invalid --protect-tokens mode ''"],
+    [["init", "--protect-tokens", "types"], "--protect-tokens=strict or --protect-tokens=types"],
+    [["init", "types"], "Unexpected argument for init: types"],
+  ])("rejects invalid arguments %j with EXIT:1", async (argv, expectedError) => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const errors: string[] = [];
+    vi.spyOn(console, "error").mockImplementation((...parts: unknown[]) => {
+      errors.push(parts.map(String).join(" "));
+    });
+    vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
+      throw new Error(`EXIT:${code ?? 0}`);
+    }) as never);
+
+    await expect(main(argv)).rejects.toThrow("EXIT:1");
+    expect(errors.join("\n")).toContain(expectedError);
+  });
+
+  it("emits a visible notice when --protect-tokens=types runs in a GEMINI.md-only workspace", async () => {
+    writeFileSync(join(tempDir, "GEMINI.md"), "# rules\n", "utf8");
+    const logs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((...parts: unknown[]) => {
+      logs.push(parts.map(String).join(" "));
+    });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
+      throw new Error(`EXIT:${code ?? 0}`);
+    }) as never);
+
+    await main(["init", "--protect-tokens=types"]);
+
+    expect(existsSync(join(tempDir, ".claude", "settings.json"))).toBe(false);
+    expect(logs.join("\n")).toContain("applies only to Claude Code (.claude/settings.json)");
+    expect(logs.join("\n")).toContain("node_modules/");
   });
 });

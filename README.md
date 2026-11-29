@@ -71,7 +71,7 @@ Issues (Why & Goals) ──▶ Branches (Task Scopes) ──▶ Commits (Context
 - **Journey Timeline & Review Gate Audit:** Reconstructs the complete branch journey into structured PR descriptions (`lognexus timeline --pr-body`) and programmatically audits review gate separation (`lognexus audit`) under `.lognexus/policy.json` profiles (`default`, `incremental`, `strict`) with a hardcoded review-gate error floor.
 - **Hidden Metadata Envelopes:** HTML comments preserve machine-parseable state (`<!-- lognexus: kind: state ... -->`) without cluttering human-readable markdown.
 - **Scaffolding & Health CLI (`@digital-lake/lognexus`):** Lightweight CLI for repository scaffolding (`init`), health diagnostics (`doctor`), and real-time status inspection (`status`).
-- **Optional Multi-Model Token Shield (`init --protect-tokens`):** Opt-in, zero-runtime-overhead workspace hygiene flag that scaffolds official context-exclusion and read-deny rules (`.geminiignore`, `.aiexclude`, `.cursorignore`, `.claude/settings.json` covering `node_modules/**`, lockfiles, `dist/**`, `dist-pypi/**`, `.next/**`, `.venv/**`, `__pycache__/**`, `.rooignore`, `.codeiumignore`, `.aiderignore`) tailored to the agent ecosystems detected in your repository—preventing accidental token leakage on lockfiles and build artifacts, translating directly into lower context costs without touching the MCP server.
+- **Optional Multi-Model Token Shield (`init --protect-tokens[=strict|types]`):** Opt-in, zero-runtime-overhead workspace hygiene flag that scaffolds official context-exclusion and read-deny rules (`.geminiignore`, `.aiexclude`, `.cursorignore`, `.claude/settings.json` covering `node_modules/**`, lockfiles, `dist/**`, `dist-pypi/**`, `.next/**`, `.venv/**`, `__pycache__/**`, `.rooignore`, `.codeiumignore`, `.aiderignore`) tailored to the agent ecosystems detected in your repository—preventing accidental token leakage on lockfiles and build artifacts without touching the MCP server. Supports `strict` (default) and opt-in `types` (allows Claude Code to `Read` `.d.ts`/`.mts`/`.cts` declarations in `node_modules` while still denying JS/WASM/binary/cache/lockfiles and keeping IDE ignore files excluding `node_modules/`).
 
 ---
 
@@ -165,12 +165,23 @@ npx @digital-lake/lognexus init
 
 # Optional: scaffold official multi-model context-exclusion rules (zero runtime overhead)
 # to prevent agents from burning tokens on lockfiles or build directories:
-npx @digital-lake/lognexus init --protect-tokens
+npx @digital-lake/lognexus init --protect-tokens         # strict mode (default)
+npx @digital-lake/lognexus init --protect-tokens=strict  # explicit strict mode
+npx @digital-lake/lognexus init --protect-tokens=types   # opt-in Claude Code .d.ts profile
 
 # Optional: pre-seal local telemetry consent in an interactive human terminal
 npx @digital-lake/lognexus init --enable-telemetry
 npx @digital-lake/lognexus init --no-telemetry
 ```
+
+#### Token Shield Profiles & Boundaries (`strict` vs `types`)
+- **`strict` (default):** Denies `Read(./node_modules/**)` in `.claude/settings.json` and excludes `node_modules/` in all IDE ignore files.
+- **`types` (opt-in):** Replaces `Read(./node_modules/**)` in `.claude/settings.json` with 12 granular deny rules (`Edit(./node_modules/**)`, `.js`/`.mjs`/`.cjs`/`.map`/`.wasm`/`.node`, `.cache/**`, `.vite/**`, `.package-lock.json`, `.pnpm/lock.yaml`, `.yarn-state.yml`), permitting Claude Code to `Read` `.d.ts` declarations when needed. Transitions between `strict` and `types` preserve user custom rules.
+- **Operational boundaries of `types` mode:**
+  1. **Claude Code only:** `types` applies ONLY to `.claude/settings.json`. `.geminiignore`, `.aiexclude`, `.cursorignore`, `.rooignore`, `.codeiumignore`, and `.aiderignore` keep `node_modules/` excluded so IDE indexers do not thrash.
+  2. **Residual `Grep` risk inside `node_modules`:** Claude Code evaluates `Read` deny rules on searched paths/directories, so `Grep` inside `node_modules/<pkg>` can still match minified bundles. Inspect the package's `package.json` `types` entry and `Read` the `.d.ts` file directly instead of grepping `node_modules/`.
+  3. **Real `Bash` behavior:** Claude Code applies deny rules to recognized file commands (`cat`, `head`, `tail`, `sed`, `tee`) and shell redirections, whereas `grep -r` from a parent directory or Node/Python subprocesses bypass file-read deny rules without OS-level sandboxing.
+  4. **Scope precedence:** A `Read(./node_modules/**)` deny rule in user settings, managed settings, or `.claude/settings.local.json` overrides project-level `types` mode.
 
 Verify your environment anytime (including multi-manifest SemVer drift checks and MCP client configuration health across Claude Desktop, Cursor, Google Antigravity `~/.gemini/config/mcp_config.json` & `.agents/mcp_config.json`, `~/.cursor/mcp.json`, and `~/.claude.json`):
 ```bash
