@@ -1,0 +1,41 @@
+{
+  "$schema": "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
+  "generator": "LogNexus",
+  "version": "1.6.2",
+  "timestamp": "2026-11-29T03:16:18.819Z",
+  "issue": {
+    "id": 102,
+    "title": "chore(release): v1.6.3 — Token Shield root anchoring, telemetry extensions & model catalog sync",
+    "tier": "tier-2"
+  },
+  "subtask": {
+    "id": "T3",
+    "title": "Sync active model catalog across status, MCP prompts, routing and README",
+    "status": "completed",
+    "contract": {
+      "allowedFiles": [
+        "src/status.ts",
+        "src/mcp/prompts.ts",
+        ".lognexus/routing.md",
+        "README.md",
+        "tests/mcp.test.ts"
+      ],
+      "forbiddenFiles": [
+        "src/mcp/tools.ts"
+      ],
+      "decisionBudget": "narrow",
+      "verificationCmd": "npx vitest run tests/mcp.test.ts tests/status.test.ts",
+      "assignee": "google/gemini-4-hydrogen-high (antigravity)",
+      "isolation": "swarm",
+      "swarmWorkers": 1
+    },
+    "durationSec": 84
+  },
+  "tier": "tier-2",
+  "tierExplicit": false,
+  "author": "google/gemini-4-hydrogen-high (antigravity)",
+  "swarm": {
+    "workers": 1,
+    "posts": 3
+  }
+}
