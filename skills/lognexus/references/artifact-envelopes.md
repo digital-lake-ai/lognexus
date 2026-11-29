@@ -107,7 +107,7 @@ Use review snapshot fields on PR-body `history` envelopes so agents can determin
 - **Issue/PR numbers:** bare integers, no `#` prefix — e.g., `issue: 42` not `issue: #42`.
 - **Branch names:** full branch name — e.g., `branch: issue/42-auth-middleware`.
 - **Timestamps:** ISO 8601 with timezone — e.g., `2026-03-14T12:00:00Z`.
-- **`updated_by`:** normalized like the signature body without the role prefix — e.g., `openai/gpt-5.4 (codex, effort: high)`.
+- **`updated_by`:** normalized like the signature body without the role prefix — e.g., `openai/gpt-6.2-sol (codex, effort: high)`.
 - **`edit_kind`:** use `correction` for factual or signature fixes, `amendment` for clarifications that preserve the original event, `rewrite` for substantial in-place rewrites, and `cosmetic` only when recording a non-semantic cleanup intentionally.
 - **Amendment/supersession references:** use the same `<artifact-location>#<kind>` format for `amends`, `supersedes`, and `superseded_by`.
 - **Supersession references:** `<artifact-location>#<kind>` - e.g., `issue/42#state` or `pr/55#verification`. See Section 3 for resolution.

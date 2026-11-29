@@ -34,3 +34,4 @@ playwright-report/
 test-results/
 target/
 .lognexus/*.json
+.lognexus/**/*.jsonl

@@ -82,9 +82,9 @@ const CONTRACT_FORMAT = `### Contract
 
 const TIER_TABLE = `| Tier | Role | Example models | Typical work |
 | --- | --- | --- | --- |
-| tier-1 | Reasoning, architecture, review | Claude Fable 5.2 / Opus 5.5, OpenAI GPT-6.2 Astra / o3, Gemini 4 Carbon / Argon / Neon (Gemini Pro), DeepSeek R1 | Issue decomposition, architectural decisions, review gate |
-| tier-2 | Large-context discovery and triage | Claude Sonnet 5.5, OpenAI GPT-6.2 Sol / GPT-5.4, Gemini 4 Hydrogen / Pro (1M), DeepSeek V3 | Repository exploration, discovery triage |
-| tier-3 | Scoped execution | Claude Haiku 5.5, OpenAI GPT-6 Luna / codex-mini / GPT-4o-mini, Gemini Flash, DeepSeek Chat | Single-contract subtasks, atomic commits |`;
+| tier-1 | Reasoning, architecture, review | Claude Fable 5.2 / Opus 5.5, OpenAI GPT-6.2 Astra / GPT-6-Cyber, Gemini 4 Carbon / Argon / Neon (Gemini Pro), DeepSeek R1 / V4-Pro, Grok 4.7, GLM-5.3, Qwen4 Max | Issue decomposition, architectural decisions, review gate |
+| tier-2 | Large-context discovery and triage | Claude Sonnet 5.5, OpenAI GPT-6.2 Sol / Codex, Gemini 4 Hydrogen / Pro (1M), DeepSeek V3 | Repository exploration, discovery triage |
+| tier-3 | Scoped execution | Claude Haiku 5.5, OpenAI GPT-6 Luna / codex-mini, Gemini Flash, DeepSeek V4.1-Flash / Chat | Single-contract subtasks, atomic commits |`;
 
 export function listMcpPrompts(): PromptDefinition[] {
   return PROMPT_DEFINITIONS;
