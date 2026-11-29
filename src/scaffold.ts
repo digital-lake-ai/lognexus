@@ -2,9 +2,17 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type AgentEcosystemId, detectAgentEcosystems } from "./routing/profile.js";
 
+export type TokenShieldMode = "strict" | "types";
+
+export interface TokenShieldModeChange {
+  from: TokenShieldMode;
+  to: TokenShieldMode;
+}
+
 export interface InitResult {
   created: string[];
   skipped: string[];
+  tokenShieldModeChange?: TokenShieldModeChange;
 }
 
 export const DEFAULT_ROUTING_TEMPLATE = `# Model-Tier Routing Configuration
@@ -49,7 +57,13 @@ export const LOGNEXUS_GITIGNORE_ENTRIES = [
 const GITIGNORE_HEADER = "# LogNexus ephemeral runtime state";
 
 export interface InitOptions {
-  protectTokens?: boolean;
+  protectTokens?: boolean | TokenShieldMode;
+}
+
+/** Parses a CLI `--protect-tokens` mode value using strict lowercase matching. */
+export function parseTokenShieldMode(raw: string): TokenShieldMode | null {
+  if (raw === "strict" || raw === "types") return raw;
+  return null;
 }
 
 export const TOKEN_SHIELD_PATTERNS = [
@@ -133,6 +147,25 @@ export const CLAUDE_DENY_RULES = [
   "Read(./.lognexus/*.json)",
 ] as const;
 
+const STRICT_NODE_MODULES_RULE = "Read(./node_modules/**)";
+
+export const CLAUDE_NODE_MODULES_TYPES_RULES = [
+  "Edit(./node_modules/**)",
+  "Read(./node_modules/**/*.js)",
+  "Read(./node_modules/**/*.mjs)",
+  "Read(./node_modules/**/*.cjs)",
+  "Read(./node_modules/**/*.map)",
+  "Read(./node_modules/**/*.wasm)",
+  "Read(./node_modules/**/*.node)",
+  "Read(./node_modules/.cache/**)",
+  "Read(./node_modules/.vite/**)",
+  "Read(./node_modules/.package-lock.json)",
+  "Read(./node_modules/.pnpm/lock.yaml)",
+  "Read(./node_modules/.yarn-state.yml)",
+] as const;
+
+const TYPES_RULE_SET = new Set<string>(CLAUDE_NODE_MODULES_TYPES_RULES);
+
 function ensureGitignore(targetDir: string, result: InitResult): void {
   const gitignorePath = join(targetDir, ".gitignore");
 
@@ -198,25 +231,50 @@ interface ClaudeSettings {
   [key: string]: unknown;
 }
 
-function mergeDenyRules(settings: ClaudeSettings): string[] {
+function detectTokenShieldMode(existingDeny: string[]): TokenShieldMode | null {
+  if (existingDeny.includes(STRICT_NODE_MODULES_RULE)) return "strict";
+  if (existingDeny.some((rule) => TYPES_RULE_SET.has(rule))) return "types";
+  return null;
+}
+
+function resolveTargetDenyRules(mode: TokenShieldMode): string[] {
+  if (mode === "types") {
+    return [
+      ...CLAUDE_DENY_RULES.filter((rule) => rule !== STRICT_NODE_MODULES_RULE),
+      ...CLAUDE_NODE_MODULES_TYPES_RULES,
+    ];
+  }
+  return [...CLAUDE_DENY_RULES];
+}
+
+function mergeDenyRules(settings: ClaudeSettings, mode: TokenShieldMode): string[] {
   const permissions = settings.permissions ?? {};
-  const existing = Array.isArray(permissions.deny) ? (permissions.deny as unknown[]) : [];
-  const merged = [...existing];
-  for (const rule of CLAUDE_DENY_RULES) {
+  const existing = Array.isArray(permissions.deny)
+    ? (permissions.deny as unknown[]).map(String)
+    : [];
+  const base =
+    mode === "types" ? existing.filter((rule) => rule !== STRICT_NODE_MODULES_RULE) : [...existing];
+
+  const merged = [...base];
+  for (const rule of resolveTargetDenyRules(mode)) {
     if (!merged.includes(rule)) merged.push(rule);
   }
-  return merged.map(String);
+  return merged;
 }
 
 /** Adds read-deny rules for lockfiles and build output to `.claude/settings.json`. */
-function ensureClaudeDenySettings(targetDir: string, result: InitResult): void {
+function ensureClaudeDenySettings(
+  targetDir: string,
+  result: InitResult,
+  mode: TokenShieldMode,
+): void {
   const claudeDir = join(targetDir, ".claude");
   const settingsPath = join(claudeDir, "settings.json");
   const relativePath = ".claude/settings.json";
 
   if (!existsSync(settingsPath)) {
     mkdirSync(claudeDir, { recursive: true });
-    const payload = { permissions: { deny: [...CLAUDE_DENY_RULES] } };
+    const payload = { permissions: { deny: resolveTargetDenyRules(mode) } };
     writeFileSync(
       settingsPath,
       `${JSON.stringify(payload, null, 2)}
@@ -241,9 +299,14 @@ function ensureClaudeDenySettings(targetDir: string, result: InitResult): void {
   }
 
   const settings = parsed as ClaudeSettings;
-  const deny = mergeDenyRules(settings);
   const current = settings.permissions?.deny;
-  const alreadyPresent = Array.isArray(current) && deny.length === current.length;
+  const existingDeny = Array.isArray(current) ? current.map(String) : [];
+  const previousMode = detectTokenShieldMode(existingDeny);
+  const deny = mergeDenyRules(settings, mode);
+  const alreadyPresent =
+    Array.isArray(current) &&
+    deny.length === current.length &&
+    deny.every((rule, i) => String(current[i]) === rule);
   if (alreadyPresent) {
     result.skipped.push(relativePath);
     return;
@@ -258,6 +321,9 @@ function ensureClaudeDenySettings(targetDir: string, result: InitResult): void {
     "utf8",
   );
   result.created.push(relativePath);
+  if (previousMode !== null && previousMode !== mode) {
+    result.tokenShieldModeChange = { from: previousMode, to: mode };
+  }
 }
 
 /**
@@ -265,7 +331,7 @@ function ensureClaudeDenySettings(targetDir: string, result: InitResult): void {
  * matching exclusion files. A greenfield repository gets the universal core so the
  * protection is in place before any agent marker appears.
  */
-function scaffoldTokenShield(targetDir: string, result: InitResult): void {
+function scaffoldTokenShield(targetDir: string, result: InitResult, mode: TokenShieldMode): void {
   const detectedSet = new Set<AgentEcosystemId>(detectAgentEcosystems(targetDir).all);
   const gemini = detectedSet.has("antigravity");
   const claude = detectedSet.has("claude-code");
@@ -279,7 +345,7 @@ function scaffoldTokenShield(targetDir: string, result: InitResult): void {
     ensureIgnoreFile(targetDir, ".geminiignore", result);
     ensureIgnoreFile(targetDir, ".aiexclude", result);
   }
-  if (claude || !detected) ensureClaudeDenySettings(targetDir, result);
+  if (claude || !detected) ensureClaudeDenySettings(targetDir, result, mode);
   if (cursor || !detected) ensureIgnoreFile(targetDir, ".cursorignore", result);
   if (roo) ensureIgnoreFile(targetDir, ".rooignore", result);
   if (windsurf) ensureIgnoreFile(targetDir, ".codeiumignore", result);
@@ -310,8 +376,15 @@ export function initProject(
 
   ensureGitignore(targetDir, result);
 
-  if (options.protectTokens === true) {
-    scaffoldTokenShield(targetDir, result);
+  const tokenShieldMode: TokenShieldMode | null =
+    options.protectTokens === true || options.protectTokens === "strict"
+      ? "strict"
+      : options.protectTokens === "types"
+        ? "types"
+        : null;
+
+  if (tokenShieldMode !== null) {
+    scaffoldTokenShield(targetDir, result, tokenShieldMode);
   }
 
   return result;
