@@ -1,0 +1,40 @@
+{
+  "$schema": "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
+  "generator": "LogNexus",
+  "version": "1.6.2",
+  "timestamp": "2026-11-29T02:21:36.073Z",
+  "issue": {
+    "id": 100,
+    "title": "feat(scaffold): add granular --protect-tokens=types profile alongside strict default",
+    "tier": "tier-2"
+  },
+  "subtask": {
+    "id": "T2",
+    "title": "Add strict CLI parsing and notices for --protect-tokens",
+    "status": "completed",
+    "contract": {
+      "allowedFiles": [
+        "src/cli.ts",
+        "tests/cli-help.test.ts"
+      ],
+      "forbiddenFiles": [
+        "src/mcp/tools.ts",
+        "package.json",
+        "CHANGELOG.md"
+      ],
+      "decisionBudget": "narrow",
+      "verificationCmd": "npx vitest run tests/cli-help.test.ts tests/packaging.test.ts",
+      "assignee": "google/gemini-4-hydrogen-high (antigravity)",
+      "isolation": "swarm",
+      "swarmWorkers": 1
+    },
+    "durationSec": 50
+  },
+  "tier": "tier-2",
+  "tierExplicit": false,
+  "author": "google/gemini-4-hydrogen-high (antigravity)",
+  "swarm": {
+    "workers": 1,
+    "posts": 2
+  }
+}
