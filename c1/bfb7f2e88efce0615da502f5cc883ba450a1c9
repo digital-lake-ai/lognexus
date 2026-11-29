@@ -1,0 +1,42 @@
+{
+  "$schema": "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
+  "generator": "LogNexus",
+  "version": "1.6.2",
+  "timestamp": "2026-11-29T02:25:30.647Z",
+  "issue": {
+    "id": 100,
+    "title": "feat(scaffold): add granular --protect-tokens=types profile alongside strict default",
+    "tier": "tier-3"
+  },
+  "subtask": {
+    "id": "T3",
+    "title": "Document Token Shield strict and types profiles and boundaries",
+    "status": "completed",
+    "contract": {
+      "allowedFiles": [
+        "README.md",
+        "AGENTS.md"
+      ],
+      "forbiddenFiles": [
+        "src/mcp/tools.ts",
+        "CLAUDE.md",
+        "GEMINI.md",
+        "package.json",
+        "CHANGELOG.md"
+      ],
+      "decisionBudget": "narrow",
+      "verificationCmd": "npm run lint && npm test && npm run build",
+      "assignee": "google/gemini-4-hydrogen-high (antigravity)",
+      "isolation": "swarm",
+      "swarmWorkers": 1
+    },
+    "durationSec": 228
+  },
+  "tier": "tier-2",
+  "tierExplicit": false,
+  "author": "google/gemini-4-hydrogen-high (antigravity)",
+  "swarm": {
+    "workers": 1,
+    "posts": 3
+  }
+}
