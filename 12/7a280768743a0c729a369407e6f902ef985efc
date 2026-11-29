@@ -1,0 +1,44 @@
+{
+  "$schema": "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
+  "generator": "LogNexus",
+  "version": "1.6.2",
+  "timestamp": "2026-11-29T03:14:47.669Z",
+  "issue": {
+    "id": 102,
+    "title": "chore(release): v1.6.3 — Token Shield root anchoring, telemetry extensions & model catalog sync",
+    "tier": "tier-2"
+  },
+  "subtask": {
+    "id": "T2",
+    "title": "Migrate Token Shield to root anchoring, monorepo node_modules, jsonl ignore and safe legacy pruning",
+    "status": "completed",
+    "contract": {
+      "allowedFiles": [
+        "src/scaffold.ts",
+        "tests/scaffold.test.ts",
+        "tests/cli-help.test.ts",
+        ".claude/settings.json",
+        ".gitignore",
+        ".geminiignore",
+        ".aiexclude",
+        ".cursorignore"
+      ],
+      "forbiddenFiles": [
+        "src/mcp/tools.ts"
+      ],
+      "decisionBudget": "narrow",
+      "verificationCmd": "npx vitest run tests/scaffold.test.ts tests/cli-help.test.ts",
+      "assignee": "google/gemini-4-hydrogen-high (antigravity)",
+      "isolation": "swarm",
+      "swarmWorkers": 1
+    },
+    "durationSec": 108
+  },
+  "tier": "tier-2",
+  "tierExplicit": false,
+  "author": "google/gemini-4-hydrogen-high (antigravity)",
+  "swarm": {
+    "workers": 1,
+    "posts": 2
+  }
+}
