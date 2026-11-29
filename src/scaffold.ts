@@ -32,7 +32,7 @@ reviewer: auto
 
 # Operational Tier Taxonomy (Empirical recommendations across Gemini, Claude, OpenAI, DeepSeek, Kimi — Nov 2026)
 # tier-1 (Reasoning / Arch / Review Gate): Gemini 4 Carbon, Gemini 4 Argon, Gemini 4 Neon, Claude Fable 5.2 / Mythos 5.2 / Opus 5.5, OpenAI GPT-6.2 Astra / GPT-6-Cyber, DeepSeek R1 / V4-Pro
-# tier-2 (Orchestration / Large Context >500 lines): Gemini 4 Hydrogen, Gemini 3.8 Flash High, Claude Sonnet 5.5, OpenAI GPT-6.2 Sol / GPT-5.4 / Codex, Kimi K3 / K2.7 Code
+# tier-2 (Orchestration / Large Context >500 lines): Gemini 4 Hydrogen, Gemini 3.8 Flash High, Claude Sonnet 5.5, OpenAI GPT-6.2 Sol / Codex, Kimi K3 / K2.7 Code
 # tier-3 (Scoped Execution / Focused Modules <500 lines): Gemini Flash, DeepSeek V4.1-Flash / V3 (Chat), Kimi Code, Claude Haiku 5.5, OpenAI GPT-6 Luna / codex-mini
 
 # Native Assistant Autonomy & Contract Execution Governance
@@ -52,6 +52,7 @@ export const LOGNEXUS_GITIGNORE_ENTRIES = [
   ".lognexus/telemetry*.md",
   ".lognexus/update-check.json",
   ".lognexus/terms-consent.json",
+  ".lognexus/**/*.jsonl",
 ] as const;
 
 const GITIGNORE_HEADER = "# LogNexus ephemeral runtime state";
@@ -103,10 +104,88 @@ export const TOKEN_SHIELD_PATTERNS = [
   "test-results/",
   "target/",
   ".lognexus/*.json",
+  ".lognexus/**/*.jsonl",
 ] as const;
 
 export const CLAUDE_DENY_RULES = [
-  "Read(./node_modules/**)",
+  "Read(**/node_modules/**)",
+  "Read(/package-lock.json)",
+  "Read(/npm-shrinkwrap.json)",
+  "Read(/pnpm-lock.yaml)",
+  "Read(/yarn.lock)",
+  "Read(/bun.lock)",
+  "Read(/bun.lockb)",
+  "Read(/Cargo.lock)",
+  "Read(/poetry.lock)",
+  "Read(/uv.lock)",
+  "Read(/composer.lock)",
+  "Read(/Gemfile.lock)",
+  "Read(/.venv/**)",
+  "Read(/venv/**)",
+  "Read(/__pycache__/**)",
+  "Read(/**/*.egg-info/**)",
+  "Read(/dist/**)",
+  "Read(/dist-pypi/**)",
+  "Read(/build/**)",
+  "Read(/coverage/**)",
+  "Read(/.next/**)",
+  "Read(/.nuxt/**)",
+  "Read(/.output/**)",
+  "Read(/.svelte-kit/**)",
+  "Read(/.tanstack/**)",
+  "Read(/.astro/**)",
+  "Read(/.turbo/**)",
+  "Read(/.vercel/**)",
+  "Read(/.netlify/**)",
+  "Read(/.wrangler/**)",
+  "Read(/.cache/**)",
+  "Read(/playwright-report/**)",
+  "Read(/test-results/**)",
+  "Read(/target/**)",
+  "Read(/.lognexus/*.json)",
+  "Read(/.lognexus/**/*.jsonl)",
+] as const;
+
+const STRICT_NODE_MODULES_RULE = "Read(**/node_modules/**)";
+
+export const CLAUDE_NODE_MODULES_TYPES_RULES = [
+  "Edit(**/node_modules/**)",
+  "Read(**/node_modules/**/*.js)",
+  "Read(**/node_modules/**/*.mjs)",
+  "Read(**/node_modules/**/*.cjs)",
+  "Read(**/node_modules/**/*.map)",
+  "Read(**/node_modules/**/*.wasm)",
+  "Read(**/node_modules/**/*.node)",
+  "Read(**/node_modules/.cache/**)",
+  "Read(**/node_modules/.vite/**)",
+  "Read(**/node_modules/.package-lock.json)",
+  "Read(**/node_modules/.pnpm/lock.yaml)",
+  "Read(**/node_modules/.yarn-state.yml)",
+] as const;
+
+const TYPES_RULE_SET = new Set<string>(CLAUDE_NODE_MODULES_TYPES_RULES);
+
+const LEGACY_STRICT_NODE_MODULES_RULE = "Read(./node_modules/**)";
+
+const LEGACY_CLAUDE_TYPES_RULES = [
+  "Edit(./node_modules/**)",
+  "Read(./node_modules/**/*.js)",
+  "Read(./node_modules/**/*.mjs)",
+  "Read(./node_modules/**/*.cjs)",
+  "Read(./node_modules/**/*.map)",
+  "Read(./node_modules/**/*.wasm)",
+  "Read(./node_modules/**/*.node)",
+  "Read(./node_modules/.cache/**)",
+  "Read(./node_modules/.vite/**)",
+  "Read(./node_modules/.package-lock.json)",
+  "Read(./node_modules/.pnpm/lock.yaml)",
+  "Read(./node_modules/.yarn-state.yml)",
+] as const;
+
+const LEGACY_TYPES_RULE_SET = new Set<string>(LEGACY_CLAUDE_TYPES_RULES);
+
+const LEGACY_CLAUDE_MANAGED_RULES = new Set<string>([
+  LEGACY_STRICT_NODE_MODULES_RULE,
   "Read(./package-lock.json)",
   "Grep(./package-lock.json)",
   "Read(./npm-shrinkwrap.json)",
@@ -145,26 +224,8 @@ export const CLAUDE_DENY_RULES = [
   "Read(./test-results/**)",
   "Read(./target/**)",
   "Read(./.lognexus/*.json)",
-] as const;
-
-const STRICT_NODE_MODULES_RULE = "Read(./node_modules/**)";
-
-export const CLAUDE_NODE_MODULES_TYPES_RULES = [
-  "Edit(./node_modules/**)",
-  "Read(./node_modules/**/*.js)",
-  "Read(./node_modules/**/*.mjs)",
-  "Read(./node_modules/**/*.cjs)",
-  "Read(./node_modules/**/*.map)",
-  "Read(./node_modules/**/*.wasm)",
-  "Read(./node_modules/**/*.node)",
-  "Read(./node_modules/.cache/**)",
-  "Read(./node_modules/.vite/**)",
-  "Read(./node_modules/.package-lock.json)",
-  "Read(./node_modules/.pnpm/lock.yaml)",
-  "Read(./node_modules/.yarn-state.yml)",
-] as const;
-
-const TYPES_RULE_SET = new Set<string>(CLAUDE_NODE_MODULES_TYPES_RULES);
+  ...LEGACY_CLAUDE_TYPES_RULES,
+]);
 
 function ensureGitignore(targetDir: string, result: InitResult): void {
   const gitignorePath = join(targetDir, ".gitignore");
@@ -232,8 +293,15 @@ interface ClaudeSettings {
 }
 
 function detectTokenShieldMode(existingDeny: string[]): TokenShieldMode | null {
-  if (existingDeny.includes(STRICT_NODE_MODULES_RULE)) return "strict";
-  if (existingDeny.some((rule) => TYPES_RULE_SET.has(rule))) return "types";
+  if (
+    existingDeny.includes(STRICT_NODE_MODULES_RULE) ||
+    existingDeny.includes(LEGACY_STRICT_NODE_MODULES_RULE)
+  ) {
+    return "strict";
+  }
+  if (existingDeny.some((rule) => TYPES_RULE_SET.has(rule) || LEGACY_TYPES_RULE_SET.has(rule))) {
+    return "types";
+  }
   return null;
 }
 
@@ -252,8 +320,11 @@ function mergeDenyRules(settings: ClaudeSettings, mode: TokenShieldMode): string
   const existing = Array.isArray(permissions.deny)
     ? (permissions.deny as unknown[]).map(String)
     : [];
-  const base =
-    mode === "types" ? existing.filter((rule) => rule !== STRICT_NODE_MODULES_RULE) : [...existing];
+  const base = existing.filter((rule) => {
+    if (LEGACY_CLAUDE_MANAGED_RULES.has(rule)) return false;
+    if (mode === "types" && rule === STRICT_NODE_MODULES_RULE) return false;
+    return true;
+  });
 
   const merged = [...base];
   for (const rule of resolveTargetDenyRules(mode)) {

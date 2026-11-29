@@ -55,6 +55,7 @@ describe("initProject", () => {
     }
     expect(content).toContain(".lognexus/snapshot-v2.json");
     expect(content).toContain(".lognexus/telemetry*.md");
+    expect(content).toContain(".lognexus/**/*.jsonl");
   });
 
   it("appends only the missing entries to a pre-existing .gitignore", () => {
@@ -97,6 +98,7 @@ describe("initProject", () => {
     expect(content).toContain("DeepSeek R1 / V4-Pro");
     expect(content).toContain("DeepSeek V4.1-Flash / V3 (Chat)");
     expect(content).not.toContain("o3");
+    expect(content).not.toContain("GPT-5.4");
     expect(content).not.toContain("GPT-4o-mini");
     expect(content).toContain("Cross-vendor review is never forced");
     expect(content).toContain(
@@ -156,6 +158,7 @@ describe("initProject token shield (--protect-tokens)", () => {
         ".astro/",
         "playwright-report/",
         "test-results/",
+        ".lognexus/**/*.jsonl",
       ]) {
         expect(content).toContain(pattern);
       }
@@ -166,25 +169,26 @@ describe("initProject token shield (--protect-tokens)", () => {
     ) as {
       permissions: { deny: string[] };
     };
-    expect(settings.permissions.deny).toContain("Read(./package-lock.json)");
-    expect(settings.permissions.deny).toContain("Read(./node_modules/**)");
+    expect(settings.permissions.deny.some((rule) => rule.startsWith("Grep("))).toBe(false);
+    expect(settings.permissions.deny).toContain("Read(/package-lock.json)");
+    expect(settings.permissions.deny).toContain("Read(**/node_modules/**)");
     for (const rule of [
-      "Read(./dist-pypi/**)",
-      "Read(./.next/**)",
-      "Read(./bun.lock)",
-      "Grep(./bun.lock)",
-      "Read(./bun.lockb)",
-      "Read(./npm-shrinkwrap.json)",
-      "Read(./.venv/**)",
-      "Read(./venv/**)",
-      "Read(./__pycache__/**)",
-      "Read(./.output/**)",
-      "Read(./.tanstack/**)",
-      "Read(./.astro/**)",
-      "Read(./playwright-report/**)",
-      "Read(./test-results/**)",
-      "Read(./target/**)",
-      "Read(./.lognexus/*.json)",
+      "Read(/dist-pypi/**)",
+      "Read(/.next/**)",
+      "Read(/bun.lock)",
+      "Read(/bun.lockb)",
+      "Read(/npm-shrinkwrap.json)",
+      "Read(/.venv/**)",
+      "Read(/venv/**)",
+      "Read(/__pycache__/**)",
+      "Read(/.output/**)",
+      "Read(/.tanstack/**)",
+      "Read(/.astro/**)",
+      "Read(/playwright-report/**)",
+      "Read(/test-results/**)",
+      "Read(/target/**)",
+      "Read(/.lognexus/*.json)",
+      "Read(/.lognexus/**/*.jsonl)",
     ]) {
       expect(settings.permissions.deny).toContain(rule);
     }
@@ -268,7 +272,7 @@ describe("initProject token shield (--protect-tokens)", () => {
     expect(settings.env.FOO).toBe("bar");
     expect(settings.permissions.allow).toContain("Bash(git status)");
     expect(settings.permissions.deny).toContain("Read(./.env)");
-    expect(settings.permissions.deny).toContain("Read(./package-lock.json)");
+    expect(settings.permissions.deny).toContain("Read(/package-lock.json)");
     expect(new Set(settings.permissions.deny).size).toBe(settings.permissions.deny.length);
   });
 
@@ -300,7 +304,7 @@ describe("initProject token shield (--protect-tokens)", () => {
     }
   });
 
-  it("applies types mode by omitting Read(./node_modules/**), adding all 12 types rules, and keeping IDE ignores untouched", () => {
+  it("applies types mode by omitting Read(**/node_modules/**), adding all 12 types rules, and keeping IDE ignores untouched", () => {
     const res = initProject(tempDir, { protectTokens: "types" });
 
     expect(res.created).toContain(".claude/settings.json");
@@ -309,13 +313,14 @@ describe("initProject token shield (--protect-tokens)", () => {
     const settings = JSON.parse(
       readFileSync(join(tempDir, ".claude", "settings.json"), "utf8"),
     ) as { permissions: { deny: string[] } };
-    expect(settings.permissions.deny).not.toContain("Read(./node_modules/**)");
+    expect(settings.permissions.deny).not.toContain("Read(**/node_modules/**)");
+    expect(settings.permissions.deny.some((rule) => rule.startsWith("Grep("))).toBe(false);
     for (const rule of CLAUDE_NODE_MODULES_TYPES_RULES) {
       expect(settings.permissions.deny).toContain(rule);
     }
-    expect(settings.permissions.deny).toContain("Read(./package-lock.json)");
-    expect(settings.permissions.deny).toContain("Grep(./package-lock.json)");
-    expect(settings.permissions.deny).toContain("Read(./dist/**)");
+    expect(settings.permissions.deny).toContain("Read(/package-lock.json)");
+    expect(settings.permissions.deny).toContain("Read(/dist/**)");
+    expect(settings.permissions.deny).toContain("Read(/.lognexus/**/*.jsonl)");
 
     for (const file of [".geminiignore", ".aiexclude", ".cursorignore"]) {
       const content = readFileSync(join(tempDir, file), "utf8");
@@ -351,7 +356,7 @@ describe("initProject token shield (--protect-tokens)", () => {
       permissions: { deny: string[] };
     };
     expect(settings.permissions.deny).toContain("Read(./.env)");
-    expect(settings.permissions.deny).not.toContain("Read(./node_modules/**)");
+    expect(settings.permissions.deny).not.toContain("Read(**/node_modules/**)");
     for (const rule of CLAUDE_NODE_MODULES_TYPES_RULES) {
       expect(settings.permissions.deny).toContain(rule);
     }
@@ -368,7 +373,7 @@ describe("initProject token shield (--protect-tokens)", () => {
       permissions: { deny: string[] };
     };
     expect(settings.permissions.deny).toContain("Read(./.env)");
-    expect(settings.permissions.deny).toContain("Read(./node_modules/**)");
+    expect(settings.permissions.deny).toContain("Read(**/node_modules/**)");
 
     const strictIdempotent = initProject(tempDir, { protectTokens: "strict" });
     expect(strictIdempotent.skipped).toContain(".claude/settings.json");
@@ -378,11 +383,11 @@ describe("initProject token shield (--protect-tokens)", () => {
   it("updates .claude/settings.json when deny length matches target length but content differs", () => {
     mkdirSync(join(tempDir, ".claude"), { recursive: true });
     // Construct a deny list whose length equals target types length, yet still contains
-    // Read(./node_modules/**) and omits the last rule of CLAUDE_NODE_MODULES_TYPES_RULES.
+    // Read(**/node_modules/**) and omits the last rule of CLAUDE_NODE_MODULES_TYPES_RULES.
     const typesWithoutLast = CLAUDE_NODE_MODULES_TYPES_RULES.slice(0, -1);
     const sameLengthDifferentContent = [
-      "Read(./node_modules/**)",
-      ...CLAUDE_DENY_RULES.filter((r) => r !== "Read(./node_modules/**)"),
+      "Read(**/node_modules/**)",
+      ...CLAUDE_DENY_RULES.filter((r) => r !== "Read(**/node_modules/**)"),
       ...typesWithoutLast,
     ];
     writeFileSync(
@@ -398,10 +403,130 @@ describe("initProject token shield (--protect-tokens)", () => {
     const settings = JSON.parse(
       readFileSync(join(tempDir, ".claude", "settings.json"), "utf8"),
     ) as { permissions: { deny: string[] } };
-    expect(settings.permissions.deny).not.toContain("Read(./node_modules/**)");
+    expect(settings.permissions.deny).not.toContain("Read(**/node_modules/**)");
     expect(settings.permissions.deny).toContain(
       CLAUDE_NODE_MODULES_TYPES_RULES[CLAUDE_NODE_MODULES_TYPES_RULES.length - 1],
     );
+  });
+
+  it("migrates 1.6.2 strict -> strict by pruning legacy ./ and Grep rules while preserving custom ./ rules", () => {
+    mkdirSync(join(tempDir, ".claude"), { recursive: true });
+    writeFileSync(
+      join(tempDir, ".claude", "settings.json"),
+      JSON.stringify(
+        {
+          permissions: {
+            deny: [
+              "Read(./.env)",
+              "Read(./node_modules/**)",
+              "Read(./package-lock.json)",
+              "Grep(./package-lock.json)",
+              "Grep(./pnpm-lock.yaml)",
+              "Grep(./yarn.lock)",
+              "Grep(./bun.lock)",
+              "Read(./dist/**)",
+              "Read(./.lognexus/*.json)",
+            ],
+          },
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+
+    const res = initProject(tempDir, { protectTokens: "strict" });
+    expect(res.created).toContain(".claude/settings.json");
+    expect(res.tokenShieldModeChange).toBeUndefined();
+
+    const settings = JSON.parse(
+      readFileSync(join(tempDir, ".claude", "settings.json"), "utf8"),
+    ) as { permissions: { deny: string[] } };
+    expect(settings.permissions.deny).toContain("Read(./.env)");
+    expect(settings.permissions.deny).not.toContain("Read(./node_modules/**)");
+    expect(settings.permissions.deny).not.toContain("Read(./package-lock.json)");
+    expect(settings.permissions.deny).not.toContain("Read(./dist/**)");
+    expect(settings.permissions.deny).not.toContain("Read(./.lognexus/*.json)");
+    expect(settings.permissions.deny.some((rule) => rule.startsWith("Grep("))).toBe(false);
+    expect(settings.permissions.deny).toContain("Read(**/node_modules/**)");
+    expect(settings.permissions.deny).toContain("Read(/package-lock.json)");
+    expect(settings.permissions.deny).toContain("Read(/.lognexus/**/*.jsonl)");
+  });
+
+  it("migrates 1.6.2 strict -> types by pruning legacy strict rules and firing mode change", () => {
+    mkdirSync(join(tempDir, ".claude"), { recursive: true });
+    writeFileSync(
+      join(tempDir, ".claude", "settings.json"),
+      JSON.stringify(
+        {
+          permissions: {
+            deny: [
+              "Read(./.env)",
+              "Read(./node_modules/**)",
+              "Read(./package-lock.json)",
+              "Grep(./bun.lock)",
+            ],
+          },
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+
+    const res = initProject(tempDir, { protectTokens: "types" });
+    expect(res.created).toContain(".claude/settings.json");
+    expect(res.tokenShieldModeChange).toEqual({ from: "strict", to: "types" });
+
+    const settings = JSON.parse(
+      readFileSync(join(tempDir, ".claude", "settings.json"), "utf8"),
+    ) as { permissions: { deny: string[] } };
+    expect(settings.permissions.deny).toContain("Read(./.env)");
+    expect(settings.permissions.deny).not.toContain("Read(./node_modules/**)");
+    expect(settings.permissions.deny).not.toContain("Read(**/node_modules/**)");
+    expect(settings.permissions.deny).not.toContain("Read(./package-lock.json)");
+    expect(settings.permissions.deny.some((rule) => rule.startsWith("Grep("))).toBe(false);
+    for (const rule of CLAUDE_NODE_MODULES_TYPES_RULES) {
+      expect(settings.permissions.deny).toContain(rule);
+    }
+  });
+
+  it("migrates 1.6.2 types -> strict by pruning legacy ./node_modules/... rules and firing mode change", () => {
+    mkdirSync(join(tempDir, ".claude"), { recursive: true });
+    writeFileSync(
+      join(tempDir, ".claude", "settings.json"),
+      JSON.stringify(
+        {
+          permissions: {
+            deny: [
+              "Read(./.env)",
+              "Edit(./node_modules/**)",
+              "Read(./node_modules/**/*.js)",
+              "Read(./node_modules/.yarn-state.yml)",
+              "Read(./package-lock.json)",
+            ],
+          },
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+
+    const res = initProject(tempDir, { protectTokens: "strict" });
+    expect(res.created).toContain(".claude/settings.json");
+    expect(res.tokenShieldModeChange).toEqual({ from: "types", to: "strict" });
+
+    const settings = JSON.parse(
+      readFileSync(join(tempDir, ".claude", "settings.json"), "utf8"),
+    ) as { permissions: { deny: string[] } };
+    expect(settings.permissions.deny).toContain("Read(./.env)");
+    expect(settings.permissions.deny).not.toContain("Edit(./node_modules/**)");
+    expect(settings.permissions.deny).not.toContain("Read(./node_modules/**/*.js)");
+    expect(settings.permissions.deny).not.toContain("Read(./node_modules/.yarn-state.yml)");
+    expect(settings.permissions.deny).not.toContain("Read(./package-lock.json)");
+    expect(settings.permissions.deny).toContain("Read(**/node_modules/**)");
+    expect(settings.permissions.deny).toContain("Read(/package-lock.json)");
   });
 
   it("parses token shield modes strictly", () => {

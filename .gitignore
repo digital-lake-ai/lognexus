@@ -23,6 +23,7 @@ npm-debug.log*
 .lognexus/update-check.json
 .lognexus/terms-consent.json
 .lognexus/handoff.md
+.lognexus/**/*.jsonl
 
 # Internal context & planning
 docs/contexto/

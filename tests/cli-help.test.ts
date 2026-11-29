@@ -363,7 +363,7 @@ describe("CLI init --protect-tokens parsing and notices", () => {
     const settingsBare = JSON.parse(
       readFileSync(join(tempDir, ".claude", "settings.json"), "utf8"),
     ) as { permissions: { deny: string[] } };
-    expect(settingsBare.permissions.deny).toContain("Read(./node_modules/**)");
+    expect(settingsBare.permissions.deny).toContain("Read(**/node_modules/**)");
 
     const strictDir = mkdtempSync(join(tmpdir(), "lognexus-cli-init-strict-"));
     try {
@@ -400,7 +400,7 @@ describe("CLI init --protect-tokens parsing and notices", () => {
     const settingsTypes = JSON.parse(
       readFileSync(join(tempDir, ".claude", "settings.json"), "utf8"),
     ) as { permissions: { deny: string[] } };
-    expect(settingsTypes.permissions.deny).not.toContain("Read(./node_modules/**)");
+    expect(settingsTypes.permissions.deny).not.toContain("Read(**/node_modules/**)");
     for (const rule of CLAUDE_NODE_MODULES_TYPES_RULES) {
       expect(settingsTypes.permissions.deny).toContain(rule);
     }
