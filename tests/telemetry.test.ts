@@ -1093,6 +1093,14 @@ describe("LogNexus Telemetry & ROI Engine (v1.2.0)", () => {
       expect(classifyFileCategory(".github/workflows/ci.yml")).toBe("config");
       expect(classifyFileCategory(".claude-plugin/plugin.json")).toBe("config");
       expect(classifyFileCategory(".gitignore")).toBe("config");
+      expect(classifyFileCategory(".geminiignore")).toBe("config");
+      expect(classifyFileCategory(".aiexclude")).toBe("config");
+      expect(classifyFileCategory(".cursorignore")).toBe("config");
+      expect(classifyFileCategory(".rooignore")).toBe("config");
+      expect(classifyFileCategory(".codeiumignore")).toBe("config");
+      expect(classifyFileCategory(".aiderignore")).toBe("config");
+      expect(classifyFileCategory(".lognexus/notes-archive.jsonl")).toBe("config");
+      expect(classifyFileCategory(".lognexus/exports/notes-archive.jsonl")).toBe("config");
       expect(classifyFileCategory("")).toBe("source");
     });
 

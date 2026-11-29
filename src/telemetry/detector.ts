@@ -28,6 +28,9 @@ const CONFIG_EXTENSIONS = new Set([
   ".geminiignore",
   ".aiexclude",
   ".cursorignore",
+  ".rooignore",
+  ".codeiumignore",
+  ".aiderignore",
 ]);
 
 const CONFIG_PATH_PREFIXES = [
