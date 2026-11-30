@@ -1,0 +1,47 @@
+{
+  "$schema": "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
+  "generator": "LogNexus",
+  "version": "1.6.4",
+  "timestamp": "2026-11-30T01:26:56.560Z",
+  "issue": {
+    "id": 107,
+    "title": "feat(release): v1.6.4 — field fixes A1–A6, zero-token cohort watermarks, site metrics panel & deps",
+    "tier": "tier-2"
+  },
+  "subtask": {
+    "id": "T6",
+    "title": "Bump all 7 version surfaces, CHANGELOG, site and privacy docs for v1.6.4",
+    "status": "completed",
+    "contract": {
+      "allowedFiles": [
+        "package.json",
+        "package-lock.json",
+        ".claude-plugin/plugin.json",
+        "server.json",
+        "pyproject.toml",
+        "python/lognexus_mcp/__init__.py",
+        "src/cli.ts",
+        "CHANGELOG.md",
+        "site/index.html",
+        "site/llms.txt",
+        "docs/TELEMETRY_PRIVACY.md"
+      ],
+      "forbiddenFiles": [
+        "src/mcp/tools.ts"
+      ],
+      "decisionBudget": "none",
+      "verificationCmd": "npm run version:check && npm run lint && npm test && npm run build",
+      "assignee": "google/gemini-4-hydrogen-high (antigravity)",
+      "isolation": "swarm",
+      "swarmWorkers": 1
+    },
+    "durationSec": 248
+  },
+  "tier": "tier-2",
+  "tierExplicit": false,
+  "author": "google/gemini-4-hydrogen-high (antigravity)",
+  "swarm": {
+    "workers": 1,
+    "posts": 6
+  }
+}
