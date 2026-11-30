@@ -16,8 +16,11 @@ export const EPHEMERAL_LOGNEXUS_FILES = [
   ".lognexus/telemetry.json",
   ".lognexus/snapshot-v2.json",
   ".lognexus/telemetry*.md",
+  ".lognexus/cohort*.json",
+  ".lognexus/cohort*.md",
   ".lognexus/update-check.json",
   ".lognexus/terms-consent.json",
+  ".lognexus/**/*.jsonl",
 ] as const;
 
 const CACHE_TTL_MS = 12 * 60 * 60 * 1000;

@@ -50,6 +50,8 @@ export const LOGNEXUS_GITIGNORE_ENTRIES = [
   ".lognexus/telemetry.json",
   ".lognexus/snapshot-v2.json",
   ".lognexus/telemetry*.md",
+  ".lognexus/cohort*.json",
+  ".lognexus/cohort*.md",
   ".lognexus/update-check.json",
   ".lognexus/terms-consent.json",
   ".lognexus/**/*.jsonl",

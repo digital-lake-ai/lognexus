@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +11,7 @@ import {
   LOGNEXUS_GITIGNORE_ENTRIES,
   parseTokenShieldMode,
 } from "../src/scaffold.js";
+import { EPHEMERAL_LOGNEXUS_FILES } from "../src/update/gate.js";
 
 describe("initProject", () => {
   let tempDir: string;
@@ -55,7 +57,42 @@ describe("initProject", () => {
     }
     expect(content).toContain(".lognexus/snapshot-v2.json");
     expect(content).toContain(".lognexus/telemetry*.md");
+    expect(content).toContain(".lognexus/cohort*.json");
+    expect(content).toContain(".lognexus/cohort*.md");
     expect(content).toContain(".lognexus/**/*.jsonl");
+  });
+
+  it("keeps EPHEMERAL_LOGNEXUS_FILES and LOGNEXUS_GITIGNORE_ENTRIES strictly aligned", () => {
+    const gitignoreSet = new Set<string>(LOGNEXUS_GITIGNORE_ENTRIES);
+    const ephemeralSet = new Set<string>(EPHEMERAL_LOGNEXUS_FILES);
+
+    for (const entry of EPHEMERAL_LOGNEXUS_FILES) {
+      expect(gitignoreSet.has(entry)).toBe(true);
+    }
+    for (const entry of LOGNEXUS_GITIGNORE_ENTRIES) {
+      expect(ephemeralSet.has(entry)).toBe(true);
+    }
+  });
+
+  it("ignores .lognexus/cohort-watermark.json and cohort reports in a git-initialized repo", () => {
+    const initGit = spawnSync("git", ["init"], { cwd: tempDir, encoding: "utf8" });
+    expect(initGit.status).toBe(0);
+
+    initProject(tempDir);
+
+    const checkWatermark = spawnSync("git", ["check-ignore", ".lognexus/cohort-watermark.json"], {
+      cwd: tempDir,
+      encoding: "utf8",
+    });
+    expect(checkWatermark.status).toBe(0);
+    expect(checkWatermark.stdout.trim()).toBe(".lognexus/cohort-watermark.json");
+
+    const checkReport = spawnSync("git", ["check-ignore", ".lognexus/cohort.md"], {
+      cwd: tempDir,
+      encoding: "utf8",
+    });
+    expect(checkReport.status).toBe(0);
+    expect(checkReport.stdout.trim()).toBe(".lognexus/cohort.md");
   });
 
   it("appends only the missing entries to a pre-existing .gitignore", () => {
