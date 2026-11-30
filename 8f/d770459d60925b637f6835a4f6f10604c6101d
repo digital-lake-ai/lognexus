@@ -1,0 +1,43 @@
+{
+  "$schema": "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
+  "generator": "LogNexus",
+  "version": "1.6.3",
+  "timestamp": "2026-11-30T01:07:32.730Z",
+  "issue": {
+    "id": 107,
+    "title": "feat(release): v1.6.4 — field fixes A1–A6, zero-token cohort watermarks, site metrics panel & deps",
+    "tier": "tier-2"
+  },
+  "subtask": {
+    "id": "T3",
+    "title": "Fix Token-Shield .claude weak detection (A2), sync tag fetch (A4), legacy doctor warn (A5) and Windows MSIX Claude path",
+    "status": "completed",
+    "contract": {
+      "allowedFiles": [
+        "src/scaffold.ts",
+        "src/routing/profile.ts",
+        "src/state/sync.ts",
+        "src/doctor.ts",
+        "tests/routing-profile.test.ts",
+        "tests/doctor.test.ts",
+        "tests/state.test.ts"
+      ],
+      "forbiddenFiles": [
+        "src/mcp/tools.ts"
+      ],
+      "decisionBudget": "narrow",
+      "verificationCmd": "npx vitest run tests/routing-profile.test.ts tests/doctor.test.ts tests/state.test.ts tests/scaffold.test.ts",
+      "assignee": "google/gemini-4-hydrogen-high (antigravity)",
+      "isolation": "swarm",
+      "swarmWorkers": 1
+    },
+    "durationSec": 91
+  },
+  "tier": "tier-2",
+  "tierExplicit": false,
+  "author": "google/gemini-4-hydrogen-high (antigravity)",
+  "swarm": {
+    "workers": 1,
+    "posts": 3
+  }
+}
