@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.6.4] - 2026-11-30
+
+### Summary
+A field-hardening, zero-token cohort telemetry, and GitHub Pages observability release (`#107`). Resolves six operational field defects (`A1`–`A6`) across CLI help/terms validation, Token-Shield ecosystem detection, Git tag syncing, legacy rule diagnostics, handoff deduplication, and declarative release manifest budgeting; adds Windows Store MSIX Claude Desktop detection in `doctor --mcp`; introduces zero-token multi-repo cohort discovery (`--discover`), incremental watermark deltas (`--watermark` / `--update-watermark`), and compact Zero-PII `--site-json` export powering the new **Verified Field Cohort Telemetry** panel on the static site; consolidates Dependabot `devDependencies` (`@biomejs/biome 2.6.9`, `vitest 5.1.2`, `@types/node 26.6.11`); and preserves **TDQS Grade A in Security & Schema Integrity** (`0` modifications to `src/mcp/tools.ts`, `"lognexusPolicy.minCriticalVersion": "0.0.0"`, PEP 639, and `Policy Version: 2.0.0`).
+
+### Fixed
+- **Field Fixes `A1`–`A6` (`#107`, `src/cli.ts`, `src/routing/profile.ts`, `src/state/handoff.ts`, `src/state/sync.ts`, `src/scaffold.ts`, `src/doctor.ts`):**
+  - **`A1`:** Aligned `printUsage()` `--budget` help to `<none|narrow|full>` and hardened `handleTerms()` to accept `--accept`/`--status` while rejecting unknown flags with exit code `1`.
+  - **`A2`:** Refined `detectAgentEcosystems()` so Token-Shield-only `.claude/settings.json` (`{ permissions: { deny } }`) classifies `"claude-code"` as `weak` (keeping greenfield repos `generic`) while real `.claude` artifacts or `allow`/`env` keys remain `strong`.
+  - **`A3`:** Deduplicated `[planRef, ".lognexus/handoff.md", ".lognexus/state.json"]` in `renderCompactDispatchPrompt()` so `planFile: null` never repeats `.lognexus/handoff.md`.
+  - **`A4`:** Added silent, timeout-bounded `tryFetchRemoteTags()` (`shell: false`, `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`) in `syncStateFromGit()` so release tags sync automatically when `origin` is reachable without breaking offline usage.
+  - **`A5`:** Exported `hasLegacyClaudeDenyRules()` in `src/scaffold.ts` and surfaced an upgrade warning in `doctor` `checkRulesConfig()` when legacy `1.6.0–1.6.2` Token Shield deny rules are detected.
+  - **`A6`:** Exported `DECLARATIVE_RELEASE_MANIFESTS` and exempted declarative release manifests (plus `.claude-plugin/plugin.json`) from `evaluateContextBudget()` under `decisionBudget: "none"`.
+
+### Added
+- **Windows MSIX Claude Desktop Diagnostics (`#107`, `src/doctor.ts`):**
+  - Added `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude\claude_desktop_config.json` (`Claude Desktop (MSIX)`) inspection to `checkMcpClientConfigs()` on `win32`.
+- **Zero-Token Cohort Discovery, Watermarks & Weekly Site JSON Exporter (`#107`, `src/telemetry/schema.ts`, `src/telemetry/collector.ts`, `src/telemetry/benchmark.ts`, `src/cli.ts`):**
+  - Reset lifetime `reviewGateBlocksPrevented` and `totalSubtasksCompleted` on scoped telemetry syncs and added capped (`<= 12` weeks) ISO-8601 UTC `weeklyBuckets`.
+  - Hardened `aggregateBenchmarkCohort()` with scope-safe deduplication (unscoped beats scoped), `Date.parse()` ordering, `totals.tierCommits`, `--discover <dir>` read-only sibling workspace scanning, `--watermark` / `--update-watermark` incremental `delta` tracking, and `--site-json` Zero-PII export (`exportCohortSiteMetricsFile()`).
+- **Lightweight Zero-PII Cohort Panel & Docs (`#107`, `site/index.html`, `site/cohort-metrics.json`, `README.md`):**
+  - Added the dark-themed **Verified Field Cohort Telemetry (Zero-PII)** KPI, Tier-1/2/3 stacked bar, and inline SVG weekly chart to `site/index.html` backed by compact `site/cohort-metrics.json` (`< 2 KB`).
+  - Documented CLI-first vs. MCP token efficiency, Windows MSIX Claude Desktop paths, and the `--discover` / `--watermark` / `--site-json` cohort workflow in `README.md`.
+
+### Changed
+- **Dependabot & 7-Surface Release Sync (`#107`):**
+  - Upgraded `devDependencies`: `@biomejs/biome` `^2.6.9` (with matching `biome.json` `$schema`), `vitest` `^5.1.2`, and `@types/node` `^26.6.11`.
+  - Synchronized `1.6.4` across all 7 version surfaces (`package.json`, `package-lock.json`, `.claude-plugin/plugin.json`, `server.json`, `pyproject.toml`, `python/lognexus_mcp/__init__.py`, `src/cli.ts`), `site/index.html`, `site/llms.txt`, and `docs/TELEMETRY_PRIVACY.md`.
+
+### Security
+- **TDQS Grade A in Security & Schema Integrity:**
+  - `0` modifications to `src/mcp/tools.ts`.
+  - `"lognexusPolicy.minCriticalVersion"` remains locked at `"0.0.0"`, PEP 639 fields in `pyproject.toml` remain intact, and `Policy Version: 2.0.0` / `schemaVersion: "2.0.0"` remain strictly isolated.
+
 ## [1.6.3] - 2026-11-29
 
 ### Summary
