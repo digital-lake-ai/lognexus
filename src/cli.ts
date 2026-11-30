@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { auditBranch, formatAuditResult } from "./audit/audit.js";
@@ -35,9 +35,9 @@ import { syncStateFromGit } from "./state/sync.js";
 import { getProjectStatus } from "./status.js";
 import {
   aggregateBenchmarkCohort,
+  exportCohortSiteMetricsFile,
   exportTelemetrySnapshot,
   formatCohortMarkdownReport,
-  generateCohortBenchmarkReportFile,
 } from "./telemetry/benchmark.js";
 import {
   buildAnonymousDiagnosticPayload,
@@ -53,7 +53,7 @@ import {
   syncTelemetryFromGitNotes,
 } from "./telemetry/collector.js";
 import { isAgentEnvironment, maybePromptTelemetryConsent } from "./telemetry/consent-prompt.js";
-import { generateTelemetryReportFile } from "./telemetry/report.js";
+import { generateTelemetryReportFile, resolveConfinedOutputPath } from "./telemetry/report.js";
 import { TELEMETRY_POLICY_VERSION } from "./telemetry/schema.js";
 import { getJourneyTimeline } from "./timeline/timeline.js";
 import {
@@ -197,8 +197,9 @@ Telemetry Subcommands:
                                     Print the Zero-PII payload, optionally scoped
   lognexus telemetry snapshot [-o f] [--issue <id>] [--since <iso>] [--branch <ref>]
                                     Write a Zero-PII .lognexus/snapshot-v2.json, never uploaded
-  lognexus telemetry benchmark <paths...> [-o f] [--json]
-                                    Aggregate exported snapshots into a cohort benchmark
+  lognexus telemetry benchmark [paths...] [--discover <dir>] [--watermark <f>]
+                                    [--update-watermark] [--site-json <f>] [-o f] [--json]
+                                    Aggregate snapshots or discovered repos into a cohort benchmark
   lognexus telemetry disable        Disable all telemetry immediately
   lognexus telemetry clear          Reset local telemetry store
 
@@ -993,19 +994,32 @@ interface ParsedTelemetryFlags {
   outputPath?: string;
   positionals: string[];
   json: boolean;
+  discoverDirs: string[];
+  watermarkPath?: string;
+  updateWatermark: boolean;
+  siteJsonPath?: string;
 }
 
 /**
- * Parses the scoping flags shared by `telemetry inspect`, `report` and `snapshot`.
+ * Parses the scoping flags shared by `telemetry inspect`, `report` and `snapshot`,
+ * plus optional benchmark cohort flags (`--discover`, `--watermark`, `--update-watermark`, `--site-json`).
  *
  * A missing flag value or an unrecognised `-` prefixed argument aborts instead of being
  * silently ignored, so a scoped command can never fall back to the whole history unnoticed.
  */
-function parseTelemetryScopeFlags(args: string[], allowPositionals = false): ParsedTelemetryFlags {
+function parseTelemetryScopeFlags(
+  args: string[],
+  allowPositionals = false,
+  allowBenchmarkFlags = false,
+): ParsedTelemetryFlags {
   const filter: ScopedTelemetryFilter = {};
   const positionals: string[] = [];
+  const discoverDirs: string[] = [];
   let outputPath: string | undefined;
   let json = false;
+  let watermarkPath: string | undefined;
+  let updateWatermark = false;
+  let siteJsonPath: string | undefined;
 
   const readValue = (flag: string, index: number): string => {
     const value = args[index + 1];
@@ -1033,6 +1047,17 @@ function parseTelemetryScopeFlags(args: string[], allowPositionals = false): Par
       index += 1;
     } else if (arg === "--json") {
       json = true;
+    } else if (allowBenchmarkFlags && arg === "--discover") {
+      discoverDirs.push(readValue("--discover", index));
+      index += 1;
+    } else if (allowBenchmarkFlags && arg === "--watermark") {
+      watermarkPath = readValue("--watermark", index);
+      index += 1;
+    } else if (allowBenchmarkFlags && arg === "--update-watermark") {
+      updateWatermark = true;
+    } else if (allowBenchmarkFlags && arg === "--site-json") {
+      siteJsonPath = readValue("--site-json", index);
+      index += 1;
     } else if (arg.startsWith("-")) {
       console.error(`[FAIL] Unknown telemetry flag: ${arg}\n`);
       process.exit(1);
@@ -1044,7 +1069,16 @@ function parseTelemetryScopeFlags(args: string[], allowPositionals = false): Par
     }
   }
 
-  return { filter, outputPath, positionals, json };
+  return {
+    filter,
+    outputPath,
+    positionals,
+    json,
+    discoverDirs,
+    watermarkPath,
+    updateWatermark,
+    siteJsonPath,
+  };
 }
 
 function hasFilterScope(filter: ScopedTelemetryFilter): boolean {
@@ -1206,31 +1240,70 @@ async function handleTelemetry(args: string[]) {
     }
 
     case "benchmark": {
-      const { outputPath, positionals, json } = parseTelemetryScopeFlags(args.slice(1), true);
-      if (positionals.length === 0) {
+      const {
+        outputPath,
+        positionals,
+        json,
+        discoverDirs,
+        watermarkPath,
+        updateWatermark,
+        siteJsonPath,
+      } = parseTelemetryScopeFlags(args.slice(1), true, true);
+      if (positionals.length === 0 && discoverDirs.length === 0) {
         console.error(
-          "[FAIL] telemetry benchmark requires at least one snapshot file or directory.\n",
+          "[FAIL] telemetry benchmark requires at least one snapshot path or --discover <dir>.\n",
         );
         console.error(
-          "       Run 'lognexus telemetry snapshot' first, then pass its output path.\n",
+          "       Run 'lognexus telemetry snapshot' first, or pass --discover <workspace-root>.\n",
         );
         process.exit(1);
       }
 
       try {
+        const cwd = process.cwd();
+        const cohort = aggregateBenchmarkCohort(positionals, cwd, {
+          discoverDirs,
+          watermarkPath,
+          updateWatermark,
+        });
+
+        let siteMetricsResult: ReturnType<typeof exportCohortSiteMetricsFile> | undefined;
+        if (siteJsonPath !== undefined) {
+          siteMetricsResult = exportCohortSiteMetricsFile(cohort, siteJsonPath, cwd);
+        }
+
         if (outputPath !== undefined) {
-          const res = generateCohortBenchmarkReportFile(positionals, outputPath, process.cwd());
+          const content = formatCohortMarkdownReport(cohort);
+          const filePath = resolveConfinedOutputPath(cwd, outputPath);
+          mkdirSync(dirname(filePath), { recursive: true });
+          writeFileSync(filePath, content, "utf8");
           console.log("[OK] Cohort benchmark report generated:");
-          console.log(`     Output file: ${res.filePath}`);
-          console.log(`     Projects aggregated: ${res.cohort.cohortSize}`);
-          console.log(`     Commits aggregated:  ${res.cohort.totals.commits}\n`);
-          if (json) console.log(JSON.stringify(res.cohort, null, 2));
+          console.log(`     Output file: ${filePath}`);
+          console.log(`     Projects aggregated: ${cohort.cohortSize}`);
+          console.log(`     Commits aggregated:  ${cohort.totals.commits}`);
+          if (siteMetricsResult) {
+            console.log(
+              `     Site metrics JSON:   ${siteMetricsResult.filePath} (${siteMetricsResult.bytes} bytes)`,
+            );
+          }
+          console.log("");
+          if (json) console.log(JSON.stringify(cohort, null, 2));
           break;
         }
 
-        const cohort = aggregateBenchmarkCohort(positionals, process.cwd());
         if (json) {
           console.log(JSON.stringify(cohort, null, 2));
+        } else if (siteMetricsResult !== undefined) {
+          printHeader();
+          console.log("[OK] Zero-PII cohort site metrics exported:");
+          console.log(
+            `     Output file: ${siteMetricsResult.filePath} (${siteMetricsResult.bytes} bytes)`,
+          );
+          console.log(`     Projects aggregated: ${cohort.cohortSize}`);
+          console.log(`     Commits aggregated:  ${cohort.totals.commits}`);
+          console.log(
+            `     Weighted savings:    ${cohort.totals.weightedCostSavingsPct}% (${cohort.totals.tokensSaved} tokens saved)\n`,
+          );
         } else {
           printHeader();
           console.log(formatCohortMarkdownReport(cohort));
@@ -1280,6 +1353,9 @@ const VALUE_TAKING_FLAGS = new Set([
   "--swarm-workers",
   "--swarm-posts",
   "--limit",
+  "--discover",
+  "--watermark",
+  "--site-json",
 ]);
 
 /**
