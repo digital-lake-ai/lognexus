@@ -184,6 +184,28 @@ const LEGACY_CLAUDE_TYPES_RULES = [
 
 const LEGACY_TYPES_RULE_SET = new Set<string>(LEGACY_CLAUDE_TYPES_RULES);
 
+/** Returns true if `.claude/settings.json` contains legacy 1.6.0–1.6.2 Token Shield deny rules. */
+export function hasLegacyClaudeDenyRules(targetDir: string = process.cwd()): boolean {
+  const settingsPath = join(targetDir, ".claude", "settings.json");
+  if (!existsSync(settingsPath)) return false;
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(settingsPath, "utf8"));
+  } catch {
+    return false;
+  }
+
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return false;
+  }
+
+  const deny = (parsed as ClaudeSettings).permissions?.deny;
+  if (!Array.isArray(deny)) return false;
+
+  return deny.some((rule) => LEGACY_CLAUDE_MANAGED_RULES.has(String(rule)));
+}
+
 const LEGACY_CLAUDE_MANAGED_RULES = new Set<string>([
   LEGACY_STRICT_NODE_MODULES_RULE,
   "Read(./package-lock.json)",

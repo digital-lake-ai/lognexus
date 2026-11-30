@@ -81,7 +81,55 @@ export function fetchIssueMeta(
   }
 }
 
+function isInsideGitRepo(targetDir: string): boolean {
+  try {
+    const out = execFileSync("git", ["rev-parse", "--is-inside-work-tree"], {
+      cwd: targetDir,
+      encoding: "utf8",
+      stdio: ["pipe", "pipe", "pipe"],
+      shell: false,
+    }).trim();
+    return out === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function tryFetchRemoteTags(targetDir: string = process.cwd()): void {
+  try {
+    execFileSync("git", ["remote", "get-url", "origin"], {
+      cwd: targetDir,
+      encoding: "utf8",
+      stdio: ["pipe", "pipe", "pipe"],
+      shell: false,
+      timeout: 1500,
+    });
+  } catch {
+    return;
+  }
+
+  try {
+    execFileSync("git", ["fetch", "--tags", "--quiet", "origin"], {
+      cwd: targetDir,
+      encoding: "utf8",
+      stdio: ["pipe", "pipe", "pipe"],
+      shell: false,
+      timeout: 3000,
+      env: {
+        ...process.env,
+        GIT_TERMINAL_PROMPT: "0",
+        GCM_INTERACTIVE: "never",
+      },
+    });
+  } catch {
+    // Offline mode or unreachable origin must never abort state sync.
+  }
+}
+
 export function syncStateFromGit(targetDir: string = process.cwd()): LognexusState {
+  if (isInsideGitRepo(targetDir)) {
+    tryFetchRemoteTags(targetDir);
+  }
   const state = loadState(targetDir);
   const branch = getBranchName(targetDir);
   const previousIssueId = state.activeIssue?.id ?? null;

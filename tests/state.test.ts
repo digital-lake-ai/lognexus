@@ -551,4 +551,35 @@ describe("syncStateFromGit — cross-issue reset", () => {
     expect(state.currentSubtask).toBeNull();
     expect(state.completedSubtasks).toEqual([]);
   });
+
+  it("syncs remote tags from a reachable origin and ignores bad/unreachable origins", () => {
+    const bareRemote = mkdtempSync(join(tmpdir(), "lognexus-remote-"));
+    try {
+      execFileSync("git", ["init", "--bare", "-q"], {
+        cwd: bareRemote,
+        stdio: "ignore",
+        shell: false,
+      });
+      git(["remote", "add", "origin", bareRemote]);
+      git(["push", "-q", "origin", "main"]);
+      git(["tag", "-a", "v9.9.9", "-m", "v9.9.9"]);
+      git(["push", "-q", "origin", "v9.9.9"]);
+      git(["tag", "-d", "v9.9.9"]);
+
+      const state = syncStateFromGit(tempDir);
+      expect(state.activeIssue).toBeNull();
+
+      const tags = execFileSync("git", ["tag", "-l", "v9.9.9"], {
+        cwd: tempDir,
+        encoding: "utf8",
+        shell: false,
+      }).trim();
+      expect(tags).toBe("v9.9.9");
+
+      git(["remote", "set-url", "origin", join(tempDir, "does-not-exist-remote")]);
+      expect(() => syncStateFromGit(tempDir)).not.toThrow();
+    } finally {
+      rmSync(bareRemote, { recursive: true, force: true });
+    }
+  });
 });

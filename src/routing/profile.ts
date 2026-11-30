@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 export type RoutingMode = "confirm" | "warn" | "off";
@@ -123,6 +123,61 @@ function anyMarkerExists(targetDir: string, markers: readonly string[]): boolean
 }
 
 /**
+ * Classifies `.claude/settings.json` as weak when it contains ONLY Token-Shield
+ * `permissions.deny` rules, while keeping any real Claude Code markers as strong.
+ */
+function classifyClaudeCodeEcosystem(targetDir: string): { hasStrong: boolean; hasWeak: boolean } {
+  const hasWeakMarker = anyMarkerExists(targetDir, ECOSYSTEM_MARKERS["claude-code"].weak);
+  if (existsSync(join(targetDir, "CLAUDE.md"))) {
+    return { hasStrong: true, hasWeak: hasWeakMarker };
+  }
+
+  const claudeDir = join(targetDir, ".claude");
+  if (!existsSync(claudeDir)) {
+    return { hasStrong: false, hasWeak: hasWeakMarker };
+  }
+
+  let entries: string[];
+  try {
+    entries = readdirSync(claudeDir);
+  } catch {
+    return { hasStrong: true, hasWeak: hasWeakMarker };
+  }
+
+  if (entries.length !== 1 || entries[0] !== "settings.json") {
+    return { hasStrong: true, hasWeak: hasWeakMarker };
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(join(claudeDir, "settings.json"), "utf8"));
+    if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const topKeys = Object.keys(parsed);
+      if (topKeys.length === 1 && topKeys[0] === "permissions") {
+        const permissions = (parsed as { permissions?: unknown }).permissions;
+        if (
+          permissions !== null &&
+          typeof permissions === "object" &&
+          !Array.isArray(permissions)
+        ) {
+          const permKeys = Object.keys(permissions);
+          if (
+            permKeys.length === 1 &&
+            permKeys[0] === "deny" &&
+            Array.isArray((permissions as { deny?: unknown }).deny)
+          ) {
+            return { hasStrong: false, hasWeak: true };
+          }
+        }
+      }
+    }
+  } catch {
+    return { hasStrong: true, hasWeak: hasWeakMarker };
+  }
+
+  return { hasStrong: true, hasWeak: hasWeakMarker };
+}
+
+/**
  * Detects configured AI client ecosystems using pure filesystem marker checks.
  * Weak/ignore-only markers are tracked separately from strong IDE/agent signals.
  */
@@ -132,9 +187,15 @@ export function detectAgentEcosystems(targetDir: string = process.cwd()): Detect
   const all: AgentEcosystemId[] = [];
 
   for (const id of ECOSYSTEM_ORDER) {
-    const markers = ECOSYSTEM_MARKERS[id];
-    const hasStrong = anyMarkerExists(targetDir, markers.strong);
-    const hasWeak = anyMarkerExists(targetDir, markers.weak);
+    let hasStrong: boolean;
+    let hasWeak: boolean;
+    if (id === "claude-code") {
+      ({ hasStrong, hasWeak } = classifyClaudeCodeEcosystem(targetDir));
+    } else {
+      const markers = ECOSYSTEM_MARKERS[id];
+      hasStrong = anyMarkerExists(targetDir, markers.strong);
+      hasWeak = anyMarkerExists(targetDir, markers.weak);
+    }
     if (hasStrong) strong.push(id);
     if (hasWeak) weak.push(id);
     if (hasStrong || hasWeak) all.push(id);

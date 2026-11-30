@@ -1,9 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, posix } from "node:path";
 import { loadAuditPolicy } from "./audit/policy.js";
 import { resolveRoutingProfile } from "./routing/profile.js";
+import { hasLegacyClaudeDenyRules } from "./scaffold.js";
 import {
   countPublishedReleases,
   detectHostProjectVersion,
@@ -105,6 +106,9 @@ export function checkGitHubCli(): DiagnosticCheck {
 
 export function checkRulesConfig(targetDir: string = process.cwd()): DiagnosticCheck {
   const lognexusDir = join(targetDir, ".lognexus");
+  const legacyShieldWarning = hasLegacyClaudeDenyRules(targetDir)
+    ? "legacy 1.6.0–1.6.2 Token Shield rules in .claude/settings.json (re-run 'npx @digital-lake/lognexus init --protect-tokens')"
+    : null;
 
   if (existsSync(lognexusDir)) {
     const auditPolicy = loadAuditPolicy(targetDir);
@@ -119,11 +123,12 @@ export function checkRulesConfig(targetDir: string = process.cwd()): DiagnosticC
     const policySuffix = auditPolicy.exists ? `, policy: ${auditPolicy.profile}` : "";
     const profile = resolveRoutingProfile(targetDir);
     if (profile.hasRoutingFile) {
-      if (profile.warnings.length > 0) {
+      const warnings = [...profile.warnings, ...(legacyShieldWarning ? [legacyShieldWarning] : [])];
+      if (warnings.length > 0) {
         return {
           name: "LogNexus Rules",
           status: "warn",
-          message: `Found .lognexus/routing.md (routing mode: ${profile.routingMode}, orchestration: ${profile.orchestrationMode}, review_gate: ${profile.effectiveReviewGate})${policySuffix} — warning(s): ${profile.warnings.join("; ")}`,
+          message: `Found .lognexus/routing.md (routing mode: ${profile.routingMode}, orchestration: ${profile.orchestrationMode}, review_gate: ${profile.effectiveReviewGate})${policySuffix} — warning(s): ${warnings.join("; ")}`,
         };
       }
       return {
@@ -132,18 +137,19 @@ export function checkRulesConfig(targetDir: string = process.cwd()): DiagnosticC
         message: `Found .lognexus/ (routing mode: ${profile.routingMode}, orchestration: ${profile.orchestrationMode}, review_gate: ${profile.effectiveReviewGate})${policySuffix}`,
       };
     }
+    const legacySuffix = legacyShieldWarning ? ` — warning(s): ${legacyShieldWarning}` : "";
     return {
       name: "LogNexus Rules",
       status: "warn",
-      message: `Found .lognexus/ directory, but routing.md is missing (run 'lognexus init')${policySuffix}`,
+      message: `Found .lognexus/ directory, but routing.md is missing (run 'lognexus init')${policySuffix}${legacySuffix}`,
     };
   }
 
+  const legacySuffix = legacyShieldWarning ? ` — warning(s): ${legacyShieldWarning}` : "";
   return {
     name: "LogNexus Rules",
     status: "warn",
-    message:
-      "No .lognexus/ directory found in current project (run 'npx @digital-lake/lognexus init')",
+    message: `No .lognexus/ directory found in current project (run 'npx @digital-lake/lognexus init')${legacySuffix}`,
   };
 }
 
@@ -277,6 +283,34 @@ function resolveClaudeDesktopConfigPath(
       ? env.XDG_CONFIG_HOME
       : join(home, ".config");
   return join(xdgConfig, "Claude", "claude_desktop_config.json");
+}
+
+function resolveWindowsMsixClaudeDesktopPaths(home: string, env: NodeJS.ProcessEnv): string[] {
+  const localAppData =
+    env.LOCALAPPDATA && env.LOCALAPPDATA.trim() !== ""
+      ? env.LOCALAPPDATA
+      : join(home, "AppData", "Local");
+  const packagesDir = join(localAppData, "Packages");
+  if (!existsSync(packagesDir)) {
+    return [];
+  }
+  try {
+    return readdirSync(packagesDir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && entry.name.startsWith("Claude_"))
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((entry) =>
+        join(
+          packagesDir,
+          entry.name,
+          "LocalCache",
+          "Roaming",
+          "Claude",
+          "claude_desktop_config.json",
+        ),
+      );
+  } catch {
+    return [];
+  }
 }
 
 function matchesNpmPackageArg(arg: string): boolean {
@@ -450,6 +484,12 @@ export function checkMcpClientConfigs(
 
   const candidates: McpCandidateFile[] = [
     { label: "Claude Desktop", path: resolveClaudeDesktopConfigPath(platform, home, env) },
+    ...(platform === "win32"
+      ? resolveWindowsMsixClaudeDesktopPaths(home, env).map((path) => ({
+          label: "Claude Desktop (MSIX)",
+          path,
+        }))
+      : []),
     { label: "Antigravity Global", path: join(home, ".gemini", "config", "mcp_config.json") },
     { label: "Antigravity Workspace", path: join(targetDir, ".agents", "mcp_config.json") },
     { label: "Cursor", path: join(targetDir, ".cursor", "mcp.json") },
