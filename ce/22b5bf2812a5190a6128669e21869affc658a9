@@ -1,0 +1,41 @@
+{
+  "$schema": "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
+  "generator": "LogNexus",
+  "version": "1.6.3",
+  "timestamp": "2026-11-30T01:05:54.371Z",
+  "issue": {
+    "id": 107,
+    "title": "feat(release): v1.6.4 — field fixes A1–A6, zero-token cohort watermarks, site metrics panel & deps",
+    "tier": "tier-2"
+  },
+  "subtask": {
+    "id": "T2",
+    "title": "Fix CLI --budget/terms parity (A1), handoff prompt deduplication (A3) and manifest budget exemption (A6)",
+    "status": "completed",
+    "contract": {
+      "allowedFiles": [
+        "src/cli.ts",
+        "src/state/handoff.ts",
+        "tests/packaging.test.ts",
+        "tests/cli-help.test.ts",
+        "tests/handoff.test.ts"
+      ],
+      "forbiddenFiles": [
+        "src/mcp/tools.ts"
+      ],
+      "decisionBudget": "narrow",
+      "verificationCmd": "npx vitest run tests/packaging.test.ts tests/cli-help.test.ts tests/handoff.test.ts",
+      "assignee": "google/gemini-4-hydrogen-high (antigravity)",
+      "isolation": "swarm",
+      "swarmWorkers": 1
+    },
+    "durationSec": 81
+  },
+  "tier": "tier-2",
+  "tierExplicit": false,
+  "author": "google/gemini-4-hydrogen-high (antigravity)",
+  "swarm": {
+    "workers": 1,
+    "posts": 2
+  }
+}
