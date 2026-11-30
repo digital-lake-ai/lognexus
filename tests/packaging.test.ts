@@ -134,6 +134,7 @@ describe("CLI --help & Biome schema parity", () => {
     expect(usage).toContain("--swarm-posts");
     expect(usage).toContain("lognexus://handoff");
     expect(usage).toContain("export [--since <ref>]");
+    expect(usage).toContain("--budget <none|narrow|full>");
   });
 
   it("documents the scoped telemetry subcommands in printUsage()", () => {

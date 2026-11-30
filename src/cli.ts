@@ -121,6 +121,13 @@ function runStartupGate(command: string | undefined): void {
 }
 
 async function handleTerms(args: string[]): Promise<void> {
+  for (const arg of args) {
+    if (arg.startsWith("-") && arg !== "--accept" && arg !== "--status") {
+      console.error(`[ERROR] Unknown terms option: ${arg}\n`);
+      printUsage();
+      process.exit(1);
+    }
+  }
   const accept = args.includes("--accept");
   printHeader();
 
@@ -218,7 +225,7 @@ State Subcommands:
                                     [--isolation <subagent|swarm|worktree|branch|shared>]
                                     [--swarm-workers <n>] [--swarm-posts <n>]
                                     [--allowed <csv>] [--forbidden <csv>]
-                                    [--budget <none|low|medium|high>] [--verify "<cmd>"]
+                                    [--budget <none|narrow|full>] [--verify "<cmd>"]
   lognexus state finish-task <id>   Mark subtask as completed (e.g. lognexus state finish-task T1)
   lognexus state clear              Reset persistent state to empty
 
