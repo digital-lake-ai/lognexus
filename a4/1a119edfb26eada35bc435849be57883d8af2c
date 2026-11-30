@@ -1,0 +1,42 @@
+{
+  "$schema": "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
+  "generator": "LogNexus",
+  "version": "1.6.4",
+  "timestamp": "2026-11-30T01:45:24.002Z",
+  "issue": {
+    "id": 107,
+    "title": "feat(release): v1.6.4 — field fixes A1–A6, zero-token cohort watermarks, site metrics panel & deps",
+    "tier": "tier-3"
+  },
+  "subtask": {
+    "id": "T7",
+    "title": "Ignore cohort watermark/report files and align privacy docs & static SVG bar (F1-F3)",
+    "status": "completed",
+    "contract": {
+      "allowedFiles": [
+        ".gitignore",
+        "src/scaffold.ts",
+        "src/update/gate.ts",
+        "tests/scaffold.test.ts",
+        "docs/TELEMETRY_PRIVACY.md",
+        "site/index.html"
+      ],
+      "forbiddenFiles": [
+        "src/mcp/tools.ts"
+      ],
+      "decisionBudget": "narrow",
+      "verificationCmd": "npm run version:check && npm run lint && npx vitest run tests/scaffold.test.ts",
+      "assignee": "google/gemini-4-hydrogen-high (antigravity)",
+      "isolation": "swarm",
+      "swarmWorkers": 1
+    },
+    "durationSec": 269
+  },
+  "tier": "tier-2",
+  "tierExplicit": false,
+  "author": "google/gemini-4-hydrogen-high (antigravity)",
+  "swarm": {
+    "workers": 1,
+    "posts": 7
+  }
+}
