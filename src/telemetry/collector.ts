@@ -24,6 +24,7 @@ import {
   type TelemetryMode,
   type TelemetryStore,
   TelemetryStoreSchema,
+  type WeeklyTelemetryBucket,
 } from "./schema.js";
 
 /**
@@ -97,6 +98,17 @@ export interface LocPricing {
 
 function round3(value: number): number {
   return Number(value.toFixed(3));
+}
+
+export function toIsoWeekKey(timestampMs: number): string {
+  const date = new Date(timestampMs);
+  const utc = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  const dayNum = utc.getUTCDay() || 7;
+  utc.setUTCDate(utc.getUTCDate() + 4 - dayNum);
+  const isoYear = utc.getUTCFullYear();
+  const yearStart = new Date(Date.UTC(isoYear, 0, 1));
+  const weekNo = Math.ceil(((utc.getTime() - yearStart.getTime()) / 86_400_000 + 1) / 7);
+  return `${isoYear}-W${String(weekNo).padStart(2, "0")}`;
 }
 
 /**
@@ -1076,6 +1088,9 @@ export function syncTelemetryFromGitNotes(
   summary.swarmCommits = 0;
   summary.totalSwarmPosts = 0;
   summary.maxSwarmWorkers = 0;
+  if (scoped) {
+    summary.reviewGateBlocksPrevented = 0;
+  }
 
   let totalLinesAdded = 0;
   let totalLinesDeleted = 0;
@@ -1089,6 +1104,7 @@ export function syncTelemetryFromGitNotes(
   let totalSwarmPosts = 0;
   let maxSwarmWorkers = 0;
   const timestamps: number[] = [];
+  const weeklyMap = new Map<string, WeeklyTelemetryBucket>();
 
   for (const commit of commits) {
     let safeSha: string;
@@ -1160,7 +1176,33 @@ export function syncTelemetryFromGitNotes(
     const modelKey = extractModelFamilyCategory(author);
     const existingModel: ModelStat = models[modelKey] ?? createModelStat(modelKey, tier);
     existingModel.commits += 1;
-    accumulateModelPricing(existingModel, linesByCategory(diffItems), tier);
+    const commitCategories = linesByCategory(diffItems);
+    accumulateModelPricing(existingModel, commitCategories, tier);
+    const commitLinesAdded = diffItems.reduce((sumLines, item) => sumLines + item.linesAdded, 0);
+    const baselinePricing = estimateCommitPricing("tier-1", commitCategories);
+    const actualPricing = estimateCommitPricing(tier, commitCategories);
+    const weekKey = toIsoWeekKey(commit.committedAtMs);
+    const existingBucket = weeklyMap.get(weekKey) ?? {
+      week: weekKey,
+      commits: 0,
+      linesAdded: 0,
+      baselineCostUsd: 0,
+      actualCostUsd: 0,
+      costSavingsUsd: 0,
+      tokensSaved: 0,
+    };
+    existingBucket.commits += 1;
+    existingBucket.linesAdded += commitLinesAdded;
+    existingBucket.baselineCostUsd += baselinePricing.costUsd;
+    existingBucket.actualCostUsd += actualPricing.costUsd;
+    existingBucket.costSavingsUsd += Math.max(0, baselinePricing.costUsd - actualPricing.costUsd);
+    existingBucket.tokensSaved += Math.max(
+      0,
+      baselinePricing.inputTokens +
+        baselinePricing.outputTokens -
+        (actualPricing.inputTokens + actualPricing.outputTokens),
+    );
+    weeklyMap.set(weekKey, existingBucket);
     const noteDuration = parseNonNegativeInt(parsedNote?.subtask?.durationSec);
     if (noteDuration !== null && noteDuration > 0) {
       const rawIssueId = parsedNote?.issue?.id;
@@ -1188,10 +1230,24 @@ export function syncTelemetryFromGitNotes(
 
   store.extensions = extensions;
   store.models = models;
+  store.weeklyBuckets = [...weeklyMap.values()]
+    .sort((a, b) => a.week.localeCompare(b.week))
+    .slice(-12)
+    .map((entry) => ({
+      week: entry.week,
+      commits: entry.commits,
+      linesAdded: entry.linesAdded,
+      baselineCostUsd: round3(entry.baselineCostUsd),
+      actualCostUsd: round3(entry.actualCostUsd),
+      costSavingsUsd: round3(entry.costSavingsUsd),
+      tokensSaved: Math.round(entry.tokensSaved),
+    }));
   summary.totalCommits = commitsInScope;
   summary.totalLinesAdded = totalLinesAdded;
   summary.totalLinesDeleted = totalLinesDeleted;
-  summary.totalSubtasksCompleted = Math.max(summary.totalSubtasksCompleted, notedSubtasks.size);
+  summary.totalSubtasksCompleted = scoped
+    ? notedSubtasks.size
+    : Math.max(summary.totalSubtasksCompleted, notedSubtasks.size);
   summary.gitNotesCoveragePct = percentage(coveredCommits, commitsInScope, 100);
   summary.contractedCommits = contractedCommits;
   summary.contractCompliancePct = percentage(compliantCommits, contractedCommits, 100);
@@ -1239,6 +1295,9 @@ export function buildAnonymousDiagnosticPayload(
     summary: store.summary,
     languageBreakdown: Object.values(store.extensions),
     modelBreakdown: Object.values(store.models),
+    ...(store.weeklyBuckets !== undefined && store.weeklyBuckets.length > 0
+      ? { weeklyBuckets: store.weeklyBuckets.slice(-12) }
+      : {}),
     generatedAt: timestamp,
     dispatchedAt: timestamp,
   };

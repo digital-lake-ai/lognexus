@@ -11,13 +11,18 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { main } from "../src/cli.js";
+import { exportCohortSiteMetricsFile } from "../src/telemetry/benchmark.js";
 import {
   aggregateBenchmarkCohort,
   assertZeroPiiLeakage,
   CohortBenchmarkSchema,
+  enableTelemetry,
   exportTelemetrySnapshot,
   formatCohortMarkdownReport,
   generateCohortBenchmarkReportFile,
+  loadTelemetry,
+  syncTelemetryFromGitNotes,
   ZeroPiiViolationError,
 } from "../src/telemetry/index.js";
 
@@ -475,6 +480,203 @@ describe("Zero-PII Snapshot Exporter & Cohort Benchmark", () => {
 
       const cohort = aggregateBenchmarkCohort([snapshotDir]);
       expect(cohort.cohortSize).toBe(1);
+    });
+  });
+
+  describe("Scope-safe Dedup, Workspace Discovery, Watermarks & Site JSON Exporter", () => {
+    it("gives unscoped snapshots strict precedence over newer scoped snapshots and compares Date.parse timestamps", () => {
+      const snapshotDir = mkdtempSync(join(tmpdir(), "lognexus-benchmark-scope-dedup-"));
+      created.push(snapshotDir);
+
+      const dir = typescriptProject();
+      commitFile(dir, "src/more.ts", "export const more = 2;\n", "feat(#62/T1): second issue");
+
+      const unscopedOlder = exportTelemetrySnapshot(dir);
+      // Force an older timestamp in +00:00 format to verify Date.parse ordering
+      unscopedOlder.payload.generatedAt = "2026-11-20T10:00:00+00:00";
+      writeFileSync(
+        join(snapshotDir, "a-unscoped.json"),
+        JSON.stringify(unscopedOlder.payload),
+        "utf8",
+      );
+
+      const scopedNewer = exportTelemetrySnapshot(dir, ".lognexus/scoped.json", { issue: 62 });
+      scopedNewer.payload.generatedAt = "2026-11-30T10:00:00Z";
+      writeFileSync(
+        join(snapshotDir, "b-scoped.json"),
+        JSON.stringify(scopedNewer.payload),
+        "utf8",
+      );
+
+      const cohort = aggregateBenchmarkCohort([snapshotDir]);
+      expect(cohort.cohortSize).toBe(1);
+      expect(cohort.totals.commits).toBe(2);
+      expect(cohort.totals.tierCommits["tier-3"]).toBe(2);
+      expect(cohort.weekly?.length).toBeGreaterThanOrEqual(1);
+    });
+
+    it("discovers sibling repositories read-only via --discover without mutating them and ignores dot/node_modules dirs", () => {
+      const workspaceRoot = mkdtempSync(join(tmpdir(), "lognexus-discover-root-"));
+      const currentRepo = join(workspaceRoot, "current-repo");
+      const siblingWithSnapshot = join(workspaceRoot, "sibling-snap");
+      const siblingTelemetryOnly = join(workspaceRoot, "sibling-tel");
+      const dotDir = join(workspaceRoot, ".hidden-repo");
+      const nmDir = join(workspaceRoot, "node_modules");
+      created.push(workspaceRoot);
+
+      mkdirSync(currentRepo, { recursive: true });
+      mkdirSync(siblingWithSnapshot, { recursive: true });
+      mkdirSync(siblingTelemetryOnly, { recursive: true });
+      mkdirSync(join(dotDir, ".lognexus"), { recursive: true });
+      mkdirSync(join(nmDir, "pkg", ".lognexus"), { recursive: true });
+
+      initRepo(siblingWithSnapshot);
+      commitFile(
+        siblingWithSnapshot,
+        "src/app.ts",
+        "export const app = 1;\n",
+        "feat(#70/T1): snap repo",
+      );
+      exportTelemetrySnapshot(siblingWithSnapshot);
+
+      initRepo(siblingTelemetryOnly);
+      commitFile(
+        siblingTelemetryOnly,
+        "src/lib.ts",
+        "export const lib = 1;\n",
+        "feat(#71/T1): tel repo",
+      );
+      enableTelemetry({ cwd: siblingTelemetryOnly, acceptTerms: true });
+      syncTelemetryFromGitNotes(siblingTelemetryOnly);
+      const telBefore = readFileSync(
+        join(siblingTelemetryOnly, ".lognexus", "telemetry.json"),
+        "utf8",
+      );
+
+      // Noise inside .hidden-repo and node_modules must be skipped
+      writeFileSync(
+        join(dotDir, ".lognexus", "snapshot-v2.json"),
+        readFileSync(join(siblingWithSnapshot, ".lognexus", "snapshot-v2.json"), "utf8").replace(
+          loadTelemetry(siblingWithSnapshot).anonymousProjectId,
+          "99999999-9999-9999-9999-999999999999",
+        ),
+        "utf8",
+      );
+
+      const cohort = aggregateBenchmarkCohort([], currentRepo, { discoverDirs: [".."] });
+      expect(cohort.cohortSize).toBe(2);
+      expect(cohort.totals.commits).toBe(2);
+      expect(existsSync(join(siblingTelemetryOnly, ".lognexus", "snapshot-v2.json"))).toBe(false);
+      expect(readFileSync(join(siblingTelemetryOnly, ".lognexus", "telemetry.json"), "utf8")).toBe(
+        telBefore,
+      );
+    });
+
+    it("tracks watermark deltas without writing unless updateWatermark is true and exports Zero-PII site JSON", () => {
+      const snapshotDir = mkdtempSync(join(tmpdir(), "lognexus-watermark-snaps-"));
+      const hostCwd = mkdtempSync(join(tmpdir(), "lognexus-watermark-host-"));
+      created.push(snapshotDir, hostCwd);
+
+      const proj = typescriptProject();
+      exportInto(proj, snapshotDir, "p1.json");
+
+      const preview = aggregateBenchmarkCohort([snapshotDir], hostCwd, {
+        watermarkPath: ".lognexus/cohort-watermark.json",
+        updateWatermark: false,
+      });
+      expect(preview.delta?.previousReviewedAt).toBeNull();
+      expect(preview.delta?.newProjects).toBe(1);
+      expect(preview.delta?.deltaCommits).toBe(1);
+      expect(existsSync(join(hostCwd, ".lognexus", "cohort-watermark.json"))).toBe(false);
+
+      const firstRecorded = aggregateBenchmarkCohort([snapshotDir], hostCwd, {
+        watermarkPath: ".lognexus/cohort-watermark.json",
+        updateWatermark: true,
+      });
+      expect(firstRecorded.delta?.newProjects).toBe(1);
+      expect(existsSync(join(hostCwd, ".lognexus", "cohort-watermark.json"))).toBe(true);
+
+      commitFile(proj, "src/next.ts", "export const next = 1;\n", "feat(#72/T2): second commit");
+      exportInto(proj, snapshotDir, "p1-updated.json");
+
+      const second = aggregateBenchmarkCohort([snapshotDir], hostCwd, {
+        watermarkPath: ".lognexus/cohort-watermark.json",
+        updateWatermark: true,
+      });
+      expect(second.delta?.previousReviewedAt).not.toBeNull();
+      expect(second.delta?.newProjects).toBe(0);
+      expect(second.delta?.changedProjects).toBe(1);
+      expect(second.delta?.deltaCommits).toBe(1);
+      expect(second.delta?.deltaCostSavingsUsd).toBeGreaterThan(0);
+      expect(second.delta?.deltaTokensSaved).toBeGreaterThan(0);
+
+      const siteRes = exportCohortSiteMetricsFile(second, "site/cohort-metrics.json", hostCwd);
+      expect(siteRes.bytes).toBeLessThan(2048);
+      const rawSite = readFileSync(siteRes.filePath, "utf8");
+      for (const id of second.projectIds) {
+        expect(rawSite).not.toContain(id);
+      }
+      expect(rawSite).not.toContain(hostCwd);
+      expect(siteRes.metrics.schemaVersion).toBe("1.0.0");
+      expect(siteRes.metrics.projectsCount).toBe(1);
+      expect(siteRes.metrics.totals.commits).toBe(2);
+      expect(siteRes.metrics.totals.tierCommits["tier-3"]).toBe(2);
+
+      // Path confinement checks for watermark and site-json
+      expect(() =>
+        aggregateBenchmarkCohort([snapshotDir], hostCwd, {
+          watermarkPath: "../escape-watermark.json",
+          updateWatermark: true,
+        }),
+      ).toThrow(/Governance violation/);
+      expect(() => exportCohortSiteMetricsFile(second, "../escape-site.json", hostCwd)).toThrow(
+        /Governance violation/,
+      );
+    });
+
+    it("supports CLI telemetry benchmark with --discover alone, --watermark, --update-watermark and --site-json", async () => {
+      const workspaceRoot = mkdtempSync(join(tmpdir(), "lognexus-cli-discover-"));
+      const hostRepo = join(workspaceRoot, "host-repo");
+      const siblingRepo = join(workspaceRoot, "sibling-repo");
+      created.push(workspaceRoot);
+
+      mkdirSync(hostRepo, { recursive: true });
+      mkdirSync(siblingRepo, { recursive: true });
+      initRepo(siblingRepo);
+      commitFile(siblingRepo, "src/index.ts", "export const x = 1;\n", "feat(#75/T1): cli test");
+      exportTelemetrySnapshot(siblingRepo);
+
+      const originalCwd = process.cwd();
+      const logs: string[] = [];
+      const origLog = console.log;
+      console.log = (...parts: unknown[]) => logs.push(parts.map(String).join(" "));
+      try {
+        process.chdir(hostRepo);
+        await main([
+          "telemetry",
+          "benchmark",
+          "--discover",
+          "..",
+          "--watermark",
+          ".lognexus/watermark.json",
+          "--update-watermark",
+          "--site-json",
+          "site/cohort-metrics.json",
+          "--json",
+        ]);
+      } finally {
+        console.log = origLog;
+        process.chdir(originalCwd);
+      }
+
+      const parsed = JSON.parse(logs.join("\n")) as {
+        cohortSize: number;
+        delta?: { newProjects: number };
+      };
+      expect(parsed.cohortSize).toBe(1);
+      expect(parsed.delta?.newProjects).toBe(1);
+      expect(existsSync(join(hostRepo, ".lognexus", "watermark.json"))).toBe(true);
+      expect(existsSync(join(hostRepo, "site", "cohort-metrics.json"))).toBe(true);
     });
   });
 });

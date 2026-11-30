@@ -447,4 +447,26 @@ describe("CLI init --protect-tokens parsing and notices", () => {
     expect(logs.join("\n")).toContain("applies only to Claude Code (.claude/settings.json)");
     expect(logs.join("\n")).toContain("node_modules/");
   });
+
+  it("handles terms --status cleanly and exits 1 on unknown terms flags", async () => {
+    const logs: string[] = [];
+    const errors: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((...parts: unknown[]) => {
+      logs.push(parts.map(String).join(" "));
+    });
+    vi.spyOn(console, "error").mockImplementation((...parts: unknown[]) => {
+      errors.push(parts.map(String).join(" "));
+    });
+    const exitSpy = vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
+      throw new Error(`EXIT:${code ?? 0}`);
+    }) as never);
+
+    const code = await main(["terms", "--status"]);
+    expect(code).toBe(0);
+    expect(exitSpy).not.toHaveBeenCalled();
+    expect(logs.join("\n")).toContain("Legal Terms Status:");
+
+    await expect(main(["terms", "--invalid"])).rejects.toThrow("EXIT:1");
+    expect(errors.join("\n")).toContain("[ERROR] Unknown terms option: --invalid");
+  });
 });

@@ -412,10 +412,55 @@ describe("Context Handoff Generator", () => {
 
     const budget = evaluateContextBudget(tempDir);
 
-    // The 2,000+-line lockfiles must not count as implementation files nor toward totalLines.
-    expect(budget.fileCount).toBe(2);
+    // The 2,000+-line lockfiles and package.json under budget "none" must not count.
+    expect(budget.fileCount).toBe(1);
     expect(budget.totalLines).toBeLessThan(100);
     expect(budget.exceeded).toBe(false);
+  });
+
+  it("counts declarative release manifests under decisionBudget narrow but exempts them under none", () => {
+    seedState();
+    setSubtask(
+      "T4",
+      "Narrow manifest edit",
+      {
+        allowedFiles: ["package.json", ".claude-plugin/plugin.json", "src/state/handoff.ts"],
+        decisionBudget: "narrow",
+      },
+      tempDir,
+    );
+
+    const narrowBudget = evaluateContextBudget(tempDir);
+    // package.json and .claude-plugin/plugin.json count alongside src/state/handoff.ts under narrow
+    expect(narrowBudget.fileCount).toBe(3);
+
+    setSubtask(
+      "T5",
+      "Narrow single manifest",
+      {
+        allowedFiles: ["package.json", "src/state/handoff.ts"],
+        decisionBudget: "narrow",
+      },
+      tempDir,
+    );
+    expect(evaluateContextBudget(tempDir).fileCount).toBe(2);
+
+    setSubtask(
+      "T6",
+      "Release bump",
+      {
+        allowedFiles: [
+          "package.json",
+          "pyproject.toml",
+          "server.json",
+          ".claude-plugin/plugin.json",
+          "src/cli.ts",
+        ],
+        decisionBudget: "none",
+      },
+      tempDir,
+    );
+    expect(evaluateContextBudget(tempDir).fileCount).toBe(1);
   });
 
   it("exposes the deprecated legacy identity constants for backwards compatibility", () => {
@@ -504,5 +549,30 @@ describe("Context Handoff Generator", () => {
     expect(prompt.split("\n").length).toBeLessThanOrEqual(12);
     expect(prompt).toContain("<provider>/<model> (<client>)");
     expect(prompt).toContain("never pass literal `auto`");
+  });
+
+  it("deduplicates .lognexus/handoff.md in renderCompactDispatchPrompt when planFile is null and preserves distinct planFile", () => {
+    seedState();
+    setSubtask(
+      "T1",
+      "No plan file",
+      { allowedFiles: ["src/cli.ts"], decisionBudget: "narrow" },
+      tempDir,
+    );
+
+    const noPlanHandoff = generateContextHandoff(tempDir);
+    noPlanHandoff.planFile = null;
+    const noPlanPrompt = renderCompactDispatchPrompt(noPlanHandoff);
+    expect(noPlanPrompt).toContain(
+      "1. Read `.lognexus/handoff.md` and `.lognexus/state.json` first (do not inline specs in chat).",
+    );
+    expect(noPlanPrompt.match(/\.lognexus\/handoff\.md/g)?.length).toBe(1);
+
+    const withPlanHandoff = generateContextHandoff(tempDir);
+    withPlanHandoff.planFile = "docs/contexto/issue-30-plan.md";
+    const withPlanPrompt = renderCompactDispatchPrompt(withPlanHandoff);
+    expect(withPlanPrompt).toContain(
+      "1. Read `docs/contexto/issue-30-plan.md`, `.lognexus/handoff.md`, and `.lognexus/state.json` first (do not inline specs in chat).",
+    );
   });
 });

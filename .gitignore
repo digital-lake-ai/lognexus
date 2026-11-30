@@ -23,6 +23,8 @@ npm-debug.log*
 .lognexus/update-check.json
 .lognexus/terms-consent.json
 .lognexus/handoff.md
+.lognexus/cohort*.json
+.lognexus/cohort*.md
 .lognexus/**/*.jsonl
 
 # Internal context & planning

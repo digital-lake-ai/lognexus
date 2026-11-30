@@ -75,7 +75,7 @@ LogNexus treats local performance recording as an explicit, human-confirmed opt-
 | Category | ✅ What Is Stored Locally (`local` mode only) | ❌ What Is Never Stored (Forbidden) |
 | :--- | :--- | :--- |
 | **Identity** | An anonymous, randomly generated `UUIDv4` (`anonymousProjectId`) scoped to the project. Diagnostic reports (`.lognexus/telemetry.md`) display **only** this `anonymousProjectId`, and `redactLocalProjectMetadata()` automatically strips the local repository folder name and absolute paths from custom notes when the report is regenerated. | Usernames, real names, email addresses, GitHub handles, hostnames, IP addresses, repository names, project codenames. |
-| **System** | OS platform (`win32`, `darwin`, `linux`), Node.js version (`v22.11.0`), LogNexus version (`1.6.3`). | Absolute file system paths, home directories, environment variable values. |
+| **System** | OS platform (`win32`, `darwin`, `linux`), Node.js version (`v22.11.0`), LogNexus version (`1.6.4`). | Absolute file system paths, home directories, environment variable values. |
 | **Project Stack** | Detected stack categories (e.g. `["typescript", "nodejs"]`) and file-extension counters (`.ts`, `.py`, `.ps1`). | Source code, file names, directory names, package names, internal library names. |
 | **AI Models** | Model family (`gemini`, `claude`, `deepseek`, `openai`, `kimi`, `xai`, `zai`, `qwen`) and operational tier (`tier-1`, `tier-2`, `tier-3`), derived from commit trailers. | Prompts, completions, reasoning tokens, system instructions, API keys. |
 | **Metrics** | Numeric counters: lines added, lines deleted, subtask duration in seconds, blocked review gate count, estimated % cost saved. | Commit subjects, commit bodies, diff contents, git branches, PR descriptions, secrets. |
@@ -104,7 +104,7 @@ Example payload:
   "environment": {
     "os": "win32",
     "nodeVersion": "v22.11.0",
-    "lognexusVersion": "1.6.3",
+    "lognexusVersion": "1.6.4",
     "detectedStacks": ["typescript", "nodejs"]
   },
   "summary": {
@@ -171,14 +171,18 @@ Two subcommands exist for comparing several machines without any server:
 # 1. Export a redacted snapshot of one repository
 npx @digital-lake/lognexus telemetry snapshot -o .lognexus/snapshot-v2.json
 
-# 2. Aggregate any number of exported snapshots into a cohort
+# 2. Aggregate exported snapshots or discover sibling repos into a cohort
 npx @digital-lake/lognexus telemetry benchmark ./snapshots -o .lognexus/cohort.md
-npx @digital-lake/lognexus telemetry benchmark ./snapshots --json
+npx @digital-lake/lognexus telemetry benchmark --discover .. --watermark .lognexus/cohort-watermark.json --update-watermark --json
+npx @digital-lake/lognexus telemetry benchmark --discover .. --site-json site/cohort-metrics.json
 ```
 
 - `snapshot` writes a validated, zero-PII JSON document confined to the scanned project. Before the file reaches disk, the serialized content is scanned for the local project folder name and for any absolute path, and the export aborts if either is found.
-- `benchmark` reads only local `.json` files, deduplicates per `anonymousProjectId` (newest `generatedAt` wins), and prints either a Markdown table to stdout or the raw cohort as JSON with `--json`. Nothing is uploaded and no directory is scanned recursively outside the paths you pass.
-- Snapshots are safe to attach to an issue. `.lognexus/snapshot-v2.json` is listed in `.gitignore` so an export never lands in a commit by accident.
+- `benchmark` reads only local `.json` files and performs scope-safe deduplication per `anonymousProjectId`: unscoped full-project snapshots take precedence over `--since` / `--issue` / `--branch` scoped projections, and ties compare `generatedAt` timestamps via numeric UTC `Date.parse()`. Output is either a Markdown table (`-o` / stdout) or the raw cohort JSON (`--json`); nothing is uploaded.
+- `--discover <dir>` performs a one-level, read-only scan of direct child repositories inside `<dir>`, reading each repo's `.lognexus/snapshot-v2.json` (or falling back in memory to `.lognexus/telemetry.json`) without mutating any scanned repository.
+- `--watermark <path>` / `--update-watermark` reads and optionally updates a strictly local watermark file such as `.lognexus/cohort-watermark.json` (git-ignored by `.lognexus/cohort*.json`). It stores `{ generatedAt, commits, costSavingsUsd, tokensSaved }` per `anonymousProjectId` solely to compute cohort deltas since `lastReviewedAt`.
+- `--site-json <path>` exports a strictly Zero-PII aggregate summary plus up to `<= 12` ISO week buckets (`YYYY-Www`), stripped of all `anonymousProjectId` values, local paths, and repository names.
+- Snapshots, cohort reports, and watermarks stay off Git history: `.lognexus/snapshot-v2.json`, `.lognexus/cohort*.json`, and `.lognexus/cohort*.md` are listed in `.gitignore` so local artifacts never land in a commit by accident.
 
 ---
 

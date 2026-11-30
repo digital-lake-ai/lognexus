@@ -8,6 +8,7 @@ import {
   parseRoutingConfigContent,
   resolveRoutingProfile,
 } from "../src/routing/profile.js";
+import { initProject } from "../src/scaffold.js";
 import { getProjectStatus } from "../src/status.js";
 
 describe("detectAgentEcosystems", () => {
@@ -85,6 +86,32 @@ describe("detectAgentEcosystems", () => {
     const res = detectAgentEcosystems(tempDir);
     expect(res.strong).toEqual(["claude-code", "cursor"]);
     expect(res.profileLabel).toBe("multi-client (claude-code, cursor)");
+  });
+
+  it("classifies greenfield initProject --protect-tokens .claude/settings.json as weak/generic", () => {
+    initProject(tempDir, { protectTokens: true });
+
+    const res = detectAgentEcosystems(tempDir);
+    expect(res.strong).toEqual([]);
+    expect(res.weak).toContain("claude-code");
+    expect(res.profileLabel).toBe("generic");
+  });
+
+  it("classifies .claude/settings.json with allow or env keys as strong claude-code", () => {
+    mkdirSync(join(tempDir, ".claude"), { recursive: true });
+    writeFileSync(
+      join(tempDir, ".claude", "settings.json"),
+      JSON.stringify({ permissions: { allow: ["Bash(npm test)"] } }),
+      "utf8",
+    );
+    expect(detectAgentEcosystems(tempDir).strong).toEqual(["claude-code"]);
+
+    writeFileSync(
+      join(tempDir, ".claude", "settings.json"),
+      JSON.stringify({ permissions: { deny: ["Read(/dist/**)"] }, env: { FOO: "1" } }),
+      "utf8",
+    );
+    expect(detectAgentEcosystems(tempDir).strong).toEqual(["claude-code"]);
   });
 });
 

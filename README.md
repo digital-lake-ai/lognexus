@@ -272,10 +272,23 @@ npx @digital-lake/lognexus telemetry inspect --issue 42
 # Export an offline Zero-PII snapshot and aggregate multi-repo cohort benchmarks locally
 npx @digital-lake/lognexus telemetry snapshot -o .lognexus/snapshot-v2.json --issue 42
 npx @digital-lake/lognexus telemetry benchmark ./snapshots -o .lognexus/cohort.md --json
+
+# Zero-token multi-repo cohort discovery, incremental watermark deltas & site JSON export
+npx @digital-lake/lognexus telemetry benchmark --discover .. --watermark .lognexus/cohort-watermark.json --update-watermark --site-json site/cohort-metrics.json
 ```
+- **`--discover <dir>`:** Scans immediate child repositories (skipping `.git`, `node_modules`, and hidden directories) read-only for `.lognexus/snapshot-v2.json` or `.lognexus/telemetry.json` without mutating any sibling repository.
+- **`--watermark <file>` & `--update-watermark`:** Computes incremental `delta` metrics (`newProjects`, `changedProjects`, `deltaCommits`, `deltaCostSavingsUsd`, `deltaTokensSaved`) since the last review without waking extra agent turns.
+- **`--site-json <file>`:** Emits a compact (`< 2 KB`), strictly Zero-PII JSON summary (capped at 12 ISO weeks, zero project IDs, names, or paths) for static dashboards.
+
 Telemetry 2.0 is **strictly local-only**: zero network egress, zero PII, and `O(1)` fail-silent passive hooks (100% silent in automated agent sessions). Sealed GDPR consent (`Policy v2.0.0`) pauses automatically on material policy bumps until a human re-confirms in an interactive terminal. The retired `--share --accept-terms` flags fail with an explicit error, and pre-2.0.0 stores migrate to `local` / `schemaVersion: "2.0.0"` on save.
 
 *Read our strict Zero-PII, zero-network policy in [`docs/TELEMETRY_PRIVACY.md`](docs/TELEMETRY_PRIVACY.md).*
+
+### CLI-First vs. MCP Token Efficiency
+
+When operating inside shell-capable coding agents (Antigravity, Claude Code, Cursor Agent, Codex CLI, Kimi Code), invoking the **LogNexus CLI** directly (`npx @digital-lake/lognexus ...`) avoids loading all 12 MCP tool schemas into every turn's prompt context—saving hundreds of input tokens per turn while preserving identical Git Notes and contract guarantees. Use the **MCP server (`lognexus mcp`)** when connecting GUI/desktop clients (Claude Desktop, IDE MCP panels) or workflows that require `lognexus://` live resources and `lognexus-plan` / `lognexus-review` prompts.
+
+For mechanical release bumps (`--budget none`), `evaluateContextBudget()` automatically exempts declarative release manifests (`package.json`, `pyproject.toml`, `Cargo.toml`, `server.json`, `tauri.conf.json`, `Dockerfile`, and `.claude-plugin/plugin.json`) alongside generated lockfiles so multi-surface version bumps never trigger false context-budget warnings.
 
 ### 2. Connect via Model Context Protocol (MCP)
 
@@ -298,7 +311,8 @@ LogNexus includes a native, lightweight JSON-RPC 2.0 stdio server (`lognexus mcp
 **Claude Desktop, Cursor & VS Code Setup** — configuration files:
 - **macOS:** `~/Library/Application Support/Claude/claude_desktop_config.json` or `~/.claude.json`
 - **Linux:** `~/.config/Claude/claude_desktop_config.json` or `~/.claude.json`
-- **Windows:** `%APPDATA%\Claude\claude_desktop_config.json` or `~/.claude.json`
+- **Windows (Classic Installer):** `%APPDATA%\Claude\claude_desktop_config.json` or `~/.claude.json`
+- **Windows (Microsoft Store / MSIX):** `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude\claude_desktop_config.json` (auto-detected and validated by `npx @digital-lake/lognexus doctor --mcp`)
 - **Cursor / VS Code:** `~/.cursor/mcp.json`, `.cursor/mcp.json` or `.vscode/mcp.json`
 
 ```json

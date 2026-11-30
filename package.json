@@ -1,6 +1,6 @@
 {
   "name": "@digital-lake/lognexus",
-  "version": "1.6.3",
+  "version": "1.6.4",
   "mcpName": "io.github.digital-lake-ai/lognexus",
   "description": "The Universal, Git-powered context & rules framework for native AI agents (Claude, OpenAI, Gemini, DeepSeek) across Linux, macOS, and Windows. Scaffolding CLI, native MCP server, and repository governance.",
   "type": "module",
@@ -90,9 +90,9 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.8",
-    "@types/node": "^26.6.6",
+    "@biomejs/biome": "^2.6.9",
+    "@types/node": "^26.6.11",
     "typescript": "^7.0.2",
-    "vitest": "^5.1.1"
+    "vitest": "^5.1.2"
   }
 }

@@ -2,10 +2,12 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { basename, dirname, extname, join, resolve } from "node:path";
 import {
   buildAnonymousDiagnosticPayload,
+  getTelemetryPath,
   loadTelemetry,
   type ScopedTelemetryFilter,
   saveTelemetry,
   syncTelemetryFromGitNotes,
+  toIsoWeekKey,
 } from "./collector.js";
 import { resolveConfinedOutputPath } from "./report.js";
 import {
@@ -15,6 +17,12 @@ import {
   COHORT_TOTALS_DEFAULT,
   type CohortBenchmark,
   CohortBenchmarkSchema,
+  type CohortDelta,
+  type CohortWatermark,
+  CohortWatermarkSchema,
+  type SiteCohortMetrics,
+  SiteCohortMetricsSchema,
+  type WeeklyTelemetryBucket,
 } from "./schema.js";
 
 const URL_SCHEMES = ["http", "https", "ftp", "ssh", "git"];
@@ -417,34 +425,147 @@ function medianOf(values: number[]): number {
   return Number(raw.toFixed(2));
 }
 
+function round3(value: number): number {
+  return Number(value.toFixed(3));
+}
+
 function round6(value: number): number {
   return Number(value.toFixed(6));
+}
+
+function compareGeneratedAt(a: string, b: string): number {
+  const ta = Date.parse(a);
+  const tb = Date.parse(b);
+  if (!Number.isNaN(ta) && !Number.isNaN(tb) && ta !== tb) {
+    return ta - tb;
+  }
+  return a.localeCompare(b);
+}
+
+function isUnscopedSnapshot(payload: AnonymousDiagnosticPayload): boolean {
+  return (
+    payload.scope === undefined ||
+    (payload.scope.issue === null && payload.scope.since === null && payload.scope.branch === null)
+  );
+}
+
+function shouldReplaceSnapshot(
+  existing: AnonymousDiagnosticPayload | undefined,
+  candidate: AnonymousDiagnosticPayload,
+): boolean {
+  if (existing === undefined) return true;
+  const existingUnscoped = isUnscopedSnapshot(existing);
+  const candidateUnscoped = isUnscopedSnapshot(candidate);
+  if (candidateUnscoped && !existingUnscoped) return true;
+  if (!candidateUnscoped && existingUnscoped) return false;
+  return compareGeneratedAt(candidate.generatedAt, existing.generatedAt) > 0;
+}
+
+function discoverChildRepoPayloads(
+  discoverDirs: readonly string[],
+  cwd: string,
+): AnonymousDiagnosticPayload[] {
+  const payloads: AnonymousDiagnosticPayload[] = [];
+  const visitedRepos = new Set<string>();
+
+  for (const rawRoot of discoverDirs) {
+    const rootDir = resolve(cwd, rawRoot);
+    if (!existsSync(rootDir)) continue;
+    let rootStats: ReturnType<typeof statSync>;
+    try {
+      rootStats = statSync(rootDir);
+    } catch {
+      continue;
+    }
+    if (!rootStats.isDirectory()) continue;
+
+    let entries: import("node:fs").Dirent[];
+    try {
+      entries = readdirSync(rootDir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
+
+      const repoDir = join(rootDir, entry.name);
+      if (visitedRepos.has(repoDir)) continue;
+      visitedRepos.add(repoDir);
+
+      const snapshotPath = join(repoDir, ".lognexus", DEFAULT_SNAPSHOT_NAME);
+      if (existsSync(snapshotPath)) {
+        const snapshot = readSnapshot(snapshotPath);
+        if (snapshot !== null && snapshot.summary.totalCommits > 0) {
+          payloads.push(snapshot);
+          continue;
+        }
+      }
+
+      const telemetryPath = getTelemetryPath(repoDir);
+      if (existsSync(telemetryPath)) {
+        const store = loadTelemetry(repoDir);
+        if (store.summary.totalCommits > 0) {
+          const parsed = AnonymousDiagnosticPayloadSchema.safeParse(
+            buildAnonymousDiagnosticPayload(store),
+          );
+          if (parsed.success) {
+            payloads.push(parsed.data);
+          }
+        }
+      }
+    }
+  }
+
+  return payloads;
+}
+
+export interface AggregateCohortOptions {
+  cwd?: string;
+  discoverDirs?: string[];
+  watermarkPath?: string;
+  updateWatermark?: boolean;
 }
 
 /**
  * Builds a multi-repository cohort benchmark from exported snapshots.
  *
- * Snapshots are deduplicated per anonymous project — the newest `generatedAt` wins — so an
- * operator can point the aggregator at an over-collected directory without skewing totals.
+ * Snapshots are deduplicated per anonymous project — unscoped snapshots beat scoped ones,
+ * then the newest `generatedAt` wins — so an operator can point the aggregator at an
+ * over-collected directory or workspace root without skewing totals.
  */
 export function aggregateBenchmarkCohort(
   inputs: string[],
-  cwd: string = process.cwd(),
+  cwdOrOptions: string | AggregateCohortOptions = process.cwd(),
+  maybeOptions: Omit<AggregateCohortOptions, "cwd"> = {},
 ): CohortBenchmark {
+  const options: AggregateCohortOptions =
+    typeof cwdOrOptions === "string" ? { cwd: cwdOrOptions, ...maybeOptions } : cwdOrOptions;
+  const cwd = options.cwd ?? process.cwd();
+  const discoverDirs = options.discoverDirs ?? [];
   const newestById = new Map<string, AnonymousDiagnosticPayload>();
 
   for (const filePath of collectSnapshotFiles(inputs, cwd)) {
     const payload = readSnapshot(filePath);
     if (payload === null) continue;
+    if (shouldReplaceSnapshot(newestById.get(payload.anonymousProjectId), payload)) {
+      newestById.set(payload.anonymousProjectId, payload);
+    }
+  }
 
-    const existing = newestById.get(payload.anonymousProjectId);
-    if (existing === undefined || payload.generatedAt > existing.generatedAt) {
+  for (const payload of discoverChildRepoPayloads(discoverDirs, cwd)) {
+    if (shouldReplaceSnapshot(newestById.get(payload.anonymousProjectId), payload)) {
       newestById.set(payload.anonymousProjectId, payload);
     }
   }
 
   const payloads = [...newestById.values()];
-  const totals = { ...COHORT_TOTALS_DEFAULT };
+  const totals = {
+    ...COHORT_TOTALS_DEFAULT,
+    tierCommits: { "tier-1": 0, "tier-2": 0, "tier-3": 0 },
+  };
+  const weeklyMap = new Map<string, WeeklyTelemetryBucket>();
 
   for (const payload of payloads) {
     const summary = payload.summary;
@@ -466,6 +587,42 @@ export function aggregateBenchmarkCohort(
     totals.swarmCommits += summary.swarmCommits ?? 0;
     totals.totalSwarmPosts += summary.totalSwarmPosts ?? 0;
     totals.maxSwarmWorkers = Math.max(totals.maxSwarmWorkers ?? 0, summary.maxSwarmWorkers ?? 0);
+
+    const payloadBuckets =
+      payload.weeklyBuckets && payload.weeklyBuckets.length > 0
+        ? payload.weeklyBuckets
+        : summary.totalCommits > 0
+          ? [
+              {
+                week: toIsoWeekKey(Date.parse(payload.generatedAt) || Date.now()),
+                commits: summary.totalCommits,
+                linesAdded: summary.totalLinesAdded,
+                baselineCostUsd: summary.estimatedBaselineCostUsd,
+                actualCostUsd: summary.estimatedActualCostUsd,
+                costSavingsUsd: summary.estimatedCostSavingsUsd,
+                tokensSaved: summary.estimatedTokensSaved,
+              },
+            ]
+          : [];
+
+    for (const bucket of payloadBuckets) {
+      const acc = weeklyMap.get(bucket.week) ?? {
+        week: bucket.week,
+        commits: 0,
+        linesAdded: 0,
+        baselineCostUsd: 0,
+        actualCostUsd: 0,
+        costSavingsUsd: 0,
+        tokensSaved: 0,
+      };
+      acc.commits += bucket.commits;
+      acc.linesAdded += bucket.linesAdded;
+      acc.baselineCostUsd = round3(acc.baselineCostUsd + bucket.baselineCostUsd);
+      acc.actualCostUsd = round3(acc.actualCostUsd + bucket.actualCostUsd);
+      acc.costSavingsUsd = round3(acc.costSavingsUsd + bucket.costSavingsUsd);
+      acc.tokensSaved += bucket.tokensSaved;
+      weeklyMap.set(bucket.week, acc);
+    }
   }
 
   totals.weightedCostSavingsPct =
@@ -492,6 +649,7 @@ export function aggregateBenchmarkCohort(
     for (const [tier, commits] of Object.entries(payload.summary.tierCommits)) {
       if (tier === "tier-1" || tier === "tier-2" || tier === "tier-3") {
         tierDistribution[tier] += commits;
+        totals.tierCommits[tier] += commits;
       }
     }
 
@@ -515,9 +673,84 @@ export function aggregateBenchmarkCohort(
     }
   }
 
+  const weekly = [...weeklyMap.values()].sort((a, b) => a.week.localeCompare(b.week)).slice(-12);
+
+  const generatedAt = new Date().toISOString();
+  let delta: CohortDelta | undefined;
+
+  if (options.watermarkPath !== undefined) {
+    const resolvedWatermark = resolveConfinedOutputPath(cwd, options.watermarkPath);
+    let previous: CohortWatermark | null = null;
+    if (existsSync(resolvedWatermark)) {
+      try {
+        const parsed = CohortWatermarkSchema.safeParse(
+          JSON.parse(readFileSync(resolvedWatermark, "utf8")),
+        );
+        if (parsed.success) previous = parsed.data;
+      } catch {
+        previous = null;
+      }
+    }
+
+    const prevProjects = previous?.projects ?? {};
+    let newProjects = 0;
+    let changedProjects = 0;
+    let deltaCommits = 0;
+    let deltaCostSavingsUsd = 0;
+    let deltaTokensSaved = 0;
+
+    for (const payload of payloads) {
+      const prevProj = prevProjects[payload.anonymousProjectId];
+      if (prevProj === undefined) {
+        newProjects += 1;
+        deltaCommits += payload.summary.totalCommits;
+        deltaCostSavingsUsd += payload.summary.estimatedCostSavingsUsd;
+        deltaTokensSaved += payload.summary.estimatedTokensSaved;
+      } else {
+        const changed =
+          payload.summary.totalCommits !== prevProj.commits ||
+          round3(payload.summary.estimatedCostSavingsUsd) !== round3(prevProj.costSavingsUsd) ||
+          payload.summary.estimatedTokensSaved !== prevProj.tokensSaved;
+        if (changed) changedProjects += 1;
+        deltaCommits += payload.summary.totalCommits - prevProj.commits;
+        deltaCostSavingsUsd += payload.summary.estimatedCostSavingsUsd - prevProj.costSavingsUsd;
+        deltaTokensSaved += payload.summary.estimatedTokensSaved - prevProj.tokensSaved;
+      }
+    }
+
+    delta = {
+      previousReviewedAt: previous ? previous.lastReviewedAt : null,
+      newProjects,
+      changedProjects,
+      deltaCommits,
+      deltaCostSavingsUsd: round3(deltaCostSavingsUsd),
+      deltaTokensSaved,
+    };
+
+    if (options.updateWatermark === true) {
+      const nextWatermark: CohortWatermark = {
+        schemaVersion: "1.0.0",
+        lastReviewedAt: generatedAt,
+        projects: Object.fromEntries(
+          payloads.map((p) => [
+            p.anonymousProjectId,
+            {
+              commits: p.summary.totalCommits,
+              costSavingsUsd: p.summary.estimatedCostSavingsUsd,
+              tokensSaved: p.summary.estimatedTokensSaved,
+              generatedAt: p.generatedAt,
+            },
+          ]),
+        ),
+      };
+      mkdirSync(dirname(resolvedWatermark), { recursive: true });
+      writeFileSync(resolvedWatermark, `${JSON.stringify(nextWatermark, null, 2)}\n`, "utf8");
+    }
+  }
+
   return CohortBenchmarkSchema.parse({
     schemaVersion: "2.0.0",
-    generatedAt: new Date().toISOString(),
+    generatedAt,
     cohortSize: payloads.length,
     projectIds: payloads.map((p) => p.anonymousProjectId),
     totals,
@@ -525,6 +758,8 @@ export function aggregateBenchmarkCohort(
     tierDistribution,
     stackDistribution,
     modelDistribution,
+    weekly,
+    ...(delta !== undefined ? { delta } : {}),
   });
 }
 
@@ -632,8 +867,9 @@ export function generateCohortBenchmarkReportFile(
   inputs: string[],
   outputPath: string,
   cwd: string = process.cwd(),
+  options: Omit<AggregateCohortOptions, "cwd"> = {},
 ): { filePath: string; cohort: CohortBenchmark; content: string } {
-  const cohort = aggregateBenchmarkCohort(inputs, cwd);
+  const cohort = aggregateBenchmarkCohort(inputs, cwd, options);
   const content = formatCohortMarkdownReport(cohort);
   const filePath = resolveConfinedOutputPath(cwd, outputPath);
 
@@ -641,4 +877,44 @@ export function generateCohortBenchmarkReportFile(
   writeFileSync(filePath, content, "utf8");
 
   return { filePath, cohort, content };
+}
+
+/**
+ * Exports a compact, strictly Zero-PII cohort metrics JSON file (confined inside `cwd`)
+ * suitable for static dashboard panels (no project IDs, repo names, or local paths).
+ */
+export function exportCohortSiteMetricsFile(
+  cohort: CohortBenchmark,
+  outputPath: string,
+  cwd: string = process.cwd(),
+): { filePath: string; metrics: SiteCohortMetrics; bytes: number } {
+  const resolvedOut = resolveConfinedOutputPath(cwd, outputPath);
+  const metrics = SiteCohortMetricsSchema.parse({
+    schemaVersion: "1.0.0",
+    updatedAt: cohort.generatedAt,
+    projectsCount: cohort.cohortSize,
+    totals: {
+      commits: cohort.totals.commits,
+      totalLinesAdded: cohort.totals.totalLinesAdded,
+      weightedCostSavingsPct: cohort.totals.weightedCostSavingsPct,
+      costSavingsUsd: round3(cohort.totals.costSavingsUsd),
+      tokensSaved: cohort.totals.tokensSaved,
+      swarmCommits: cohort.totals.swarmCommits,
+      tierCommits: cohort.totals.tierCommits,
+    },
+    weekly: (cohort.weekly ?? []).slice(-12),
+  });
+
+  const serialized = `${JSON.stringify(metrics)}\n`;
+  for (const id of cohort.projectIds) {
+    if (id !== "" && serialized.includes(id)) {
+      throw new ZeroPiiViolationError("the site metrics payload contains an anonymousProjectId");
+    }
+  }
+  assertZeroPiiLeakage(serialized, [basename(resolve(cwd))]);
+
+  mkdirSync(dirname(resolvedOut), { recursive: true });
+  writeFileSync(resolvedOut, serialized, "utf8");
+
+  return { filePath: resolvedOut, metrics, bytes: Buffer.byteLength(serialized, "utf8") };
 }

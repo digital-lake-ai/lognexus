@@ -46,6 +46,25 @@ describe("doctor diagnostics", () => {
     expect(check.message).toContain("routing mode: warn");
   });
 
+  it("warns when .claude/settings.json contains legacy 1.6.0-1.6.2 Token Shield deny rules", () => {
+    const logDir = join(tempDir, ".lognexus");
+    const claudeDir = join(tempDir, ".claude");
+    mkdirSync(logDir);
+    mkdirSync(claudeDir);
+    writeFileSync(join(logDir, "routing.md"), "# Routing\nrouting: confirm\n", "utf8");
+    writeFileSync(
+      join(claudeDir, "settings.json"),
+      JSON.stringify({ permissions: { deny: ["Read(./package-lock.json)", "Grep(./yarn.lock)"] } }),
+      "utf8",
+    );
+
+    const check = checkRulesConfig(tempDir);
+    expect(check.status).toBe("warn");
+    expect(check.message).toContain(
+      "legacy 1.6.0–1.6.2 Token Shield rules in .claude/settings.json (re-run 'npx @digital-lake/lognexus init --protect-tokens')",
+    );
+  });
+
   it("runDiagnostics returns an array of checks", () => {
     const results = runDiagnostics(process.cwd());
     expect(Array.isArray(results)).toBe(true);
@@ -599,6 +618,45 @@ describe("doctor diagnostics", () => {
       });
       expect(withMcp).toHaveLength(7);
       expect(withMcp[6]?.name).toBe("MCP Client Configs");
+    });
+
+    it("detects Windows MSIX Claude Desktop config under LOCALAPPDATA\\Packages\\Claude_*", () => {
+      const home = join(tempDir, "win-home");
+      const localAppData = join(tempDir, "win-local");
+      const msixConfig = join(
+        localAppData,
+        "Packages",
+        "Claude_pzs8sxrjxfjjc",
+        "LocalCache",
+        "Roaming",
+        "Claude",
+        "claude_desktop_config.json",
+      );
+      mkdirSync(join(msixConfig, ".."), { recursive: true });
+      writeFileSync(
+        msixConfig,
+        JSON.stringify({
+          mcpServers: {
+            lognexus: { command: "npx", args: ["-y", "@digital-lake/lognexus", "mcp"] },
+          },
+        }),
+        "utf8",
+      );
+
+      const check = checkMcpClientConfigs(tempDir, {
+        platform: "win32",
+        homeDir: home,
+        env: { LOCALAPPDATA: localAppData },
+      });
+      expect(check.status).toBe("pass");
+      expect(check.message).toContain("Claude Desktop (MSIX) (npx @digital-lake/lognexus mcp)");
+
+      const missingPackagesCheck = checkMcpClientConfigs(tempDir, {
+        platform: "win32",
+        homeDir: home,
+        env: { LOCALAPPDATA: join(tempDir, "missing-local") },
+      });
+      expect(missingPackagesCheck.status).toBe("warn");
     });
   });
 });

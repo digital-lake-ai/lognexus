@@ -2283,5 +2283,55 @@ describe("LogNexus Telemetry & ROI Engine (v1.2.0)", () => {
       expect(model?.totalDurationSec).toBe(18675);
       expect(model?.avgSubtaskDurationSec).toBe(125);
     });
+
+    it("resets lifetime counters on scoped sync and builds capped ISO-8601 weeklyBuckets", () => {
+      enableTelemetry({ cwd: tempDir, acceptTerms: true });
+      recordReviewGateBlock(tempDir);
+      recordReviewGateBlock(tempDir);
+
+      // Seed 14 distinct ISO weeks in 2027 (after the beforeEach bootstrap commit)
+      const baseDate = new Date("2027-01-04T12:00:00Z").getTime();
+      for (let w = 0; w < 14; w += 1) {
+        const weekIso = new Date(baseDate + w * 7 * 86_400_000).toISOString();
+        const rel = `src/week-${w}.ts`;
+        const full = join(tempDir, rel);
+        mkdirSync(dirname(full), { recursive: true });
+        writeFileSync(full, `export const week${w} = ${w};\n`, "utf8");
+        execSync("git add -A", { cwd: tempDir, stdio: "ignore" });
+        execSync(
+          `git commit -q -m "feat(#${w < 12 ? 100 : 101}/T${w + 1}): week ${w}" --author "google/gemini-3.8-flash <flash@example.com>" --date "${weekIso}"`,
+          { cwd: tempDir, stdio: "ignore" },
+        );
+        const sha = execSync("git rev-parse HEAD", { cwd: tempDir, encoding: "utf8" }).trim();
+        note(sha, {
+          $schema: "lognexus/note/v1",
+          issue: { id: w < 12 ? 100 : 101 },
+          subtask: { id: `T${w + 1}` },
+        });
+      }
+
+      const persisted = loadTelemetry(tempDir);
+      persisted.summary.totalSubtasksCompleted = 99;
+      saveTelemetry(persisted, tempDir);
+
+      const scoped = syncTelemetryFromGitNotes(tempDir, { issue: 101 });
+      expect(scoped.summary.reviewGateBlocksPrevented).toBe(0);
+      expect(scoped.summary.totalSubtasksCompleted).toBe(2);
+      expect(scoped.weeklyBuckets).toHaveLength(2);
+      expect(scoped.weeklyBuckets?.map((b) => b.week)).toEqual(["2027-W13", "2027-W14"]);
+
+      const unscoped = syncTelemetryFromGitNotes(tempDir);
+      expect(unscoped.summary.reviewGateBlocksPrevented).toBe(2);
+      expect(unscoped.summary.totalSubtasksCompleted).toBe(99);
+      expect(unscoped.weeklyBuckets).toHaveLength(12);
+      expect(unscoped.weeklyBuckets?.[0]?.week).toBe("2027-W03");
+      expect(unscoped.weeklyBuckets?.[11]?.week).toBe("2027-W14");
+
+      const payload = buildAnonymousDiagnosticPayload(unscoped);
+      expect(payload.weeklyBuckets).toHaveLength(12);
+      expect(payload.weeklyBuckets?.[11]?.commits).toBeGreaterThanOrEqual(1);
+      expect(payload.weeklyBuckets?.[11]?.costSavingsUsd).toBeGreaterThan(0);
+      expect(payload.weeklyBuckets?.[11]?.tokensSaved).toBeGreaterThan(0);
+    });
   });
 });

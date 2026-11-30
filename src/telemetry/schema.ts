@@ -51,6 +51,17 @@ export const TierCommitDistributionSchema = z.object({
 });
 export type TierCommitDistribution = z.infer<typeof TierCommitDistributionSchema>;
 
+export const WeeklyTelemetryBucketSchema = z.object({
+  week: z.string(),
+  commits: z.number().default(0),
+  linesAdded: z.number().default(0),
+  baselineCostUsd: z.number().default(0),
+  actualCostUsd: z.number().default(0),
+  costSavingsUsd: z.number().default(0),
+  tokensSaved: z.number().default(0),
+});
+export type WeeklyTelemetryBucket = z.infer<typeof WeeklyTelemetryBucketSchema>;
+
 export const TelemetrySummarySchema = z.object({
   totalCommits: z.number().default(0),
   totalLinesAdded: z.number().default(0),
@@ -134,6 +145,7 @@ export const TelemetryStoreSchema = z.object({
   extensions: z.record(z.string(), ExtensionStatSchema).default({}),
   models: z.record(z.string(), ModelStatSchema).default({}),
   summary: TelemetrySummarySchema.default(DEFAULT_TELEMETRY_SUMMARY),
+  weeklyBuckets: z.array(WeeklyTelemetryBucketSchema).optional(),
   lastUpdated: z.string().default(() => new Date().toISOString()),
 });
 export type TelemetryStore = z.infer<typeof TelemetryStoreSchema>;
@@ -158,6 +170,7 @@ export const AnonymousDiagnosticPayloadSchema = z.object({
   summary: TelemetrySummarySchema,
   languageBreakdown: z.array(ExtensionStatSchema),
   modelBreakdown: z.array(ModelStatSchema),
+  weeklyBuckets: z.array(WeeklyTelemetryBucketSchema).optional(),
   scope: AnonymousDiagnosticScopeSchema.optional(),
   generatedAt: z.string().default(() => new Date().toISOString()),
   dispatchedAt: z.string().optional(),
@@ -187,6 +200,7 @@ export const CohortTotalsSchema = z.object({
   swarmCommits: z.number().default(0),
   totalSwarmPosts: z.number().default(0),
   maxSwarmWorkers: z.number().default(0),
+  tierCommits: TierCommitDistributionSchema.default({ "tier-1": 0, "tier-2": 0, "tier-3": 0 }),
 });
 export type CohortTotals = z.infer<typeof CohortTotalsSchema>;
 
@@ -228,7 +242,50 @@ export const COHORT_TOTALS_DEFAULT: CohortTotals = {
   swarmCommits: 0,
   totalSwarmPosts: 0,
   maxSwarmWorkers: 0,
+  tierCommits: { "tier-1": 0, "tier-2": 0, "tier-3": 0 },
 };
+
+export const CohortWatermarkProjectSchema = z.object({
+  commits: z.number().default(0),
+  costSavingsUsd: z.number().default(0),
+  tokensSaved: z.number().default(0),
+  generatedAt: z.string(),
+});
+export type CohortWatermarkProject = z.infer<typeof CohortWatermarkProjectSchema>;
+
+export const CohortWatermarkSchema = z.object({
+  schemaVersion: z.string().default("1.0.0"),
+  lastReviewedAt: z.string(),
+  projects: z.record(z.string(), CohortWatermarkProjectSchema).default({}),
+});
+export type CohortWatermark = z.infer<typeof CohortWatermarkSchema>;
+
+export const CohortDeltaSchema = z.object({
+  previousReviewedAt: z.string().nullable(),
+  newProjects: z.number(),
+  changedProjects: z.number(),
+  deltaCommits: z.number(),
+  deltaCostSavingsUsd: z.number(),
+  deltaTokensSaved: z.number(),
+});
+export type CohortDelta = z.infer<typeof CohortDeltaSchema>;
+
+export const SiteCohortMetricsSchema = z.object({
+  schemaVersion: z.string().default("1.0.0"),
+  updatedAt: z.string(),
+  projectsCount: z.number(),
+  totals: z.object({
+    commits: z.number(),
+    totalLinesAdded: z.number(),
+    weightedCostSavingsPct: z.number(),
+    costSavingsUsd: z.number(),
+    tokensSaved: z.number(),
+    swarmCommits: z.number(),
+    tierCommits: TierCommitDistributionSchema,
+  }),
+  weekly: z.array(WeeklyTelemetryBucketSchema),
+});
+export type SiteCohortMetrics = z.infer<typeof SiteCohortMetricsSchema>;
 
 export const COHORT_MEDIANS_DEFAULT: CohortMedians = {
   costSavingsPct: 0,
@@ -252,5 +309,7 @@ export const CohortBenchmarkSchema = z.object({
   }),
   stackDistribution: z.record(z.string(), z.number()).default({}),
   modelDistribution: z.record(z.string(), CohortModelEntrySchema).default({}),
+  weekly: z.array(WeeklyTelemetryBucketSchema).optional(),
+  delta: CohortDeltaSchema.optional(),
 });
 export type CohortBenchmark = z.infer<typeof CohortBenchmarkSchema>;

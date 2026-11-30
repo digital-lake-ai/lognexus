@@ -307,20 +307,44 @@ const GENERATED_LOCKFILES = new Set([
   "Gemfile.lock",
 ]);
 
+export const DECLARATIVE_RELEASE_MANIFESTS = new Set([
+  "package.json",
+  "pyproject.toml",
+  "cargo.toml",
+  "server.json",
+  "tauri.conf.json",
+  "dockerfile",
+]);
+
 export function evaluateContextBudget(targetDir: string = process.cwd()): ContextBudgetStatus {
   const state = loadState(targetDir);
-  const allowedFiles =
+  const contract =
     state.currentSubtask !== null && state.currentSubtask.status !== "completed"
-      ? (state.currentSubtask.contract?.allowedFiles ?? [])
-      : [];
+      ? state.currentSubtask.contract
+      : undefined;
+  const allowedFiles = contract?.allowedFiles ?? [];
+  const exemptReleaseManifests = contract?.decisionBudget === "none";
 
-  const implFiles = allowedFiles.filter(
-    (file) =>
-      !file.endsWith(".md") &&
-      !file.startsWith(".lognexus/") &&
-      !file.startsWith("tests/") &&
-      !GENERATED_LOCKFILES.has(basename(file)),
-  );
+  const implFiles = allowedFiles.filter((file) => {
+    if (
+      file.endsWith(".md") ||
+      file.startsWith(".lognexus/") ||
+      file.startsWith("tests/") ||
+      GENERATED_LOCKFILES.has(basename(file))
+    ) {
+      return false;
+    }
+    if (exemptReleaseManifests) {
+      const normalized = file.replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase();
+      if (
+        DECLARATIVE_RELEASE_MANIFESTS.has(basename(normalized)) ||
+        normalized === ".claude-plugin/plugin.json"
+      ) {
+        return false;
+      }
+    }
+    return true;
+  });
 
   let totalLines = 0;
   for (const file of implFiles) {
@@ -533,6 +557,13 @@ export function renderCompactDispatchPrompt(handoff: ContextHandoff): string {
   const issueTag = handoff.issue ? `Issue #${handoff.issue.id}` : "active issue";
   const branch = handoff.issue?.branch ?? "current scoped branch";
   const planRef = handoff.planFile ?? ".lognexus/handoff.md";
+  const readTargets = [...new Set([planRef, ".lognexus/handoff.md", ".lognexus/state.json"])].map(
+    (target) => `\`${target}\``,
+  );
+  const formattedTargets =
+    readTargets.length <= 2
+      ? readTargets.join(" and ")
+      : `${readTargets.slice(0, -1).join(", ")}, and ${readTargets[readTargets.length - 1]}`;
   const taskRef = handoff.contract ? `subtask ${handoff.contract.id}` : "all planned subtasks";
   const author =
     handoff.contract?.assignee ?? handoff.routing?.implementer ?? "<provider>/<model> (<client>)";
@@ -545,7 +576,7 @@ export function renderCompactDispatchPrompt(handoff: ContextHandoff): string {
     forbidden.length > 0 ? `0 changes in ${forbidden.map((f) => `\`${f}\``).join(", ")}, ` : "";
   return [
     `Execute ${issueTag} (${taskRef}) on branch \`${branch}\`.`,
-    `1. Read \`${planRef}\`, \`.lognexus/handoff.md\`, and \`.lognexus/state.json\` first (do not inline specs in chat).`,
+    `1. Read ${formattedTargets} first (do not inline specs in chat).`,
     `2. Sign every commit with \`--author "${author}"\`${authorHint} and \`--finish-task\`.`,
     `3. Governance guards: ${forbiddenGuard}0 \`fetch()\` calls, and strict \`{ shell: false }\`.`,
     `4. Assistant vs. Contract boundary: operate freely with your native IDE/assistant capabilities during conversation and exploration, but once executing the active subtask contract, strictly obey LogNexus contract governance (\`allowedFiles\`, \`forbiddenFiles\`, \`decisionBudget\`, and verification).`,
