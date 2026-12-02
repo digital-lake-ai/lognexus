@@ -1,0 +1,50 @@
+{
+  "$schema": "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
+  "generator": "LogNexus",
+  "version": "1.6.4",
+  "timestamp": "2026-12-02T01:24:18.147Z",
+  "issue": {
+    "id": 109,
+    "title": "feat(telemetry,site,handoff): stacked weekly tier bars, ModelCanon v0.3.1 sync, and native --review dispatch",
+    "tier": "tier-2"
+  },
+  "subtask": {
+    "id": "T2",
+    "title": "Sync qwen4-max/glm-flashx detectors and Dec 2026 active catalog labels with ModelCanon v0.3.1",
+    "status": "completed",
+    "contract": {
+      "allowedFiles": [
+        "src/telemetry/detector.ts",
+        "src/audit/audit.ts",
+        "src/status.ts",
+        "src/scaffold.ts",
+        "src/mcp/prompts.ts",
+        "tests/telemetry.test.ts",
+        "tests/audit.test.ts",
+        "tests/status.test.ts",
+        "tests/scaffold.test.ts",
+        "tests/mcp.test.ts"
+      ],
+      "forbiddenFiles": [
+        "src/mcp/tools.ts",
+        "package.json",
+        ".claude-plugin/plugin.json",
+        "commands/",
+        "skills/"
+      ],
+      "decisionBudget": "narrow",
+      "verificationCmd": "npx vitest run tests/telemetry.test.ts tests/audit.test.ts tests/status.test.ts tests/scaffold.test.ts tests/mcp.test.ts && npm run lint",
+      "assignee": "google/gemini-4-hydrogen-high (antigravity)",
+      "isolation": "swarm",
+      "swarmWorkers": 1
+    },
+    "durationSec": 292
+  },
+  "tier": "tier-2",
+  "tierExplicit": false,
+  "author": "google/gemini-4-hydrogen-high (antigravity)",
+  "swarm": {
+    "workers": 1,
+    "posts": 0
+  }
+}
