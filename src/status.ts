@@ -307,14 +307,14 @@ const SINGLE_ECOSYSTEM_TIER_LABELS: Partial<
   },
   codex: {
     base: "tier-1 (Reasoning / Planning: OpenAI GPT-6.2 Astra / GPT-6-Cyber)",
-    issue: "tier-3 (Scoped Execution: OpenAI GPT-6 Luna / codex-mini)",
+    issue: "tier-3 (Scoped Execution: OpenAI GPT-6 Luna)",
   },
   copilot: {
     base: "tier-1 (Reasoning / Planning: Claude Fable 5.2 / GPT-6.2 Astra)",
     issue: "tier-3 (Scoped Execution: Claude Haiku 5.5 / GPT-6 Luna)",
   },
   kimi: {
-    base: "tier-1 (Reasoning / Planning: Kimi K3.1 Pro / K3 Thinking)",
+    base: "tier-1 (Reasoning / Planning: Kimi K3.1 Pro)",
     issue: "tier-3 (Scoped Execution: Kimi Code / K3)",
   },
   zed: {
@@ -376,9 +376,9 @@ export function getProjectStatus(targetDir: string = process.cwd()): ProjectStat
   const singleLabels = singleEcosystem ? SINGLE_ECOSYSTEM_TIER_LABELS[singleEcosystem] : undefined;
   const recommendedTier = activeIssue
     ? (singleLabels?.issue ??
-      "tier-3 (Scoped Execution: Claude Haiku 5.5, GPT-6 Luna, DeepSeek Flash / Chat, GLM-5.3-Flash, Kimi K3, Grok Code Fast, Gemini Flash)")
+      "tier-3 (Scoped Execution: Claude Haiku 5.5, GPT-6 Luna, DeepSeek Flash, GLM-5.3-Flash, Kimi K3, Gemini Flash)")
     : (singleLabels?.base ??
-      "tier-1 (Reasoning / Planning: Gemini 4 Carbon / Argon / Neon, Claude Fable 5.2 / Claude Opus 5.5, OpenAI GPT-6.2 Astra / GPT-6.1 Terra / GPT-6-Cyber, Grok 4.7, DeepSeek R1 / V4-Pro, GLM-5.3, Qwen4 Max)");
+      "tier-1 (Reasoning / Planning: Gemini 4 Carbon / Argon / Neon, Claude Fable 5.2 / Claude Opus 5.5, OpenAI GPT-6.2 Astra / GPT-6-Cyber, Grok 4.7, DeepSeek R1 / V4-Pro, GLM-5.3, Qwen4 Max)");
 
   return {
     branch,

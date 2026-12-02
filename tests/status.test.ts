@@ -42,9 +42,26 @@ describe("getProjectStatus", () => {
       const status = getProjectStatus(dir);
 
       expect(status.branch).toBe("main");
-      expect(status.recommendedTier).toContain("tier-1");
+      expect(status.recommendedTier.startsWith("tier-1 (")).toBe(true);
       expect(status.recommendedTier).toContain("Gemini 4 Carbon / Argon");
-      expect(status.recommendedTier).toContain("GPT-6.1 Terra");
+      expect(status.recommendedTier).not.toContain("GPT-6.1 Terra");
+      expect(status.recommendedTier).not.toContain("codex-mini");
+      expect(status.recommendedTier).not.toContain("Grok Code Fast");
+      expect(status.recommendedTier).not.toContain("K3 Thinking");
+      expect(status.recommendedTier).not.toContain("/ Chat");
+
+      execFileSync("git", ["checkout", "-b", "issue/109-default-tier3"], {
+        cwd: dir,
+        stdio: "ignore",
+        shell: false,
+      });
+      const issueStatus = getProjectStatus(dir);
+      expect(issueStatus.recommendedTier.startsWith("tier-3 (")).toBe(true);
+      expect(issueStatus.recommendedTier).not.toContain("GPT-6.1 Terra");
+      expect(issueStatus.recommendedTier).not.toContain("codex-mini");
+      expect(issueStatus.recommendedTier).not.toContain("Grok Code Fast");
+      expect(issueStatus.recommendedTier).not.toContain("K3 Thinking");
+      expect(issueStatus.recommendedTier).not.toContain("/ Chat");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -94,8 +111,9 @@ describe("getProjectStatus", () => {
         shell: false,
       });
       const codexIssue = getProjectStatus(codexDir);
+      expect(codexIssue.recommendedTier.startsWith("tier-3 (")).toBe(true);
       expect(codexIssue.recommendedTier).toContain("GPT-6 Luna");
-      expect(codexIssue.recommendedTier).toContain("codex-mini");
+      expect(codexIssue.recommendedTier).not.toContain("codex-mini");
       expect(codexIssue.recommendedTier).not.toContain("Sonnet 5.5");
       expect(codexIssue.recommendedTier).not.toContain("GPT-6.2 Sol");
 
@@ -152,7 +170,9 @@ describe("getProjectStatus", () => {
       mkdirSync(join(dir, ".kimi"));
       const mainStatus = getProjectStatus(dir);
       expect(mainStatus.ecosystemProfile).toBe("single-client (kimi)");
+      expect(mainStatus.recommendedTier.startsWith("tier-1 (")).toBe(true);
       expect(mainStatus.recommendedTier).toContain("Kimi K3.1 Pro");
+      expect(mainStatus.recommendedTier).not.toContain("K3 Thinking");
 
       execFileSync("git", ["checkout", "-b", "issue/90-kimi"], {
         cwd: dir,
@@ -160,6 +180,7 @@ describe("getProjectStatus", () => {
         shell: false,
       });
       const issueStatus = getProjectStatus(dir);
+      expect(issueStatus.recommendedTier.startsWith("tier-3 (")).toBe(true);
       expect(issueStatus.recommendedTier).toContain("Kimi Code");
     } finally {
       rmSync(dir, { recursive: true, force: true });

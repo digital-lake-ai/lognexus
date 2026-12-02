@@ -140,6 +140,24 @@ describe("initProject", () => {
     expect(content).not.toContain("o3");
     expect(content).not.toContain("GPT-5.4");
     expect(content).not.toContain("GPT-4o-mini");
+    expect(content).not.toContain("codex-mini");
+    expect(content).not.toContain("Grok Code Fast");
+    expect(content).not.toContain("K3 Thinking");
+    expect(content).not.toContain("K2.7 Code");
+
+    const lines = content.split(/\r?\n/);
+    const tier1Line = lines.find((line) => line.startsWith("# tier-1 ")) ?? "";
+    const tier2Line = lines.find((line) => line.startsWith("# tier-2 ")) ?? "";
+    const tier3Line = lines.find((line) => line.startsWith("# tier-3 ")) ?? "";
+    expect(tier1Line).not.toBe("");
+    expect(tier2Line).not.toBe("");
+    expect(tier3Line).not.toBe("");
+    expect(tier1Line).not.toContain("GPT-6.1 Terra");
+    expect(tier2Line).toContain("GPT-6.1 Terra");
+    expect(tier3Line).not.toContain("GPT-6.1 Terra");
+    expect(tier1Line.replace(/Kimi K3\.1 Pro/g, "")).not.toContain("Kimi K3");
+    expect(tier2Line.replace(/Kimi K3\.1 Pro/g, "")).not.toContain("Kimi K3");
+    expect(tier3Line).toContain("Kimi K3");
     expect(content).toContain("Cross-vendor review is never forced");
     expect(content).toContain(
       "single-session ChatGPT/solo workflows may set review_gate: advisory or off",

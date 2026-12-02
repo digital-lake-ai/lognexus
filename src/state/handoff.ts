@@ -590,6 +590,21 @@ export interface ReviewDispatchOptions {
   reviewer?: string;
 }
 
+/** Strips newlines and backticks so untrusted metadata cannot break single-line Markdown or inline code spans. */
+function sanitizeInlineText(value: string): string {
+  return value.replace(/[\r\n]+/g, " ").replace(/`/g, "'");
+}
+
+/** Escapes characters interpreted inside POSIX/bash double-quoted strings (`\`, `"`, `$`, `` ` ``) and flattens newlines. */
+function escapeShellDoubleQuoted(value: string): string {
+  return value
+    .replace(/[\r\n]+/g, " ")
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"')
+    .replace(/\$/g, "\\$")
+    .replace(/`/g, "\\`");
+}
+
 /**
  * Renders a CLI-first Markdown prompt for an independent or Cross-Vendor reviewer
  * (e.g., Claude Desktop / Claude Code / Argon / Carbon / Neon) to verify and sign off a branch.
@@ -598,29 +613,40 @@ export function renderReviewDispatchPrompt(
   handoff: ContextHandoff,
   options: ReviewDispatchOptions = {},
 ): string {
-  const baseBranch = "main";
-  const issueTag = handoff.issue ? `#${handoff.issue.id} — ${handoff.issue.title}` : "active cycle";
-  const branch = handoff.issue?.branch ?? "<scoped-branch>";
-  const prRef = options.prNumber !== undefined ? `#${options.prNumber}` : "<PR_NUMBER>";
-  const prArg = options.prNumber !== undefined ? String(options.prNumber) : "<PR_NUMBER>";
+  const baseBranch = sanitizeInlineText("main");
+  const issueTag = sanitizeInlineText(
+    handoff.issue ? `#${handoff.issue.id} — ${handoff.issue.title}` : "active cycle",
+  );
+  const branch = sanitizeInlineText(handoff.issue?.branch ?? "<scoped-branch>");
+  const rawPr = options.prNumber;
+  if (rawPr !== undefined && (!Number.isSafeInteger(rawPr) || rawPr <= 0)) {
+    throw new RangeError(`Invalid prNumber: expected positive safe integer, got ${rawPr}`);
+  }
+  const prRef = rawPr !== undefined ? `#${rawPr}` : "<PR_NUMBER>";
+  const prArg = rawPr !== undefined ? String(rawPr) : "<PR_NUMBER>";
   const explicitReviewer = options.reviewer?.trim();
   const routedReviewer =
     handoff.routing?.reviewer && handoff.routing.reviewer !== "auto"
       ? handoff.routing.reviewer
       : null;
-  const reviewer =
+  const rawReviewer =
     explicitReviewer && explicitReviewer !== ""
       ? explicitReviewer
       : (routedReviewer ?? "anthropic/claude-opus-5-5 (claude-desktop)");
-  const reviewGate = handoff.routing?.reviewGate ?? "auto";
+  const reviewer = sanitizeInlineText(rawReviewer);
+  const escapedReviewer = escapeShellDoubleQuoted(rawReviewer);
+  const reviewGate = sanitizeInlineText(handoff.routing?.reviewGate ?? "auto");
 
   const completedList =
     handoff.completedSubtasks.length > 0
       ? handoff.completedSubtasks
-          .map(
-            (entry) =>
-              `- \`${entry.id}\` (${entry.shortSha ?? "pending"}) — ${entry.author ?? "unknown"}: ${entry.title || entry.summary || "—"}`,
-          )
+          .map((entry) => {
+            const id = sanitizeInlineText(entry.id);
+            const shortSha = sanitizeInlineText(entry.shortSha ?? "pending");
+            const author = sanitizeInlineText(entry.author ?? "unknown");
+            const summary = sanitizeInlineText(entry.title || entry.summary || "—");
+            return `- \`${id}\` (${shortSha}) — ${author}: ${summary}`;
+          })
           .join("\n")
       : "- _(inspect `git log main..HEAD` for delivered commits)_";
 
@@ -657,7 +683,7 @@ export function renderReviewDispatchPrompt(
     "- Report `[PASS]` or `[FAIL]` with `file:line` blocking findings for any failure.",
     `- On \`[PASS]\`, append \`Reviewed-by: ${reviewer}\` to the PR body and approve + merge exclusively with \`--merge\` (never \`--squash\` or \`--rebase\`):`,
     "```bash",
-    `gh pr review ${prArg} --approve --body "Reviewed-by: ${reviewer}"`,
+    `gh pr review ${prArg} --approve --body "Reviewed-by: ${escapedReviewer}"`,
     `gh pr merge ${prArg} --merge --delete-branch`,
     "```",
   ].join("\n");

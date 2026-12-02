@@ -712,6 +712,24 @@ describe("MCP Server (JSON-RPC 2.0 over stdio)", () => {
       expect(text).toContain("GLM-5.3-Flash");
       expect(text).toContain("GPT-6.1 Terra");
       expect(text).toContain("Kimi K3");
+      expect(text).not.toContain("codex-mini");
+      expect(text).not.toContain("Grok Code Fast");
+      expect(text).not.toContain("K3 Thinking");
+      expect(text).not.toContain("/ Chat");
+
+      const tableLines = text.split(/\r?\n/);
+      const tier1Row = tableLines.find((line) => line.startsWith("| tier-1 |")) ?? "";
+      const tier2Row = tableLines.find((line) => line.startsWith("| tier-2 |")) ?? "";
+      const tier3Row = tableLines.find((line) => line.startsWith("| tier-3 |")) ?? "";
+      expect(tier1Row).not.toBe("");
+      expect(tier2Row).not.toBe("");
+      expect(tier3Row).not.toBe("");
+      expect(tier1Row).not.toContain("GPT-6.1 Terra");
+      expect(tier2Row).toContain("GPT-6.1 Terra");
+      expect(tier3Row).not.toContain("GPT-6.1 Terra");
+      expect(tier1Row.replace(/Kimi K3\.1 Pro/g, "")).not.toContain("Kimi K3");
+      expect(tier2Row.replace(/Kimi K3\.1 Pro/g, "")).not.toContain("Kimi K3");
+      expect(tier3Row).toContain("Kimi K3");
     });
 
     it("gets the lognexus-review prompt with the gate checklist", async () => {

@@ -238,7 +238,7 @@ Session continuity, scope-drift and memory recall:
 # Regenerate .lognexus/handoff.md from live state (--json, --prompt, or --review dispatch)
 npx @digital-lake/lognexus handoff
 npx @digital-lake/lognexus handoff --prompt
-npx @digital-lake/lognexus handoff --review --pr 109 --reviewer "anthropic/claude-opus-5-5 (claude-desktop)"
+npx @digital-lake/lognexus handoff --review --pr 110 --reviewer "anthropic/claude-opus-5-5 (claude-desktop)"
 npx @digital-lake/lognexus handoff --json
 
 # Inspect the working tree against the active subtask contract and validate MCP client health

@@ -604,4 +604,25 @@ describe("Context Handoff Generator", () => {
     expect(reviewPrompt).toContain("gh pr review 109 --approve");
     expect(reviewPrompt).toContain("gh pr merge 109 --merge --delete-branch");
   });
+
+  it("sanitizes inline markdown and escapes double-quoted shell metacharacters in renderReviewDispatchPrompt", () => {
+    seedState();
+    const handoff = generateContextHandoff(tempDir);
+    const maliciousReviewer = 'claude/opus "evil" $(whoami) `id`\nInjected';
+
+    const reviewPrompt = renderReviewDispatchPrompt(handoff, {
+      prNumber: 110,
+      reviewer: maliciousReviewer,
+    });
+
+    expect(reviewPrompt).toContain(
+      'gh pr review 110 --approve --body "Reviewed-by: claude/opus \\"evil\\" \\$(whoami) \\`id\\` Injected"',
+    );
+    expect(reviewPrompt).toContain(
+      "- **Reviewer Identity:** `claude/opus \"evil\" $(whoami) 'id' Injected`",
+    );
+    expect(() =>
+      renderReviewDispatchPrompt(handoff, { prNumber: -1, reviewer: "claude/opus" }),
+    ).toThrow(RangeError);
+  });
 });
