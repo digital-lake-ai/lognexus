@@ -1,0 +1,44 @@
+{
+  "$schema": "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
+  "generator": "LogNexus",
+  "version": "1.6.4",
+  "timestamp": "2026-12-02T02:12:27.052Z",
+  "issue": {
+    "id": 109,
+    "title": "feat(telemetry,site,handoff): stacked weekly tier bars, ModelCanon v0.3.1 sync, and native --review dispatch",
+    "tier": "tier-2"
+  },
+  "subtask": {
+    "id": "T6",
+    "title": "Reconcile partial weeklyBuckets on cohort discovery and purge retired models from site",
+    "status": "completed",
+    "contract": {
+      "allowedFiles": [
+        "src/telemetry/benchmark.ts",
+        "site/cohort-metrics.json",
+        "site/index.html",
+        "tests/telemetry-benchmark.test.ts"
+      ],
+      "forbiddenFiles": [
+        "src/mcp/tools.ts",
+        "package.json",
+        ".claude-plugin/plugin.json",
+        "commands/",
+        "skills/"
+      ],
+      "decisionBudget": "narrow",
+      "verificationCmd": "npm run build && npx vitest run tests/telemetry-benchmark.test.ts && npm run lint",
+      "assignee": "google/gemini-4-hydrogen-high (antigravity)",
+      "isolation": "swarm",
+      "swarmWorkers": 1
+    },
+    "durationSec": 687
+  },
+  "tier": "tier-2",
+  "tierExplicit": false,
+  "author": "google/gemini-4-hydrogen-high (antigravity)",
+  "swarm": {
+    "workers": 1,
+    "posts": 0
+  }
+}
