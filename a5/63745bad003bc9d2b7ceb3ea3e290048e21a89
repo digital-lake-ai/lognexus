@@ -1,0 +1,49 @@
+{
+  "$schema": "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
+  "generator": "LogNexus",
+  "version": "1.6.4",
+  "timestamp": "2026-12-02T02:00:50.659Z",
+  "issue": {
+    "id": 109,
+    "title": "feat(telemetry,site,handoff): stacked weekly tier bars, ModelCanon v0.3.1 sync, and native --review dispatch",
+    "tier": "tier-2"
+  },
+  "subtask": {
+    "id": "T5",
+    "title": "Purge remaining retired labels, fix Terra/Kimi tier placement, and escape review handoff",
+    "status": "completed",
+    "contract": {
+      "allowedFiles": [
+        "src/status.ts",
+        "src/scaffold.ts",
+        "src/mcp/prompts.ts",
+        "src/state/handoff.ts",
+        "README.md",
+        "tests/status.test.ts",
+        "tests/scaffold.test.ts",
+        "tests/mcp.test.ts",
+        "tests/handoff.test.ts"
+      ],
+      "forbiddenFiles": [
+        "src/mcp/tools.ts",
+        "package.json",
+        ".claude-plugin/plugin.json",
+        "commands/",
+        "skills/"
+      ],
+      "decisionBudget": "narrow",
+      "verificationCmd": "npx vitest run tests/status.test.ts tests/scaffold.test.ts tests/mcp.test.ts tests/handoff.test.ts && npm run lint",
+      "assignee": "google/gemini-4-hydrogen-high (antigravity)",
+      "isolation": "swarm",
+      "swarmWorkers": 1
+    },
+    "durationSec": 175
+  },
+  "tier": "tier-2",
+  "tierExplicit": false,
+  "author": "google/gemini-4-hydrogen-high (antigravity)",
+  "swarm": {
+    "workers": 1,
+    "posts": 0
+  }
+}
