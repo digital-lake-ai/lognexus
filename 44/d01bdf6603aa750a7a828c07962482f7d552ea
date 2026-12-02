@@ -1,0 +1,46 @@
+{
+  "$schema": "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
+  "generator": "LogNexus",
+  "version": "1.6.4",
+  "timestamp": "2026-12-02T01:26:22.381Z",
+  "issue": {
+    "id": 109,
+    "title": "feat(telemetry,site,handoff): stacked weekly tier bars, ModelCanon v0.3.1 sync, and native --review dispatch",
+    "tier": "tier-2"
+  },
+  "subtask": {
+    "id": "T3",
+    "title": "Add lognexus handoff --review CLI mode and document Claude Desktop Cross-Vendor workflow",
+    "status": "completed",
+    "contract": {
+      "allowedFiles": [
+        "src/state/handoff.ts",
+        "src/cli.ts",
+        "CLAUDE.md",
+        "README.md",
+        "tests/handoff.test.ts",
+        "tests/cli-help.test.ts"
+      ],
+      "forbiddenFiles": [
+        "src/mcp/tools.ts",
+        "package.json",
+        ".claude-plugin/plugin.json",
+        "commands/",
+        "skills/"
+      ],
+      "decisionBudget": "narrow",
+      "verificationCmd": "npx vitest run tests/handoff.test.ts tests/cli-help.test.ts && npm run build && npm run lint",
+      "assignee": "google/gemini-4-hydrogen-high (antigravity)",
+      "isolation": "swarm",
+      "swarmWorkers": 1
+    },
+    "durationSec": 115
+  },
+  "tier": "tier-2",
+  "tierExplicit": false,
+  "author": "google/gemini-4-hydrogen-high (antigravity)",
+  "swarm": {
+    "workers": 1,
+    "posts": 0
+  }
+}
