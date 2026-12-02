@@ -1,0 +1,51 @@
+{
+  "$schema": "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
+  "generator": "LogNexus",
+  "version": "1.6.5",
+  "timestamp": "2026-12-02T04:03:40.103Z",
+  "issue": {
+    "id": 111,
+    "title": "chore(release): v1.6.5 December 2026 catalog sweep, handoff --review hardening, and 7-surface sync",
+    "tier": "tier-2"
+  },
+  "subtask": {
+    "id": "T3",
+    "title": "Release v1.6.5 across 7 version surfaces, CHANGELOG, site, and privacy docs",
+    "status": "completed",
+    "contract": {
+      "allowedFiles": [
+        "package.json",
+        "package-lock.json",
+        ".claude-plugin/plugin.json",
+        "server.json",
+        "pyproject.toml",
+        "python/lognexus_mcp/__init__.py",
+        "src/cli.ts",
+        "CHANGELOG.md",
+        "docs/TELEMETRY_PRIVACY.md",
+        "site/index.html",
+        "site/llms.txt",
+        "site/sitemap.xml",
+        "tests/e2e.test.ts",
+        "tests/mcp.test.ts",
+        "tests/sync-version.test.ts"
+      ],
+      "forbiddenFiles": [
+        "src/mcp/tools.ts"
+      ],
+      "decisionBudget": "narrow",
+      "verificationCmd": "npm run version:check && npm run lint && npm test && npm run build",
+      "assignee": "google/gemini-4-hydrogen-high (antigravity)",
+      "isolation": "swarm",
+      "swarmWorkers": 1
+    },
+    "durationSec": 852
+  },
+  "tier": "tier-2",
+  "tierExplicit": false,
+  "author": "google/gemini-4-hydrogen-high (antigravity)",
+  "swarm": {
+    "workers": 1,
+    "posts": 0
+  }
+}
