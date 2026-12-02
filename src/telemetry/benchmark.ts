@@ -9,6 +9,7 @@ import {
   syncTelemetryFromGitNotes,
   toIsoWeekKey,
 } from "./collector.js";
+import { inferTierFromAuthor } from "./detector.js";
 import { resolveConfinedOutputPath } from "./report.js";
 import {
   type AnonymousDiagnosticPayload,
@@ -498,6 +499,23 @@ function discoverChildRepoPayloads(
       if (existsSync(snapshotPath)) {
         const snapshot = readSnapshot(snapshotPath);
         if (snapshot !== null && snapshot.summary.totalCommits > 0) {
+          const missingWeeklyTiers =
+            !snapshot.weeklyBuckets ||
+            snapshot.weeklyBuckets.length === 0 ||
+            snapshot.weeklyBuckets.some((bucket) => bucket.tierCommits === undefined);
+          if (missingWeeklyTiers && existsSync(join(repoDir, ".git"))) {
+            const syncedStore = syncTelemetryFromGitNotes(repoDir, { persist: false });
+            if (!existsSync(getTelemetryPath(repoDir))) {
+              syncedStore.anonymousProjectId = snapshot.anonymousProjectId;
+            }
+            const parsed = AnonymousDiagnosticPayloadSchema.safeParse(
+              buildAnonymousDiagnosticPayload(syncedStore),
+            );
+            if (parsed.success) {
+              payloads.push(parsed.data);
+              continue;
+            }
+          }
           payloads.push(snapshot);
           continue;
         }
@@ -506,9 +524,17 @@ function discoverChildRepoPayloads(
       const telemetryPath = getTelemetryPath(repoDir);
       if (existsSync(telemetryPath)) {
         const store = loadTelemetry(repoDir);
-        if (store.summary.totalCommits > 0) {
+        const missingWeeklyTiers =
+          !store.weeklyBuckets ||
+          store.weeklyBuckets.length === 0 ||
+          store.weeklyBuckets.some((bucket) => bucket.tierCommits === undefined);
+        const effectiveStore =
+          existsSync(join(repoDir, ".git")) && missingWeeklyTiers
+            ? syncTelemetryFromGitNotes(repoDir, { persist: false })
+            : store;
+        if (effectiveStore.summary.totalCommits > 0) {
           const parsed = AnonymousDiagnosticPayloadSchema.safeParse(
-            buildAnonymousDiagnosticPayload(store),
+            buildAnonymousDiagnosticPayload(effectiveStore),
           );
           if (parsed.success) {
             payloads.push(parsed.data);
@@ -601,6 +627,7 @@ export function aggregateBenchmarkCohort(
                 actualCostUsd: summary.estimatedActualCostUsd,
                 costSavingsUsd: summary.estimatedCostSavingsUsd,
                 tokensSaved: summary.estimatedTokensSaved,
+                tierCommits: { ...summary.tierCommits },
               },
             ]
           : [];
@@ -614,6 +641,7 @@ export function aggregateBenchmarkCohort(
         actualCostUsd: 0,
         costSavingsUsd: 0,
         tokensSaved: 0,
+        tierCommits: { "tier-1": 0, "tier-2": 0, "tier-3": 0 },
       };
       acc.commits += bucket.commits;
       acc.linesAdded += bucket.linesAdded;
@@ -621,6 +649,13 @@ export function aggregateBenchmarkCohort(
       acc.actualCostUsd = round3(acc.actualCostUsd + bucket.actualCostUsd);
       acc.costSavingsUsd = round3(acc.costSavingsUsd + bucket.costSavingsUsd);
       acc.tokensSaved += bucket.tokensSaved;
+      const bucketTiers = bucket.tierCommits ?? { "tier-1": 0, "tier-2": 0, "tier-3": 0 };
+      if (acc.tierCommits === undefined) {
+        acc.tierCommits = { "tier-1": 0, "tier-2": 0, "tier-3": 0 };
+      }
+      acc.tierCommits["tier-1"] += bucketTiers["tier-1"] ?? 0;
+      acc.tierCommits["tier-2"] += bucketTiers["tier-2"] ?? 0;
+      acc.tierCommits["tier-3"] += bucketTiers["tier-3"] ?? 0;
       weeklyMap.set(bucket.week, acc);
     }
   }
@@ -658,13 +693,15 @@ export function aggregateBenchmarkCohort(
     }
 
     for (const model of payload.modelBreakdown) {
+      const canonicalTier = inferTierFromAuthor(model.family) ?? model.tier;
       const existing = modelDistribution[model.family] ?? {
-        tier: model.tier,
+        tier: canonicalTier,
         commits: 0,
         sourceLinesAdded: 0,
         docsLinesAdded: 0,
         estimatedCostUsd: 0,
       };
+      existing.tier = canonicalTier;
       existing.commits += model.commits;
       existing.sourceLinesAdded += model.sourceLinesAdded;
       existing.docsLinesAdded += model.docsLinesAdded;

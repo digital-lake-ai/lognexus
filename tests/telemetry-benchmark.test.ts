@@ -22,6 +22,7 @@ import {
   formatCohortMarkdownReport,
   generateCohortBenchmarkReportFile,
   loadTelemetry,
+  saveTelemetry,
   syncTelemetryFromGitNotes,
   ZeroPiiViolationError,
 } from "../src/telemetry/index.js";
@@ -677,6 +678,101 @@ describe("Zero-PII Snapshot Exporter & Cohort Benchmark", () => {
       expect(parsed.delta?.newProjects).toBe(1);
       expect(existsSync(join(hostRepo, ".lognexus", "watermark.json"))).toBe(true);
       expect(existsSync(join(hostRepo, "site", "cohort-metrics.json"))).toBe(true);
+    });
+
+    it("merges per-week tierCommits, refreshes legacy model tiers, and backfills missing weekly tierCommits on discover without mutating repos", () => {
+      const workspaceRoot = mkdtempSync(join(tmpdir(), "lognexus-tier-stack-"));
+      const hostRepo = join(workspaceRoot, "host-repo");
+      const legacySibling = join(workspaceRoot, "legacy-sibling");
+      const snapshotDir = join(workspaceRoot, "snapshots");
+      created.push(workspaceRoot);
+
+      mkdirSync(hostRepo, { recursive: true });
+      mkdirSync(legacySibling, { recursive: true });
+      mkdirSync(snapshotDir, { recursive: true });
+
+      // Sibling repo whose persisted telemetry.json lacks weeklyBuckets/tierCommits
+      initRepo(legacySibling);
+      commitFile(
+        legacySibling,
+        "src/a.ts",
+        "export const a = 1;\n",
+        "feat(#109/T1): sibling commit",
+        "google/gemini-4-hydrogen-high (antigravity) <h@example.com>",
+      );
+      enableTelemetry({ cwd: legacySibling, acceptTerms: true });
+      const syncedSibling = syncTelemetryFromGitNotes(legacySibling);
+      delete syncedSibling.weeklyBuckets;
+      saveTelemetry(syncedSibling, legacySibling);
+      const siblingRawBefore = readFileSync(
+        join(legacySibling, ".lognexus", "telemetry.json"),
+        "utf8",
+      );
+
+      // Snapshot with stale model tiers and pre-populated weeklyBuckets lacking tierCommits
+      const proj = typescriptProject();
+      const exported = exportTelemetrySnapshot(proj);
+      exported.payload.generatedAt = "2026-11-30T12:00:00Z";
+      exported.payload.summary.tierCommits = { "tier-1": 1, "tier-2": 2, "tier-3": 0 };
+      exported.payload.modelBreakdown = [
+        {
+          family: "gemini/carbon",
+          tier: "tier-2",
+          commits: 1,
+          timedSubtasks: 0,
+          totalDurationSec: 0,
+          avgSubtaskDurationSec: 0,
+          sourceLinesAdded: 20,
+          docsLinesAdded: 0,
+          estimatedInputTokens: 3500,
+          estimatedOutputTokens: 200,
+          estimatedCostUsd: 0.05,
+        },
+        {
+          family: "gemini/hydrogen",
+          tier: "tier-3",
+          commits: 2,
+          timedSubtasks: 0,
+          totalDurationSec: 0,
+          avgSubtaskDurationSec: 0,
+          sourceLinesAdded: 40,
+          docsLinesAdded: 0,
+          estimatedInputTokens: 5000,
+          estimatedOutputTokens: 300,
+          estimatedCostUsd: 0.03,
+        },
+      ];
+      exported.payload.weeklyBuckets = [
+        {
+          week: "2026-W48",
+          commits: 3,
+          linesAdded: 60,
+          baselineCostUsd: 0.2,
+          actualCostUsd: 0.08,
+          costSavingsUsd: 0.12,
+          tokensSaved: 1000,
+          tierCommits: { "tier-1": 1, "tier-2": 2, "tier-3": 0 },
+        },
+      ];
+      writeFileSync(join(snapshotDir, "stale.json"), JSON.stringify(exported.payload), "utf8");
+
+      const cohort = aggregateBenchmarkCohort([snapshotDir], hostRepo, {
+        discoverDirs: [".."],
+      });
+
+      expect(cohort.cohortSize).toBe(2);
+      expect(cohort.modelDistribution["gemini/carbon"]?.tier).toBe("tier-1");
+      expect(cohort.modelDistribution["gemini/hydrogen"]?.tier).toBe("tier-2");
+      expect(readFileSync(join(legacySibling, ".lognexus", "telemetry.json"), "utf8")).toBe(
+        siblingRawBefore,
+      );
+
+      const w48 = cohort.weekly?.find((b) => b.week === "2026-W48");
+      expect(w48?.tierCommits).toEqual({ "tier-1": 1, "tier-2": 2, "tier-3": 0 });
+      expect(cohort.weekly?.every((b) => b.tierCommits !== undefined)).toBe(true);
+
+      const siteRes = exportCohortSiteMetricsFile(cohort, "site/cohort-metrics.json", hostRepo);
+      expect(siteRes.metrics.weekly.every((b) => b.tierCommits !== undefined)).toBe(true);
     });
   });
 });

@@ -39,6 +39,11 @@ export interface ScopedTelemetryFilter {
   branch?: string;
 }
 
+/** Options controlling scoped projection and disk persistence for `syncTelemetryFromGitNotes`. */
+export interface SyncTelemetryOptions extends ScopedTelemetryFilter {
+  persist?: boolean;
+}
+
 /**
  * Economic profile of one routing tier.
  *
@@ -645,17 +650,78 @@ function isSwarmAuthor(author: string): boolean {
   );
 }
 
-function readCommitSubject(safeSha: string, targetDir: string): string {
+function readCommitMeta(
+  safeSha: string | null,
+  targetDir: string,
+): { subject: string; committedAtMs: number } {
+  if (safeSha === null) {
+    return { subject: "", committedAtMs: Date.now() };
+  }
   try {
-    return execFileSync("git", ["show", "-s", "--format=%s", safeSha], {
+    const raw = execFileSync("git", ["show", "-s", "--format=%s%x1f%aI", safeSha], {
       cwd: targetDir,
       encoding: "utf8",
       stdio: ["pipe", "pipe", "pipe"],
       shell: false,
-    }).trim();
+    });
+    const sepIdx = raw.lastIndexOf("\u001f");
+    if (sepIdx === -1) {
+      return { subject: raw.trim(), committedAtMs: Date.now() };
+    }
+    const subject = raw.slice(0, sepIdx).trim();
+    const parsed = Date.parse(raw.slice(sepIdx + 1).trim());
+    return { subject, committedAtMs: Number.isNaN(parsed) ? Date.now() : parsed };
   } catch {
-    return "";
+    return { subject: "", committedAtMs: Date.now() };
   }
+}
+
+function createEmptyWeeklyBucket(week: string): WeeklyTelemetryBucket {
+  return {
+    week,
+    commits: 0,
+    linesAdded: 0,
+    baselineCostUsd: 0,
+    actualCostUsd: 0,
+    costSavingsUsd: 0,
+    tokensSaved: 0,
+    tierCommits: { "tier-1": 0, "tier-2": 0, "tier-3": 0 },
+  };
+}
+
+function accumulateWeeklyBucket(
+  bucket: WeeklyTelemetryBucket,
+  linesAdded: number,
+  baselinePricing: LocPricing,
+  actualPricing: LocPricing,
+  tier: PricingTierKey,
+  roundTotals: boolean,
+): void {
+  const deltaBaseline = baselinePricing.costUsd;
+  const deltaActual = actualPricing.costUsd;
+  const deltaSavings = Math.max(0, deltaBaseline - deltaActual);
+  const deltaTokens = Math.max(
+    0,
+    baselinePricing.inputTokens +
+      baselinePricing.outputTokens -
+      (actualPricing.inputTokens + actualPricing.outputTokens),
+  );
+  bucket.commits += 1;
+  bucket.linesAdded += linesAdded;
+  bucket.baselineCostUsd = roundTotals
+    ? round3(bucket.baselineCostUsd + deltaBaseline)
+    : bucket.baselineCostUsd + deltaBaseline;
+  bucket.actualCostUsd = roundTotals
+    ? round3(bucket.actualCostUsd + deltaActual)
+    : bucket.actualCostUsd + deltaActual;
+  bucket.costSavingsUsd = roundTotals
+    ? round3(bucket.costSavingsUsd + deltaSavings)
+    : bucket.costSavingsUsd + deltaSavings;
+  bucket.tokensSaved += deltaTokens;
+  if (bucket.tierCommits === undefined) {
+    bucket.tierCommits = { "tier-1": 0, "tier-2": 0, "tier-3": 0 };
+  }
+  bucket.tierCommits[tier] += 1;
 }
 
 function listChangedFiles(sha: string, targetDir: string): string[] {
@@ -748,11 +814,12 @@ export function recordCommitTelemetry(options: {
         ? (inferredTier ?? options.tier ?? "tier-3")
         : (options.tier ?? inferredTier ?? "tier-3");
 
+    const commitCategories = linesByCategory(diffItems);
     const modelKey = extractModelFamilyCategory(options.author);
     const existingModel: ModelStat = store.models[modelKey] ?? createModelStat(modelKey, tier);
     existingModel.tier = tier;
     existingModel.commits += 1;
-    accumulateModelPricing(existingModel, linesByCategory(diffItems), tier);
+    accumulateModelPricing(existingModel, commitCategories, tier);
     const effectiveDuration =
       typeof options.durationSec === "number" &&
       Number.isSafeInteger(options.durationSec) &&
@@ -768,7 +835,35 @@ export function recordCommitTelemetry(options: {
     }
     store.summary.tierCommits[pricingTier] += 1;
 
-    const subject = safeSha !== null ? readCommitSubject(safeSha, cwd) : "";
+    const { subject, committedAtMs } = readCommitMeta(safeSha, cwd);
+    const weekKey = toIsoWeekKey(committedAtMs);
+    const weeklyBuckets = [...(store.weeklyBuckets ?? [])];
+    const existingIdx = weeklyBuckets.findIndex((b) => b.week === weekKey);
+    const targetBucket: WeeklyTelemetryBucket =
+      existingIdx >= 0
+        ? {
+            ...weeklyBuckets[existingIdx],
+            tierCommits: {
+              "tier-1": weeklyBuckets[existingIdx].tierCommits?.["tier-1"] ?? 0,
+              "tier-2": weeklyBuckets[existingIdx].tierCommits?.["tier-2"] ?? 0,
+              "tier-3": weeklyBuckets[existingIdx].tierCommits?.["tier-3"] ?? 0,
+            },
+          }
+        : createEmptyWeeklyBucket(weekKey);
+    accumulateWeeklyBucket(
+      targetBucket,
+      commitAdded,
+      estimateCommitPricing("tier-1", commitCategories),
+      estimateCommitPricing(pricingTier, commitCategories),
+      pricingTier,
+      true,
+    );
+    if (existingIdx >= 0) {
+      weeklyBuckets[existingIdx] = targetBucket;
+    } else {
+      weeklyBuckets.push(targetBucket);
+    }
+    store.weeklyBuckets = weeklyBuckets.sort((a, b) => a.week.localeCompare(b.week)).slice(-12);
 
     if (parsedNote?.escalated === true || ESCALATION_SUBJECT_PATTERN.test(subject)) {
       store.summary.escalatedCommits = (store.summary.escalatedCommits ?? 0) + 1;
@@ -1051,27 +1146,29 @@ function matchesIssueFilter(issueFilter: string, commit: ScopedCommit, noteId: u
  */
 export function syncTelemetryFromGitNotes(
   targetDir: string = process.cwd(),
-  filter?: ScopedTelemetryFilter,
+  options?: SyncTelemetryOptions,
 ): TelemetryStore {
   const store = loadTelemetry(targetDir);
   if (isTelemetryGloballyDisabled()) return store;
 
-  const scoped = hasScope(filter);
+  const persist = options?.persist !== false;
+  const scoped = hasScope(options);
   const allNotes = listNotes({ cwd: targetDir });
   const notedShas = new Set(allNotes.map((note) => note.commitSha));
-  const commits = readScopedCommits(targetDir, filter);
+  const commits = readScopedCommits(targetDir, options);
 
   // An unscoped reconciliation is a no-op only when the repository carries nothing to
   // rebuild from; otherwise it always runs, so a legacy 1.x store is upgraded in place.
   if (!scoped && allNotes.length === 0 && commits.length === 0) return store;
 
   const issueFilter =
-    filter?.issue !== undefined && filter.issue !== null
-      ? normalizeIssueFilter(filter.issue)
+    options?.issue !== undefined && options.issue !== null
+      ? normalizeIssueFilter(options.issue)
       : null;
 
   const extensions: Record<string, ExtensionStat> = {};
   const models: Record<string, ModelStat> = {};
+  const latestModelCommitMs = new Map<string, number>();
   const timedSubtaskCounts = new Map<string, number>();
   const seenTimedSubtasks = new Set<string>();
   const notedSubtasks = new Set<string>();
@@ -1175,32 +1272,27 @@ export function syncTelemetryFromGitNotes(
 
     const modelKey = extractModelFamilyCategory(author);
     const existingModel: ModelStat = models[modelKey] ?? createModelStat(modelKey, tier);
+    const prevLatestMs = latestModelCommitMs.get(modelKey);
+    if (prevLatestMs === undefined || commit.committedAtMs > prevLatestMs) {
+      existingModel.tier = tier;
+      latestModelCommitMs.set(modelKey, commit.committedAtMs);
+    }
     existingModel.commits += 1;
     const commitCategories = linesByCategory(diffItems);
     accumulateModelPricing(existingModel, commitCategories, tier);
     const commitLinesAdded = diffItems.reduce((sumLines, item) => sumLines + item.linesAdded, 0);
     const baselinePricing = estimateCommitPricing("tier-1", commitCategories);
     const actualPricing = estimateCommitPricing(tier, commitCategories);
+    const pricingTier = resolvePricingTier(tier);
     const weekKey = toIsoWeekKey(commit.committedAtMs);
-    const existingBucket = weeklyMap.get(weekKey) ?? {
-      week: weekKey,
-      commits: 0,
-      linesAdded: 0,
-      baselineCostUsd: 0,
-      actualCostUsd: 0,
-      costSavingsUsd: 0,
-      tokensSaved: 0,
-    };
-    existingBucket.commits += 1;
-    existingBucket.linesAdded += commitLinesAdded;
-    existingBucket.baselineCostUsd += baselinePricing.costUsd;
-    existingBucket.actualCostUsd += actualPricing.costUsd;
-    existingBucket.costSavingsUsd += Math.max(0, baselinePricing.costUsd - actualPricing.costUsd);
-    existingBucket.tokensSaved += Math.max(
-      0,
-      baselinePricing.inputTokens +
-        baselinePricing.outputTokens -
-        (actualPricing.inputTokens + actualPricing.outputTokens),
+    const existingBucket = weeklyMap.get(weekKey) ?? createEmptyWeeklyBucket(weekKey);
+    accumulateWeeklyBucket(
+      existingBucket,
+      commitLinesAdded,
+      baselinePricing,
+      actualPricing,
+      pricingTier,
+      false,
     );
     weeklyMap.set(weekKey, existingBucket);
     const noteDuration = parseNonNegativeInt(parsedNote?.subtask?.durationSec);
@@ -1241,6 +1333,7 @@ export function syncTelemetryFromGitNotes(
       actualCostUsd: round3(entry.actualCostUsd),
       costSavingsUsd: round3(entry.costSavingsUsd),
       tokensSaved: Math.round(entry.tokensSaved),
+      tierCommits: entry.tierCommits ?? { "tier-1": 0, "tier-2": 0, "tier-3": 0 },
     }));
   summary.totalCommits = commitsInScope;
   summary.totalLinesAdded = totalLinesAdded;
@@ -1270,7 +1363,7 @@ export function syncTelemetryFromGitNotes(
   // Scoped projections stay in memory: persisting them would overwrite the full history.
   if (scoped) return store;
 
-  if (isTelemetryActive(targetDir)) {
+  if (persist && isTelemetryActive(targetDir)) {
     saveTelemetry(store, targetDir);
   }
 
