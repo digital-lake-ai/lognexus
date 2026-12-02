@@ -18,8 +18,8 @@ A cohort observability, review-handoff hardening, Dec 2026 ModelCanon v0.3.1 cat
   - Added stacked `Tier-1/2/3` weekly SVG chart rendering in `site/index.html`.
   - Added `lognexus handoff --review` (`renderReviewDispatchPrompt()`) to emit CLI-first independent review-gate dispatch prompts.
 - **Hardened `handoff --review` Sign-Off (`#111`, `src/state/handoff.ts`, `tests/handoff.test.ts`):**
-  - Added `git fetch origin refs/notes/lognexus:refs/notes/lognexus --force` to Section 2 of `renderReviewDispatchPrompt()`.
-  - Added `headSha` resolution (`ReviewDispatchOptions.headSha` and `ContextHandoff.headSha` validated with `/^[0-9a-f]{7,40}$/i`, falling back to `$(git rev-parse HEAD)`), `gh pr edit ... --body-file` `Reviewed-by:` sign-off, optional distinct-account `gh pr review --approve`, and `--match-head-commit` merge lock in Section 4.
+  - Added `npx lognexus note fetch origin` (without `--force`) and audit-time `AUDITED_SHA="$(git rev-parse HEAD)"` capture to Section 2 of `renderReviewDispatchPrompt()`.
+  - Added strict 40-hex `headSha` resolution (`ReviewDispatchOptions.headSha` and `ContextHandoff.headSha` validated with `/^[0-9a-f]{40}$/i`, falling back to `"$AUDITED_SHA"`), `mktemp`-backed `gh pr edit ... --body-file` `Reviewed-by:` sign-off with temporary file cleanup, optional distinct-account `gh pr review --approve`, and `--match-head-commit` merge lock in Section 4.
 
 ### Fixed
 - **Model Detector/Audit Normalization & Dead Discovery Code (`#109` PR `#110`, `#111`, `src/telemetry/detector.ts`, `src/audit/audit.ts`, `src/telemetry/benchmark.ts`, `src/commit.ts`):**

@@ -596,9 +596,12 @@ describe("Context Handoff Generator", () => {
     expect(reviewPrompt).toContain("CLAUDE.md");
     expect(reviewPrompt).toContain(".lognexus/routing.md");
     expect(reviewPrompt).toContain("Token Hygiene");
-    expect(reviewPrompt).toContain(
-      "git fetch origin refs/notes/lognexus:refs/notes/lognexus --force",
-    );
+    expect(reviewPrompt).toContain("npx lognexus note fetch origin");
+    expect(reviewPrompt).not.toContain("--force");
+    expect(reviewPrompt).toContain('AUDITED_SHA="$(git rev-parse HEAD)"');
+    expect(reviewPrompt).toContain('PR_BODY_FILE="$(mktemp)"');
+    expect(reviewPrompt).not.toContain("/tmp/pr-body.md");
+    expect(reviewPrompt).toContain('rm -f "$PR_BODY_FILE"');
     expect(reviewPrompt).toContain("npx lognexus status");
     expect(reviewPrompt).toContain("npx lognexus audit main");
     expect(reviewPrompt).toContain("npx lognexus timeline main");
@@ -616,26 +619,40 @@ describe("Context Handoff Generator", () => {
     );
   });
 
-  it("supports explicit headSha override and falls back to $(git rev-parse HEAD) when unavailable or invalid", () => {
+  it('supports 40-hex explicit headSha override and falls back to "$AUDITED_SHA" when short, unavailable, or invalid', () => {
     seedState();
     const handoff = generateContextHandoff(tempDir);
 
     const explicitPrompt = renderReviewDispatchPrompt(handoff, {
       prNumber: 111,
       reviewer: "anthropic/claude-opus-5-5 (claude-desktop)",
-      headSha: "deadbeef1234",
+      headSha: "5ab97fe6b3342ad9c05d506e58c9f96b61e8f0c9",
     });
     expect(explicitPrompt).toContain(
-      "gh pr merge 111 --merge --delete-branch --match-head-commit deadbeef1234",
+      "gh pr merge 111 --merge --delete-branch --match-head-commit 5ab97fe6b3342ad9c05d506e58c9f96b61e8f0c9",
     );
+
+    const shortShaPrompt = renderReviewDispatchPrompt(
+      { ...handoff, headSha: null },
+      {
+        prNumber: 111,
+        reviewer: "anthropic/claude-opus-5-5 (claude-desktop)",
+        headSha: "5ab97fe",
+      },
+    );
+    expect(shortShaPrompt).toContain(
+      'gh pr merge 111 --merge --delete-branch --match-head-commit "$AUDITED_SHA"',
+    );
+    expect(shortShaPrompt).not.toContain("--match-head-commit $(git rev-parse HEAD)");
 
     const unavailablePrompt = renderReviewDispatchPrompt(
       { ...handoff, headSha: null },
       { prNumber: 111, reviewer: "anthropic/claude-opus-5-5 (claude-desktop)" },
     );
     expect(unavailablePrompt).toContain(
-      "gh pr merge 111 --merge --delete-branch --match-head-commit $(git rev-parse HEAD)",
+      'gh pr merge 111 --merge --delete-branch --match-head-commit "$AUDITED_SHA"',
     );
+    expect(unavailablePrompt).not.toContain("--match-head-commit $(git rev-parse HEAD)");
 
     const invalidOverridePrompt = renderReviewDispatchPrompt(handoff, {
       prNumber: 111,
@@ -643,8 +660,9 @@ describe("Context Handoff Generator", () => {
       headSha: "not-a-sha; rm -rf /",
     });
     expect(invalidOverridePrompt).toContain(
-      "gh pr merge 111 --merge --delete-branch --match-head-commit $(git rev-parse HEAD)",
+      'gh pr merge 111 --merge --delete-branch --match-head-commit "$AUDITED_SHA"',
     );
+    expect(invalidOverridePrompt).not.toContain("--match-head-commit $(git rev-parse HEAD)");
     expect(invalidOverridePrompt).not.toContain("rm -rf");
   });
 

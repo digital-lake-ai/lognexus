@@ -595,7 +595,7 @@ export interface ReviewDispatchOptions {
   headSha?: string;
 }
 
-const HEAD_SHA_PATTERN = /^[0-9a-f]{7,40}$/i;
+const HEAD_SHA_PATTERN = /^[0-9a-f]{40}$/i;
 
 /** Strips newlines and backticks so untrusted metadata cannot break single-line Markdown or inline code spans. */
 function sanitizeInlineText(value: string): string {
@@ -652,7 +652,7 @@ export function renderReviewDispatchPrompt(
       : handoff.headSha && HEAD_SHA_PATTERN.test(handoff.headSha.trim())
         ? handoff.headSha.trim()
         : null;
-  const headCommitArg = resolvedHeadSha ?? "$(git rev-parse HEAD)";
+  const headCommitArg = resolvedHeadSha ?? '"$AUDITED_SHA"';
 
   const completedList =
     handoff.completedSubtasks.length > 0
@@ -684,7 +684,8 @@ export function renderReviewDispatchPrompt(
     "## 2. CLI-First Verification Suite",
     "Run these commands locally against the branch checkout:",
     "```bash",
-    "git fetch origin refs/notes/lognexus:refs/notes/lognexus --force",
+    "npx lognexus note fetch origin",
+    'AUDITED_SHA="$(git rev-parse HEAD)"',
     "npx lognexus status",
     `npx lognexus audit ${baseBranch}`,
     `npx lognexus timeline ${baseBranch}`,
@@ -701,9 +702,11 @@ export function renderReviewDispatchPrompt(
     "- Report `[PASS]` or `[FAIL]` with `file:line` blocking findings for any failure.",
     `- On \`[PASS]\`, append \`Reviewed-by: ${reviewer}\` to the PR body and merge exclusively with \`--merge\` (never \`--squash\` or \`--rebase\`) pinned to the audited head commit:`,
     "```bash",
-    `gh pr view ${prArg} --json body -q .body > /tmp/pr-body.md`,
-    `printf "\\nReviewed-by: %s\\n" "${escapedReviewer}" >> /tmp/pr-body.md`,
-    `gh pr edit ${prArg} --body-file /tmp/pr-body.md`,
+    'PR_BODY_FILE="$(mktemp)"',
+    `gh pr view ${prArg} --json body -q .body > "$PR_BODY_FILE"`,
+    `printf "\\nReviewed-by: %s\\n" "${escapedReviewer}" >> "$PR_BODY_FILE"`,
+    `gh pr edit ${prArg} --body-file "$PR_BODY_FILE"`,
+    'rm -f "$PR_BODY_FILE"',
     "# Optional (only when reviewer uses a distinct GitHub account from PR author):",
     `gh pr review ${prArg} --approve --body "Reviewed-by: ${escapedReviewer}"`,
     `gh pr merge ${prArg} --merge --delete-branch --match-head-commit ${headCommitArg}`,
