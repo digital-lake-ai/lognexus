@@ -1,0 +1,44 @@
+{
+  "$schema": "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
+  "generator": "LogNexus",
+  "version": "1.6.4",
+  "timestamp": "2026-12-02T03:49:12.421Z",
+  "issue": {
+    "id": 111,
+    "title": "chore(release): v1.6.5 December 2026 catalog sweep, handoff --review hardening, and 7-surface sync",
+    "tier": "tier-2"
+  },
+  "subtask": {
+    "id": "T2",
+    "title": "Sweep Dec 2026 and <30d shutdown models across routing, README, commands, and skills",
+    "status": "completed",
+    "contract": {
+      "allowedFiles": [
+        ".lognexus/routing.md",
+        "README.md",
+        "commands/lognexus/models.md",
+        "skills/lognexus/SKILL.md",
+        "skills/lognexus/references/model-routing.md",
+        "tests/packaging.test.ts"
+      ],
+      "forbiddenFiles": [
+        "src/mcp/tools.ts",
+        "src/telemetry/detector.ts",
+        "src/audit/audit.ts"
+      ],
+      "decisionBudget": "narrow",
+      "verificationCmd": "npx vitest run tests/packaging.test.ts && npm run lint",
+      "assignee": "google/gemini-4-hydrogen-high (antigravity)",
+      "isolation": "swarm",
+      "swarmWorkers": 1
+    },
+    "durationSec": 95
+  },
+  "tier": "tier-2",
+  "tierExplicit": false,
+  "author": "google/gemini-4-hydrogen-high (antigravity)",
+  "swarm": {
+    "workers": 1,
+    "posts": 0
+  }
+}
