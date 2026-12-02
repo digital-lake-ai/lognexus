@@ -17,6 +17,8 @@ import {
   aggregateBenchmarkCohort,
   assertZeroPiiLeakage,
   CohortBenchmarkSchema,
+  clearTelemetry,
+  disableTelemetry,
   enableTelemetry,
   exportTelemetrySnapshot,
   formatCohortMarkdownReport,
@@ -876,6 +878,137 @@ describe("Zero-PII Snapshot Exporter & Cohort Benchmark", () => {
       expect(readFileSync(join(optOutSibling, ".lognexus", "telemetry.json"), "utf8")).toBe(
         offRawBefore,
       );
+    });
+
+    it("skips live-history backfill when sibling opts out via disableTelemetry after snapshot export", () => {
+      const workspaceRoot = mkdtempSync(join(tmpdir(), "lognexus-consent-optout-"));
+      const hostRepo = join(workspaceRoot, "host-repo");
+      const sibling = join(workspaceRoot, "sibling-repo");
+      created.push(workspaceRoot);
+
+      mkdirSync(hostRepo, { recursive: true });
+      mkdirSync(sibling, { recursive: true });
+      initRepo(sibling);
+      commitFile(sibling, "src/one.ts", "export const one = 1;\n", "feat(#109/T7): first commit");
+      enableTelemetry({ cwd: sibling, acceptTerms: true });
+      const exported = exportTelemetrySnapshot(sibling);
+
+      const snapshotPath = join(sibling, ".lognexus", "snapshot-v2.json");
+      const rawSnapshot = JSON.parse(readFileSync(snapshotPath, "utf8")) as Record<string, unknown>;
+      delete rawSnapshot.weeklyBuckets;
+      writeFileSync(snapshotPath, JSON.stringify(rawSnapshot), "utf8");
+
+      disableTelemetry(sibling);
+      const telemetryBefore = readFileSync(join(sibling, ".lognexus", "telemetry.json"), "utf8");
+
+      commitFile(sibling, "src/two.ts", "export const two = 2;\n", "feat(#109/T7): second commit");
+      commitFile(
+        sibling,
+        "src/three.ts",
+        "export const three = 3;\n",
+        "feat(#109/T7): third commit",
+      );
+
+      const cohort = aggregateBenchmarkCohort([], hostRepo, { discoverDirs: [".."] });
+      expect(cohort.cohortSize).toBe(1);
+      expect(cohort.projectIds).toEqual([exported.payload.anonymousProjectId]);
+      expect(cohort.totals.commits).toBe(1);
+      expect(readFileSync(join(sibling, ".lognexus", "telemetry.json"), "utf8")).toBe(
+        telemetryBefore,
+      );
+    });
+
+    it("skips live-history backfill after clearTelemetry and keeps exported snapshot identity", () => {
+      const workspaceRoot = mkdtempSync(join(tmpdir(), "lognexus-consent-clear-"));
+      const hostRepo = join(workspaceRoot, "host-repo");
+      const sibling = join(workspaceRoot, "sibling-repo");
+      created.push(workspaceRoot);
+
+      mkdirSync(hostRepo, { recursive: true });
+      mkdirSync(sibling, { recursive: true });
+      initRepo(sibling);
+      commitFile(sibling, "src/one.ts", "export const one = 1;\n", "feat(#109/T7): first commit");
+      enableTelemetry({ cwd: sibling, acceptTerms: true });
+      const exported = exportTelemetrySnapshot(sibling);
+
+      const snapshotPath = join(sibling, ".lognexus", "snapshot-v2.json");
+      const rawSnapshot = JSON.parse(readFileSync(snapshotPath, "utf8")) as Record<string, unknown>;
+      delete rawSnapshot.weeklyBuckets;
+      writeFileSync(snapshotPath, JSON.stringify(rawSnapshot), "utf8");
+
+      clearTelemetry(sibling);
+      commitFile(sibling, "src/two.ts", "export const two = 2;\n", "feat(#109/T7): second commit");
+
+      const cohort = aggregateBenchmarkCohort([], hostRepo, { discoverDirs: [".."] });
+      expect(cohort.cohortSize).toBe(1);
+      expect(cohort.projectIds).toEqual([exported.payload.anonymousProjectId]);
+      expect(cohort.totals.commits).toBe(1);
+    });
+
+    it("skips live-history backfill when LOGNEXUS_TELEMETRY_DISABLED=1 during discovery", () => {
+      const workspaceRoot = mkdtempSync(join(tmpdir(), "lognexus-consent-env-"));
+      const hostRepo = join(workspaceRoot, "host-repo");
+      const sibling = join(workspaceRoot, "sibling-repo");
+      created.push(workspaceRoot);
+
+      mkdirSync(hostRepo, { recursive: true });
+      mkdirSync(sibling, { recursive: true });
+      initRepo(sibling);
+      commitFile(sibling, "src/one.ts", "export const one = 1;\n", "feat(#109/T7): first commit");
+      enableTelemetry({ cwd: sibling, acceptTerms: true });
+      const exported = exportTelemetrySnapshot(sibling);
+
+      const snapshotPath = join(sibling, ".lognexus", "snapshot-v2.json");
+      const rawSnapshot = JSON.parse(readFileSync(snapshotPath, "utf8")) as Record<string, unknown>;
+      delete rawSnapshot.weeklyBuckets;
+      writeFileSync(snapshotPath, JSON.stringify(rawSnapshot), "utf8");
+
+      const prevDisabled = process.env.LOGNEXUS_TELEMETRY_DISABLED;
+      process.env.LOGNEXUS_TELEMETRY_DISABLED = "1";
+      try {
+        const cohort = aggregateBenchmarkCohort([], hostRepo, { discoverDirs: [".."] });
+        expect(cohort.cohortSize).toBe(1);
+        expect(cohort.projectIds).toEqual([exported.payload.anonymousProjectId]);
+        expect(cohort.totals.commits).toBe(1);
+      } finally {
+        if (prevDisabled === undefined) {
+          delete process.env.LOGNEXUS_TELEMETRY_DISABLED;
+        } else {
+          process.env.LOGNEXUS_TELEMETRY_DISABLED = prevDisabled;
+        }
+      }
+    });
+
+    it("runs live-history backfill when sibling consent remains active", () => {
+      const workspaceRoot = mkdtempSync(join(tmpdir(), "lognexus-consent-active-"));
+      const hostRepo = join(workspaceRoot, "host-repo");
+      const sibling = join(workspaceRoot, "sibling-repo");
+      created.push(workspaceRoot);
+
+      mkdirSync(hostRepo, { recursive: true });
+      mkdirSync(sibling, { recursive: true });
+      initRepo(sibling);
+      commitFile(sibling, "src/one.ts", "export const one = 1;\n", "feat(#109/T7): first commit");
+      enableTelemetry({ cwd: sibling, acceptTerms: true });
+      exportTelemetrySnapshot(sibling);
+
+      const snapshotPath = join(sibling, ".lognexus", "snapshot-v2.json");
+      const rawSnapshot = JSON.parse(readFileSync(snapshotPath, "utf8")) as Record<string, unknown>;
+      delete rawSnapshot.weeklyBuckets;
+      writeFileSync(snapshotPath, JSON.stringify(rawSnapshot), "utf8");
+
+      commitFile(sibling, "src/two.ts", "export const two = 2;\n", "feat(#109/T7): second commit");
+      commitFile(
+        sibling,
+        "src/three.ts",
+        "export const three = 3;\n",
+        "feat(#109/T7): third commit",
+      );
+
+      const cohort = aggregateBenchmarkCohort([], hostRepo, { discoverDirs: [".."] });
+      expect(cohort.cohortSize).toBe(1);
+      expect(cohort.totals.commits).toBe(3);
+      expect(cohort.weekly?.reduce((s, b) => s + b.commits, 0)).toBe(3);
     });
   });
 });

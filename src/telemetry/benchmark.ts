@@ -3,6 +3,7 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import {
   buildAnonymousDiagnosticPayload,
   getTelemetryPath,
+  isTelemetryActive,
   loadTelemetry,
   type ScopedTelemetryFilter,
   saveTelemetry,
@@ -475,6 +476,10 @@ function needsWeeklyBackfill(
   );
 }
 
+function mayReadLiveHistory(repoDir: string): boolean {
+  return isTelemetryActive(repoDir) && existsSync(join(repoDir, ".git"));
+}
+
 function discoverChildRepoPayloads(
   discoverDirs: readonly string[],
   cwd: string,
@@ -514,7 +519,7 @@ function discoverChildRepoPayloads(
         if (snapshot !== null && snapshot.summary.totalCommits > 0) {
           if (
             needsWeeklyBackfill(snapshot.weeklyBuckets, snapshot.summary.totalCommits) &&
-            existsSync(join(repoDir, ".git"))
+            mayReadLiveHistory(repoDir)
           ) {
             const syncedStore = syncTelemetryFromGitNotes(repoDir, { persist: false });
             if (!existsSync(getTelemetryPath(repoDir))) {
@@ -538,7 +543,7 @@ function discoverChildRepoPayloads(
         const store = loadTelemetry(repoDir);
         if (store.mode === "local" && store.consent.accepted && store.summary.totalCommits > 0) {
           const effectiveStore =
-            existsSync(join(repoDir, ".git")) &&
+            mayReadLiveHistory(repoDir) &&
             needsWeeklyBackfill(store.weeklyBuckets, store.summary.totalCommits)
               ? syncTelemetryFromGitNotes(repoDir, { persist: false })
               : store;
