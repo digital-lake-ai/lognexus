@@ -309,7 +309,7 @@ export function executeAtomicCommit(options: CommitOptions): CommitResult {
   if (reviewer && isInvalidPlaceholderIdentity(reviewer)) {
     recordReviewGateBlock(cwd);
     throw new Error(
-      `Invalid placeholder identity for reviewer: '${reviewer}'. Specify your exact runtime model identity (e.g. 'claude/opus-4.6 (claude-code)').`,
+      `Invalid placeholder identity for reviewer: '${reviewer}'. Specify your exact runtime model identity (e.g. 'anthropic/claude-opus-5-5 (claude-code)').`,
     );
   }
 
