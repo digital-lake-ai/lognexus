@@ -469,4 +469,53 @@ describe("CLI init --protect-tokens parsing and notices", () => {
     await expect(main(["terms", "--invalid"])).rejects.toThrow("EXIT:1");
     expect(errors.join("\n")).toContain("[ERROR] Unknown terms option: --invalid");
   });
+
+  it("supports handoff --review with --pr and --reviewer (both space and = forms) and rejects conflicting or invalid flags", async () => {
+    execSync("git init -q", { cwd: tempDir, stdio: "ignore" });
+    execSync('git config user.name "Test Runner"', { cwd: tempDir, stdio: "ignore" });
+    execSync('git config user.email "test@example.com"', { cwd: tempDir, stdio: "ignore" });
+    writeFileSync(join(tempDir, "README.md"), "# test\n", "utf8");
+    execSync("git add README.md", { cwd: tempDir, stdio: "ignore" });
+    execSync('git commit -q -m "chore: init"', { cwd: tempDir, stdio: "ignore" });
+
+    const logs: string[] = [];
+    const errors: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((...parts: unknown[]) => {
+      logs.push(parts.map(String).join(" "));
+    });
+    vi.spyOn(console, "error").mockImplementation((...parts: unknown[]) => {
+      errors.push(parts.map(String).join(" "));
+    });
+    vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
+      throw new Error(`EXIT:${code ?? 0}`);
+    }) as never);
+
+    await main([
+      "handoff",
+      "--review",
+      "--pr",
+      "109",
+      "--reviewer",
+      "anthropic/claude-opus-5-5 (claude-desktop)",
+    ]);
+    expect(existsSync(join(tempDir, ".lognexus", "handoff.md"))).toBe(true);
+    expect(logs.join("\n")).toContain("gh pr review 109 --approve");
+    expect(logs.join("\n")).toContain("anthropic/claude-opus-5-5 (claude-desktop)");
+
+    logs.length = 0;
+    await main([
+      "handoff",
+      "--review",
+      "--pr=42",
+      "--reviewer=anthropic/claude-opus-5-5 (claude-code)",
+    ]);
+    expect(logs.join("\n")).toContain("gh pr merge 42 --merge --delete-branch");
+    expect(logs.join("\n")).toContain("anthropic/claude-opus-5-5 (claude-code)");
+
+    await expect(main(["handoff", "--review", "--prompt"])).rejects.toThrow("EXIT:1");
+    await expect(main(["handoff", "--review", "--pr", "0"])).rejects.toThrow("EXIT:1");
+    await expect(main(["handoff", "--review", "--pr=-3"])).rejects.toThrow("EXIT:1");
+    await expect(main(["handoff", "--review", "--pr=abc"])).rejects.toThrow("EXIT:1");
+    expect(errors.join("\n")).toContain("Cannot combine --review");
+  });
 });

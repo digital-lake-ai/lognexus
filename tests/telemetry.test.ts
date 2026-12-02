@@ -480,7 +480,9 @@ describe("LogNexus Telemetry & ROI Engine (v1.2.0)", () => {
       // Legacy DeepSeek invariants
       expect(extractModelFamilyCategory("deepseek/VS Code (kimi-code)")).toBe("deepseek/v3");
       expect(extractModelFamilyCategory("deepseek/chat (kimi-code)")).toBe("deepseek/v3");
+      expect(extractModelFamilyCategory("deepseek-flash")).toBe("deepseek/v3");
       expect(inferTierFromAuthor("deepseek/chat (kimi-code)")).toBe("tier-3");
+      expect(inferTierFromAuthor("deepseek-flash")).toBe("tier-3");
       expect(inferTierFromAuthor("deepseek/r1")).toBe("tier-1");
       expect(inferTierFromAuthor("deepseek/v3")).toBe("tier-3");
 
@@ -511,18 +513,29 @@ describe("LogNexus Telemetry & ROI Engine (v1.2.0)", () => {
       expect(inferTierFromAuthor("zai/glm-4")).toBe("tier-2");
       expect(inferTierFromAuthor("zai/glm-4.5")).toBe("tier-2");
       expect(inferTierFromAuthor("zai/glm-4-flash")).toBe("tier-3");
+      expect(inferTierFromAuthor("zai/glm-5.3-flashx")).toBe("tier-3");
+      expect(inferTierFromAuthor("glm-5.3-flashx")).toBe("tier-3");
       expect(inferTierFromAuthor("zai/glm-4.5-air")).toBe("tier-3");
+      expect(inferTierFromAuthor("zai/glm-4-airx")).toBe("tier-3");
       expect(inferTierFromAuthor("glm-5-mini")).toBe("tier-3");
       expect(inferTierFromAuthor("glm-4-lite")).toBe("tier-3");
 
       // Alibaba Qwen 4 Max
       expect(extractModelFamilyCategory("qwen-4-max")).toBe("qwen/max");
+      expect(extractModelFamilyCategory("qwen4-max")).toBe("qwen/max");
+      expect(extractModelFamilyCategory("qwen3.8-max")).toBe("qwen/max");
       expect(extractModelFamilyCategory("qwen/qwen-max")).toBe("qwen/max");
       expect(extractModelFamilyCategory("Qwen 4 Max")).toBe("qwen/max");
       expect(extractModelFamilyCategory("qwen/qwen-plus")).toBe("qwen/coder");
       expect(extractModelFamilyCategory("qwen/coder")).toBe("qwen/coder");
       expect(inferTierFromAuthor("qwen-4-max")).toBe("tier-1");
       expect(inferTierFromAuthor("qwen-4-max-high")).toBe("tier-1");
+      expect(inferTierFromAuthor("qwen4-max")).toBe("tier-1");
+      expect(inferTierFromAuthor("qwen4-max-high")).toBe("tier-1");
+      expect(inferTierFromAuthor("qwen/qwen4-max")).toBe("tier-1");
+      expect(inferTierFromAuthor("alibaba/qwen4-max")).toBe("tier-1");
+      expect(inferTierFromAuthor("qwen3.8-max")).toBe("tier-1");
+      expect(inferTierFromAuthor("qwen/qwen3.8-max")).toBe("tier-1");
       expect(inferTierFromAuthor("qwen/qwen-max")).toBe("tier-1");
       expect(inferTierFromAuthor("qwen-max")).toBe("tier-1");
       expect(inferTierFromAuthor("qwen/coder")).toBe("tier-3");
@@ -1352,15 +1365,15 @@ describe("LogNexus Telemetry & ROI Engine (v1.2.0)", () => {
 
       expect(largeModel?.sourceLinesAdded).toBe(101);
       // `docsLinesAdded` folds documentation and configuration together. Here it is entirely
-      // configuration: the telemetry store the recorder itself writes (51 plus 44 lines).
-      expect(largeModel?.docsLinesAdded).toBe(95);
+      // configuration: the telemetry store the recorder itself writes (51 plus 60 lines).
+      expect(largeModel?.docsLinesAdded).toBe(111);
 
       const deltaCost = Number((largeCost - smallCost).toFixed(6));
       const deltaTokens = largeTokens - smallTokens;
       // 100 source lines cost 100x the per-line rate plus a token floor far above the
       // single-line commit, so a refactor can never be priced like a typo fix.
-      expect(deltaCost).toBeCloseTo(0.002888, 6);
-      expect(deltaTokens).toBe(3904);
+      expect(deltaCost).toBeCloseTo(0.00292, 6);
+      expect(deltaTokens).toBe(4160);
     });
 
     it("prices source lines above documentation lines within one commit", () => {
@@ -2332,6 +2345,95 @@ describe("LogNexus Telemetry & ROI Engine (v1.2.0)", () => {
       expect(payload.weeklyBuckets?.[11]?.commits).toBeGreaterThanOrEqual(1);
       expect(payload.weeklyBuckets?.[11]?.costSavingsUsd).toBeGreaterThan(0);
       expect(payload.weeklyBuckets?.[11]?.tokensSaved).toBeGreaterThan(0);
+      expect(payload.weeklyBuckets?.[11]?.tierCommits).toEqual({
+        "tier-1": 0,
+        "tier-2": 1,
+        "tier-3": 0,
+      });
+    });
+
+    it("tracks per-week tierCommits, supports persist: false, and upserts weeklyBuckets in recordCommitTelemetry", () => {
+      enableTelemetry({ cwd: tempDir, acceptTerms: true });
+
+      const baseMs = Date.parse("2027-02-01T12:00:00Z");
+      const commitAtWeek = (
+        offsetDays: number,
+        file: string,
+        author: string,
+        subject: string,
+      ): string => {
+        const iso = new Date(baseMs + offsetDays * 86_400_000).toISOString();
+        const full = join(tempDir, file);
+        mkdirSync(dirname(full), { recursive: true });
+        writeFileSync(full, `export const val = ${offsetDays};\n`, "utf8");
+        execSync("git add -A", { cwd: tempDir, stdio: "ignore" });
+        execSync(
+          `git commit -q -m "${subject}" --author "${author} <agent@example.com>" --date "${iso}"`,
+          { cwd: tempDir, stdio: "ignore" },
+        );
+        return execSync("git rev-parse HEAD", { cwd: tempDir, encoding: "utf8" }).trim();
+      };
+
+      const sha1 = commitAtWeek(
+        0,
+        "src/t1.ts",
+        "google/gemini-4-carbon-high (antigravity)",
+        "feat(#109/T1): tier1",
+      );
+      recordCommitTelemetry({
+        sha: sha1,
+        author: "google/gemini-4-carbon-high (antigravity)",
+        tier: "tier-1",
+        targetDir: tempDir,
+      });
+
+      const sha2 = commitAtWeek(
+        1,
+        "src/t2.ts",
+        "google/gemini-4-hydrogen-high (antigravity)",
+        "feat(#109/T2): tier2",
+      );
+      recordCommitTelemetry({
+        sha: sha2,
+        author: "google/gemini-4-hydrogen-high (antigravity)",
+        tier: "tier-2",
+        targetDir: tempDir,
+      });
+
+      const sha3 = commitAtWeek(
+        7,
+        "src/t3.ts",
+        "google/gemini-3.8-flash-high (antigravity)",
+        "feat(#109/T3): tier3",
+      );
+      recordCommitTelemetry({
+        sha: sha3,
+        author: "google/gemini-3.8-flash-high (antigravity)",
+        tier: "tier-3",
+        targetDir: tempDir,
+      });
+
+      const liveStore = loadTelemetry(tempDir);
+      const w1 = liveStore.weeklyBuckets?.find((b) => b.week === "2027-W05");
+      const w2 = liveStore.weeklyBuckets?.find((b) => b.week === "2027-W06");
+      expect(w1?.commits).toBe(2);
+      expect(w1?.tierCommits).toEqual({ "tier-1": 1, "tier-2": 1, "tier-3": 0 });
+      expect(w2?.commits).toBe(1);
+      expect(w2?.tierCommits).toEqual({ "tier-1": 0, "tier-2": 0, "tier-3": 1 });
+
+      // Simulate legacy store missing weeklyBuckets on disk and verify persist: false leaves disk untouched
+      const legacyStore = loadTelemetry(tempDir);
+      delete legacyStore.weeklyBuckets;
+      saveTelemetry(legacyStore, tempDir);
+      const beforeRaw = readFileSync(join(tempDir, ".lognexus", "telemetry.json"), "utf8");
+
+      const drySync = syncTelemetryFromGitNotes(tempDir, { persist: false });
+      expect(drySync.weeklyBuckets?.find((b) => b.week === "2027-W05")?.tierCommits).toEqual({
+        "tier-1": 1,
+        "tier-2": 1,
+        "tier-3": 0,
+      });
+      expect(readFileSync(join(tempDir, ".lognexus", "telemetry.json"), "utf8")).toBe(beforeRaw);
     });
   });
 });

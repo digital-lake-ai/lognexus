@@ -235,9 +235,10 @@ npx @digital-lake/lognexus audit main
 
 Session continuity, scope-drift and memory recall:
 ```bash
-# Regenerate .lognexus/handoff.md from live state (--json or --prompt for compact agent dispatch)
+# Regenerate .lognexus/handoff.md from live state (--json, --prompt, or --review dispatch)
 npx @digital-lake/lognexus handoff
 npx @digital-lake/lognexus handoff --prompt
+npx @digital-lake/lognexus handoff --review --pr 110 --reviewer "anthropic/claude-opus-5-5 (claude-desktop)"
 npx @digital-lake/lognexus handoff --json
 
 # Inspect the working tree against the active subtask contract and validate MCP client health
@@ -438,8 +439,8 @@ Every commit carries signed provenance trailers (`Planned-by:` / `Authored-by:` 
 | Role | Canonical identity |
 |---|---|
 | Master Architecture & Security Orchestrators | `Gemini 4 Neon` (`Orchestrator (Neon)`) · `Gemini 4 Carbon` · `Gemini 4 Argon` |
-| Implementation (Antigravity / VS Code clients) | `google/gemini-4-hydrogen-high (antigravity)` · `google/gemini-3.8-flash-high (antigravity)` · `deepseek/VS Code (kimi-code)` |
-| Independent review (Cross-Vendor & Intra-Fleet) | `Claude Fable 5.2` · `Claude Opus 5.5` · `OpenAI GPT-6.2 Astra` · `Gemini 4 Neon` · `Gemini 4 Carbon` · `Gemini 4 Argon` |
+| Implementation (Antigravity / Claude / VS Code clients) | `google/gemini-4-hydrogen-high (antigravity)` · `google/gemini-3.8-flash-high (antigravity)` · `anthropic/claude-sonnet-5-5 (claude-desktop)` · `deepseek/VS Code (kimi-code)` |
+| Independent review (Cross-Vendor & Intra-Fleet) | `anthropic/claude-opus-5-5 (claude-desktop)` · `anthropic/claude-opus-5-5 (claude-code)` · `Claude Fable 5.2` · `OpenAI GPT-6.2 Astra` · `Gemini 4 Neon` · `Gemini 4 Carbon` · `Gemini 4 Argon` |
 
 The `Planned-by:` trailer documents where an externally authored plan came from. It grants no review authority and no merge rights; an author model never writes its own `Reviewed-by:` trailer.
 

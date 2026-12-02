@@ -510,17 +510,17 @@
       </section>
 
       <section id="compatibility">
-        <h2>Supported Models &amp; Client Ecosystems (November 2026)</h2>
+        <h2>Supported Models &amp; Client Ecosystems (December 2026)</h2>
         <div class="grid">
           <div class="card">
             <h3>Supported AI Coding Models</h3>
             <ul>
-              <li><strong>DeepSeek:</strong> DeepSeek V4-Pro, DeepSeek V4.1-Flash, R1, V3</li>
-              <li><strong>xAI:</strong> Grok 4.7, Grok Code Fast</li>
-              <li><strong>Z.ai:</strong> GLM-5.4, GLM-4-Flash</li>
-              <li><strong>Alibaba:</strong> Qwen 4 Max, Qwen 2.5 Coder</li>
+              <li><strong>DeepSeek:</strong> DeepSeek V4-Pro, DeepSeek R1, DeepSeek Flash, DeepSeek V3</li>
+              <li><strong>xAI:</strong> Grok 4.7, Grok 4.6, Grok 4.5</li>
+              <li><strong>Z.ai:</strong> GLM-5.3, GLM-5.3-Flash</li>
+              <li><strong>Alibaba:</strong> Qwen4 Max, Qwen3.8 Max, Qwen3 Coder Plus</li>
               <li><strong>Moonshot AI:</strong> Kimi K3.1 Pro, Kimi K3</li>
-              <li><strong>OpenAI:</strong> GPT-6-Cyber, GPT-6.2 Astra / Sol / Luna, o3, o4, codex-mini</li>
+              <li><strong>OpenAI:</strong> GPT-6-Cyber, GPT-6.2 Astra / GPT-6.2 Sol / GPT-6.1 Terra / GPT-6 Luna</li>
               <li><strong>Anthropic:</strong> Claude Fable 5.2, Claude Mythos 5.2, Claude Opus / Sonnet / Haiku 5.5</li>
               <li><strong>Google:</strong> Gemini 4 Neon / Carbon / Argon / Hydrogen, Gemini 3.8 Pro &amp; Flash</li>
             </ul>
@@ -543,15 +543,15 @@
         <div class="kpi-grid">
           <div class="kpi-card">
             <div class="kpi-label">Weighted Cost Savings %</div>
-            <div class="kpi-value accent" id="kpi-savings">68.5%</div>
+            <div class="kpi-value accent" id="kpi-savings">69.2%</div>
           </div>
           <div class="kpi-card">
             <div class="kpi-label">Tokens Saved</div>
-            <div class="kpi-value" id="kpi-tokens">2,202,499</div>
+            <div class="kpi-value" id="kpi-tokens">2,605,554</div>
           </div>
           <div class="kpi-card">
             <div class="kpi-label">Governed Commits</div>
-            <div class="kpi-value" id="kpi-commits">353</div>
+            <div class="kpi-value" id="kpi-commits">538</div>
           </div>
           <div class="kpi-card">
             <div class="kpi-label">Projects in Cohort</div>
@@ -562,37 +562,103 @@
         <div class="card" style="margin-bottom: 1.25rem;">
           <h3>Model-Tier Routing Split (Tier-1 · Tier-2 · Tier-3)</h3>
           <div class="tier-bar" role="img" aria-label="Tier-1, Tier-2, and Tier-3 commit distribution">
-            <div class="tier-seg-1" id="tier-bar-1" style="width: 19.0%;" title="Tier-1: 67 commits (19.0%)"></div>
-            <div class="tier-seg-2" id="tier-bar-2" style="width: 46.7%;" title="Tier-2: 165 commits (46.7%)"></div>
-            <div class="tier-seg-3" id="tier-bar-3" style="width: 34.3%;" title="Tier-3: 121 commits (34.3%)"></div>
+            <div class="tier-seg-1" id="tier-bar-1" style="width: 15.6%;" title="Tier-1: 84 commits (15.6%)"></div>
+            <div class="tier-seg-2" id="tier-bar-2" style="width: 44.4%;" title="Tier-2: 239 commits (44.4%)"></div>
+            <div class="tier-seg-3" id="tier-bar-3" style="width: 40.0%;" title="Tier-3: 215 commits (40.0%)"></div>
           </div>
           <div class="tier-legend">
-            <span><span class="tier-dot tier-seg-1"></span><span id="tier-label-1">Tier-1: 67 (19.0%)</span></span>
-            <span><span class="tier-dot tier-seg-2"></span><span id="tier-label-2">Tier-2: 165 (46.7%)</span></span>
-            <span><span class="tier-dot tier-seg-3"></span><span id="tier-label-3">Tier-3: 121 (34.3%)</span></span>
+            <span><span class="tier-dot tier-seg-1"></span><span id="tier-label-1">Tier-1: 84 (15.6%)</span></span>
+            <span><span class="tier-dot tier-seg-2"></span><span id="tier-label-2">Tier-2: 239 (44.4%)</span></span>
+            <span><span class="tier-dot tier-seg-3"></span><span id="tier-label-3">Tier-3: 215 (40.0%)</span></span>
           </div>
         </div>
 
         <div class="card">
-          <h3>Weekly Cohort Activity &amp; Cost Savings (&le; 12 ISO Weeks)</h3>
+          <h3>Weekly Cohort Activity &amp; Cost Savings (Tier-1 &middot; Tier-2 &middot; Tier-3, &le; 12 ISO Weeks)</h3>
           <div class="chart-wrap">
             <svg id="cohort-weekly-svg" viewBox="0 0 720 190" width="100%" height="190" role="img" aria-label="Weekly cohort commits and cost savings chart" xmlns="http://www.w3.org/2000/svg">
-              <line x1="48" y1="150" x2="690" y2="150" stroke="#30363d" stroke-width="1" />
-              <g transform="translate(155, 0)">
-                <rect x="0" y="20" width="54" height="130" rx="4" fill="#58a6ff" />
-                <text x="27" y="14" text-anchor="middle" fill="#c9d1d9" font-size="11">129c ($8.04)</text>
-                <text x="27" y="170" text-anchor="middle" fill="#8b949e" font-size="11">2026-W47</text>
+              <defs>
+                <clipPath id="static-bar-clip-0"><rect x="59" y="146" width="35" height="4" rx="4" /></clipPath>
+                <clipPath id="static-bar-clip-1"><rect x="123" y="142" width="35" height="8" rx="4" /></clipPath>
+                <clipPath id="static-bar-clip-2"><rect x="187" y="146" width="35" height="4" rx="4" /></clipPath>
+                <clipPath id="static-bar-clip-3"><rect x="251" y="100" width="35" height="50" rx="4" /></clipPath>
+                <clipPath id="static-bar-clip-4"><rect x="315" y="138" width="35" height="12" rx="4" /></clipPath>
+                <clipPath id="static-bar-clip-5"><rect x="379" y="140" width="35" height="10" rx="4" /></clipPath>
+                <clipPath id="static-bar-clip-6"><rect x="443" y="139" width="35" height="11" rx="4" /></clipPath>
+                <clipPath id="static-bar-clip-7"><rect x="507" y="49" width="35" height="101" rx="4" /></clipPath>
+                <clipPath id="static-bar-clip-8"><rect x="571" y="26" width="35" height="124" rx="4" /></clipPath>
+                <clipPath id="static-bar-clip-9"><rect x="635" y="132" width="35" height="18" rx="4" /></clipPath>
+              </defs>
+              <line x1="36" y1="150" x2="700" y2="150" stroke="#30363d" stroke-width="1" />
+              <g clip-path="url(#static-bar-clip-0)">
+                <title>2025-W49: 6 commits (Tier-1: 0, Tier-2: 0, Tier-3: 6) · $0.91 saved</title>
+                <rect x="59" y="146" width="35" height="4" fill="#3fb950" />
               </g>
-              <g transform="translate(345, 0)">
-                <rect x="0" y="47" width="54" height="103" rx="4" fill="#58a6ff" />
-                <text x="27" y="41" text-anchor="middle" fill="#c9d1d9" font-size="11">102c ($55.90)</text>
-                <text x="27" y="170" text-anchor="middle" fill="#8b949e" font-size="11">2026-W48</text>
+              <text x="76.5" y="140" text-anchor="middle" fill="#c9d1d9" font-size="10">6c ($0.91)</text>
+              <text x="76.5" y="170" text-anchor="middle" fill="#8b949e" font-size="10">2025-W49</text>
+              <g clip-path="url(#static-bar-clip-1)">
+                <title>2025-W50: 13 commits (Tier-1: 0, Tier-2: 0, Tier-3: 13) · $1.10 saved</title>
+                <rect x="123" y="142" width="35" height="8" fill="#3fb950" />
               </g>
-              <g transform="translate(535, 0)">
-                <rect x="0" y="27" width="54" height="123" rx="4" fill="#3fb950" />
-                <text x="27" y="21" text-anchor="middle" fill="#c9d1d9" font-size="11">122c ($6.62)</text>
-                <text x="27" y="170" text-anchor="middle" fill="#8b949e" font-size="11">2026-W49</text>
+              <text x="140.5" y="136" text-anchor="middle" fill="#c9d1d9" font-size="10">13c ($1.10)</text>
+              <text x="140.5" y="170" text-anchor="middle" fill="#8b949e" font-size="10">2025-W50</text>
+              <g clip-path="url(#static-bar-clip-2)">
+                <title>2026-W32: 5 commits (Tier-1: 0, Tier-2: 0, Tier-3: 5) · $0.28 saved</title>
+                <rect x="187" y="146" width="35" height="4" fill="#3fb950" />
               </g>
+              <text x="204.5" y="140" text-anchor="middle" fill="#c9d1d9" font-size="10">5c ($0.28)</text>
+              <text x="204.5" y="170" text-anchor="middle" fill="#8b949e" font-size="10">2026-W32</text>
+              <g clip-path="url(#static-bar-clip-3)">
+                <title>2026-W43: 79 commits (Tier-1: 44, Tier-2: 4, Tier-3: 31) · $3.47 saved</title>
+                <rect x="251" y="130" width="35" height="20" fill="#3fb950" />
+                <rect x="251" y="128" width="35" height="2" fill="#58a6ff" />
+                <rect x="251" y="100" width="35" height="28" fill="#a371f7" />
+              </g>
+              <text x="268.5" y="94" text-anchor="middle" fill="#c9d1d9" font-size="10">79c ($3.47)</text>
+              <text x="268.5" y="170" text-anchor="middle" fill="#8b949e" font-size="10">2026-W43</text>
+              <g clip-path="url(#static-bar-clip-4)">
+                <title>2026-W44: 19 commits (Tier-1: 0, Tier-2: 0, Tier-3: 19) · $1.45 saved</title>
+                <rect x="315" y="138" width="35" height="12" fill="#3fb950" />
+              </g>
+              <text x="332.5" y="132" text-anchor="middle" fill="#c9d1d9" font-size="10">19c ($1.45)</text>
+              <text x="332.5" y="170" text-anchor="middle" fill="#8b949e" font-size="10">2026-W44</text>
+              <g clip-path="url(#static-bar-clip-5)">
+                <title>2026-W45: 16 commits (Tier-1: 1, Tier-2: 0, Tier-3: 15) · $1.01 saved</title>
+                <rect x="379" y="141" width="35" height="9" fill="#3fb950" />
+                <rect x="379" y="140" width="35" height="1" fill="#a371f7" />
+              </g>
+              <text x="396.5" y="134" text-anchor="middle" fill="#c9d1d9" font-size="10">16c ($1.01)</text>
+              <text x="396.5" y="170" text-anchor="middle" fill="#8b949e" font-size="10">2026-W45</text>
+              <g clip-path="url(#static-bar-clip-6)">
+                <title>2026-W46: 17 commits (Tier-1: 1, Tier-2: 0, Tier-3: 16) · $1.52 saved</title>
+                <rect x="443" y="140" width="35" height="10" fill="#3fb950" />
+                <rect x="443" y="139" width="35" height="1" fill="#a371f7" />
+              </g>
+              <text x="460.5" y="133" text-anchor="middle" fill="#c9d1d9" font-size="10">17c ($1.52)</text>
+              <text x="460.5" y="170" text-anchor="middle" fill="#8b949e" font-size="10">2026-W46</text>
+              <g clip-path="url(#static-bar-clip-7)">
+                <title>2026-W47: 159 commits (Tier-1: 7, Tier-2: 122, Tier-3: 30) · $10.80 saved</title>
+                <rect x="507" y="131" width="35" height="19" fill="#3fb950" />
+                <rect x="507" y="53" width="35" height="78" fill="#58a6ff" />
+                <rect x="507" y="49" width="35" height="4" fill="#a371f7" />
+              </g>
+              <text x="524.5" y="43" text-anchor="middle" fill="#c9d1d9" font-size="10">159c ($10.80)</text>
+              <text x="524.5" y="170" text-anchor="middle" fill="#8b949e" font-size="10">2026-W47</text>
+              <g clip-path="url(#static-bar-clip-8)">
+                <title>2026-W48: 196 commits (Tier-1: 25, Tier-2: 91, Tier-3: 80) · $59.87 saved</title>
+                <rect x="571" y="99" width="35" height="51" fill="#3fb950" />
+                <rect x="571" y="42" width="35" height="57" fill="#58a6ff" />
+                <rect x="571" y="26" width="35" height="16" fill="#a371f7" />
+              </g>
+              <text x="588.5" y="20" text-anchor="middle" fill="#c9d1d9" font-size="10">196c ($59.87)</text>
+              <text x="588.5" y="170" text-anchor="middle" fill="#8b949e" font-size="10">2026-W48</text>
+              <g clip-path="url(#static-bar-clip-9)">
+                <title>2026-W49: 28 commits (Tier-1: 6, Tier-2: 22, Tier-3: 0) · $1.18 saved</title>
+                <rect x="635" y="136" width="35" height="14" fill="#58a6ff" />
+                <rect x="635" y="132" width="35" height="4" fill="#a371f7" />
+              </g>
+              <text x="652.5" y="126" text-anchor="middle" fill="#c9d1d9" font-size="10">28c ($1.18)</text>
+              <text x="652.5" y="170" text-anchor="middle" fill="#8b949e" font-size="10">2026-W49</text>
             </svg>
           </div>
           <p class="cohort-note">Updated weekly via <code>lognexus telemetry benchmark --site-json</code>; zero project names or PII stored.</p>
@@ -682,21 +748,75 @@
               return Number(w.commits || 0);
             }).concat([1])
           );
+          var defs = document.createElementNS(ns, "defs");
+          svg.appendChild(defs);
           var slot = 640 / weekly.length;
-          var barW = Math.min(48, Math.max(18, slot * 0.55));
+          var barW = Math.min(48, Math.max(18, Math.round(slot * 0.55)));
           weekly.forEach(function (w, idx) {
             var commits = Number(w.commits || 0);
             var h = Math.max(4, Math.round((commits / maxC) * 124));
             var x = Math.round(44 + idx * slot + (slot - barW) / 2);
             var y = 150 - h;
-            var rect = document.createElementNS(ns, "rect");
-            rect.setAttribute("x", String(x));
-            rect.setAttribute("y", String(y));
-            rect.setAttribute("width", String(barW));
-            rect.setAttribute("height", String(h));
-            rect.setAttribute("rx", "4");
-            rect.setAttribute("fill", idx === weekly.length - 1 ? "#3fb950" : "#58a6ff");
-            svg.appendChild(rect);
+            var clipId = "cohort-bar-clip-" + idx;
+            var clip = document.createElementNS(ns, "clipPath");
+            clip.setAttribute("id", clipId);
+            var clipRect = document.createElementNS(ns, "rect");
+            clipRect.setAttribute("x", String(x));
+            clipRect.setAttribute("y", String(y));
+            clipRect.setAttribute("width", String(barW));
+            clipRect.setAttribute("height", String(h));
+            clipRect.setAttribute("rx", "4");
+            clip.appendChild(clipRect);
+            defs.appendChild(clip);
+
+            var barGroup = document.createElementNS(ns, "g");
+            barGroup.setAttribute("clip-path", "url(#" + clipId + ")");
+
+            var savingsLabel = Number(w.costSavingsUsd || 0).toFixed(2);
+            var wTiers = w.tierCommits;
+            var wt1 = wTiers ? Number(wTiers["tier-1"] || 0) : 0;
+            var wt2 = wTiers ? Number(wTiers["tier-2"] || 0) : 0;
+            var wt3 = wTiers ? Number(wTiers["tier-3"] || 0) : 0;
+            var sumT = wt1 + wt2 + wt3;
+
+            var titleEl = document.createElementNS(ns, "title");
+            titleEl.textContent = wTiers
+              ? String(w.week || "") +
+                ": " +
+                commits +
+                " commits (Tier-1: " +
+                wt1 +
+                ", Tier-2: " +
+                wt2 +
+                ", Tier-3: " +
+                wt3 +
+                ") · $" +
+                savingsLabel +
+                " saved"
+              : String(w.week || "") + ": " + commits + " commits · $" + savingsLabel + " saved";
+            barGroup.appendChild(titleEl);
+
+            var addSeg = function (segY, segH, fill) {
+              if (segH <= 0) return;
+              var r = document.createElementNS(ns, "rect");
+              r.setAttribute("x", String(x));
+              r.setAttribute("y", String(segY));
+              r.setAttribute("width", String(barW));
+              r.setAttribute("height", String(segH));
+              r.setAttribute("fill", fill);
+              barGroup.appendChild(r);
+            };
+
+            if (!wTiers || sumT <= 0) {
+              addSeg(y, h, "#58a6ff");
+            } else {
+              var y3Top = 150 - Math.round((wt3 / sumT) * h);
+              var y2Top = 150 - Math.round(((wt3 + wt2) / sumT) * h);
+              addSeg(y3Top, 150 - y3Top, "#3fb950");
+              addSeg(y2Top, y3Top - y2Top, "#58a6ff");
+              addSeg(y, y2Top - y, "#a371f7");
+            }
+            svg.appendChild(barGroup);
 
             var topTxt = document.createElementNS(ns, "text");
             topTxt.setAttribute("x", String(x + barW / 2));
@@ -704,7 +824,7 @@
             topTxt.setAttribute("text-anchor", "middle");
             topTxt.setAttribute("fill", "#c9d1d9");
             topTxt.setAttribute("font-size", "10");
-            topTxt.textContent = commits + "c ($" + Number(w.costSavingsUsd || 0).toFixed(2) + ")";
+            topTxt.textContent = commits + "c ($" + savingsLabel + ")";
             svg.appendChild(topTxt);
 
             var lbl = document.createElementNS(ns, "text");

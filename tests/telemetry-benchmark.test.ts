@@ -17,11 +17,14 @@ import {
   aggregateBenchmarkCohort,
   assertZeroPiiLeakage,
   CohortBenchmarkSchema,
+  clearTelemetry,
+  disableTelemetry,
   enableTelemetry,
   exportTelemetrySnapshot,
   formatCohortMarkdownReport,
   generateCohortBenchmarkReportFile,
   loadTelemetry,
+  saveTelemetry,
   syncTelemetryFromGitNotes,
   ZeroPiiViolationError,
 } from "../src/telemetry/index.js";
@@ -677,6 +680,335 @@ describe("Zero-PII Snapshot Exporter & Cohort Benchmark", () => {
       expect(parsed.delta?.newProjects).toBe(1);
       expect(existsSync(join(hostRepo, ".lognexus", "watermark.json"))).toBe(true);
       expect(existsSync(join(hostRepo, "site", "cohort-metrics.json"))).toBe(true);
+    });
+
+    it("merges per-week tierCommits, refreshes legacy model tiers, and backfills missing weekly tierCommits on discover without mutating repos", () => {
+      const workspaceRoot = mkdtempSync(join(tmpdir(), "lognexus-tier-stack-"));
+      const hostRepo = join(workspaceRoot, "host-repo");
+      const legacySibling = join(workspaceRoot, "legacy-sibling");
+      const snapshotDir = join(workspaceRoot, "snapshots");
+      created.push(workspaceRoot);
+
+      mkdirSync(hostRepo, { recursive: true });
+      mkdirSync(legacySibling, { recursive: true });
+      mkdirSync(snapshotDir, { recursive: true });
+
+      // Sibling repo whose persisted telemetry.json lacks weeklyBuckets/tierCommits
+      initRepo(legacySibling);
+      commitFile(
+        legacySibling,
+        "src/a.ts",
+        "export const a = 1;\n",
+        "feat(#109/T1): sibling commit",
+        "google/gemini-4-hydrogen-high (antigravity) <h@example.com>",
+      );
+      enableTelemetry({ cwd: legacySibling, acceptTerms: true });
+      const syncedSibling = syncTelemetryFromGitNotes(legacySibling);
+      delete syncedSibling.weeklyBuckets;
+      saveTelemetry(syncedSibling, legacySibling);
+      const siblingRawBefore = readFileSync(
+        join(legacySibling, ".lognexus", "telemetry.json"),
+        "utf8",
+      );
+
+      // Snapshot with stale model tiers and pre-populated weeklyBuckets lacking tierCommits
+      const proj = typescriptProject();
+      const exported = exportTelemetrySnapshot(proj);
+      exported.payload.generatedAt = "2026-11-30T12:00:00Z";
+      exported.payload.summary.tierCommits = { "tier-1": 1, "tier-2": 2, "tier-3": 0 };
+      exported.payload.modelBreakdown = [
+        {
+          family: "gemini/carbon",
+          tier: "tier-2",
+          commits: 1,
+          timedSubtasks: 0,
+          totalDurationSec: 0,
+          avgSubtaskDurationSec: 0,
+          sourceLinesAdded: 20,
+          docsLinesAdded: 0,
+          estimatedInputTokens: 3500,
+          estimatedOutputTokens: 200,
+          estimatedCostUsd: 0.05,
+        },
+        {
+          family: "gemini/hydrogen",
+          tier: "tier-3",
+          commits: 2,
+          timedSubtasks: 0,
+          totalDurationSec: 0,
+          avgSubtaskDurationSec: 0,
+          sourceLinesAdded: 40,
+          docsLinesAdded: 0,
+          estimatedInputTokens: 5000,
+          estimatedOutputTokens: 300,
+          estimatedCostUsd: 0.03,
+        },
+      ];
+      exported.payload.weeklyBuckets = [
+        {
+          week: "2026-W48",
+          commits: 3,
+          linesAdded: 60,
+          baselineCostUsd: 0.2,
+          actualCostUsd: 0.08,
+          costSavingsUsd: 0.12,
+          tokensSaved: 1000,
+          tierCommits: { "tier-1": 1, "tier-2": 2, "tier-3": 0 },
+        },
+      ];
+      writeFileSync(join(snapshotDir, "stale.json"), JSON.stringify(exported.payload), "utf8");
+
+      const cohort = aggregateBenchmarkCohort([snapshotDir], hostRepo, {
+        discoverDirs: [".."],
+      });
+
+      expect(cohort.cohortSize).toBe(2);
+      expect(cohort.modelDistribution["gemini/carbon"]?.tier).toBe("tier-1");
+      expect(cohort.modelDistribution["gemini/hydrogen"]?.tier).toBe("tier-2");
+      expect(readFileSync(join(legacySibling, ".lognexus", "telemetry.json"), "utf8")).toBe(
+        siblingRawBefore,
+      );
+
+      const w48 = cohort.weekly?.find((b) => b.week === "2026-W48");
+      expect(w48?.tierCommits).toEqual({ "tier-1": 1, "tier-2": 2, "tier-3": 0 });
+      expect(cohort.weekly?.every((b) => b.tierCommits !== undefined)).toBe(true);
+
+      const siteRes = exportCohortSiteMetricsFile(cohort, "site/cohort-metrics.json", hostRepo);
+      expect(siteRes.metrics.weekly.every((b) => b.tierCommits !== undefined)).toBe(true);
+    });
+
+    it("backfills partial weeklyBuckets in memory without mutating telemetry.json and skips opt-out repos", () => {
+      const workspaceRoot = mkdtempSync(join(tmpdir(), "lognexus-partial-weekly-"));
+      const hostRepo = join(workspaceRoot, "host-repo");
+      const partialSibling = join(workspaceRoot, "partial-sibling");
+      const optOutSibling = join(workspaceRoot, "optout-sibling");
+      created.push(workspaceRoot);
+
+      mkdirSync(hostRepo, { recursive: true });
+      mkdirSync(partialSibling, { recursive: true });
+      mkdirSync(optOutSibling, { recursive: true });
+
+      initRepo(partialSibling);
+      commitFile(
+        partialSibling,
+        "src/seed.ts",
+        "export const seed = 1;\n",
+        "feat(#109/T1): seed commit",
+      );
+      const branchRef = execFileSync("git", ["symbolic-ref", "HEAD"], {
+        cwd: partialSibling,
+        encoding: "utf8",
+        shell: false,
+      }).trim();
+      const headSha = execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: partialSibling,
+        encoding: "utf8",
+        shell: false,
+      }).trim();
+      const fastImportLines: string[] = [];
+      for (let i = 2; i <= 36; i += 1) {
+        const msg = `feat(#109/T${i}): empty commit ${i}`;
+        fastImportLines.push(
+          `commit ${branchRef}`,
+          `mark :${i}`,
+          `author Test Runner <test@example.com> ${1796000000 + i * 60} +0000`,
+          `committer Test Runner <test@example.com> ${1796000000 + i * 60} +0000`,
+          `data ${Buffer.byteLength(msg, "utf8")}`,
+          msg,
+          i === 2 ? `from ${headSha}` : `from :${i - 1}`,
+          "",
+        );
+      }
+      execFileSync("git", ["fast-import", "--quiet"], {
+        cwd: partialSibling,
+        input: fastImportLines.join("\n"),
+        stdio: ["pipe", "ignore", "ignore"],
+        shell: false,
+      });
+      execFileSync("git", ["reset", "--hard", "HEAD"], {
+        cwd: partialSibling,
+        stdio: "ignore",
+        shell: false,
+      });
+      enableTelemetry({ cwd: partialSibling, acceptTerms: true });
+      const syncedPartial = syncTelemetryFromGitNotes(partialSibling);
+      expect(syncedPartial.summary.totalCommits).toBe(36);
+      syncedPartial.weeklyBuckets = [
+        {
+          week: "2026-W48",
+          commits: 2,
+          linesAdded: 1,
+          baselineCostUsd: 0.02,
+          actualCostUsd: 0.01,
+          costSavingsUsd: 0.01,
+          tokensSaved: 100,
+          tierCommits: { "tier-1": 0, "tier-2": 0, "tier-3": 2 },
+        },
+      ];
+      saveTelemetry(syncedPartial, partialSibling);
+      const partialRawBefore = readFileSync(
+        join(partialSibling, ".lognexus", "telemetry.json"),
+        "utf8",
+      );
+
+      // Opt-out repo (mode: "off", totalCommits: 0) must never be backfilled or included.
+      initRepo(optOutSibling);
+      commitFile(
+        optOutSibling,
+        "src/off.ts",
+        "export const off = 1;\n",
+        "feat(#109/T1): opt out commit",
+      );
+      const offStore = loadTelemetry(optOutSibling);
+      offStore.mode = "off";
+      offStore.consent = { accepted: false, policyVersion: "2.0.0", acceptedAt: null };
+      offStore.summary.totalCommits = 0;
+      saveTelemetry(offStore, optOutSibling);
+      const offRawBefore = readFileSync(join(optOutSibling, ".lognexus", "telemetry.json"), "utf8");
+
+      const cohort = aggregateBenchmarkCohort([], hostRepo, { discoverDirs: [".."] });
+
+      expect(cohort.cohortSize).toBe(1);
+      expect(cohort.totals.commits).toBe(36);
+      const weeklySum = (cohort.weekly ?? []).reduce((sum, b) => sum + b.commits, 0);
+      expect(weeklySum).toBe(cohort.totals.commits);
+      expect(readFileSync(join(partialSibling, ".lognexus", "telemetry.json"), "utf8")).toBe(
+        partialRawBefore,
+      );
+      expect(readFileSync(join(optOutSibling, ".lognexus", "telemetry.json"), "utf8")).toBe(
+        offRawBefore,
+      );
+    });
+
+    it("skips live-history backfill when sibling opts out via disableTelemetry after snapshot export", () => {
+      const workspaceRoot = mkdtempSync(join(tmpdir(), "lognexus-consent-optout-"));
+      const hostRepo = join(workspaceRoot, "host-repo");
+      const sibling = join(workspaceRoot, "sibling-repo");
+      created.push(workspaceRoot);
+
+      mkdirSync(hostRepo, { recursive: true });
+      mkdirSync(sibling, { recursive: true });
+      initRepo(sibling);
+      commitFile(sibling, "src/one.ts", "export const one = 1;\n", "feat(#109/T7): first commit");
+      enableTelemetry({ cwd: sibling, acceptTerms: true });
+      const exported = exportTelemetrySnapshot(sibling);
+
+      const snapshotPath = join(sibling, ".lognexus", "snapshot-v2.json");
+      const rawSnapshot = JSON.parse(readFileSync(snapshotPath, "utf8")) as Record<string, unknown>;
+      delete rawSnapshot.weeklyBuckets;
+      writeFileSync(snapshotPath, JSON.stringify(rawSnapshot), "utf8");
+
+      disableTelemetry(sibling);
+      const telemetryBefore = readFileSync(join(sibling, ".lognexus", "telemetry.json"), "utf8");
+
+      commitFile(sibling, "src/two.ts", "export const two = 2;\n", "feat(#109/T7): second commit");
+      commitFile(
+        sibling,
+        "src/three.ts",
+        "export const three = 3;\n",
+        "feat(#109/T7): third commit",
+      );
+
+      const cohort = aggregateBenchmarkCohort([], hostRepo, { discoverDirs: [".."] });
+      expect(cohort.cohortSize).toBe(1);
+      expect(cohort.projectIds).toEqual([exported.payload.anonymousProjectId]);
+      expect(cohort.totals.commits).toBe(1);
+      expect(readFileSync(join(sibling, ".lognexus", "telemetry.json"), "utf8")).toBe(
+        telemetryBefore,
+      );
+    });
+
+    it("skips live-history backfill after clearTelemetry and keeps exported snapshot identity", () => {
+      const workspaceRoot = mkdtempSync(join(tmpdir(), "lognexus-consent-clear-"));
+      const hostRepo = join(workspaceRoot, "host-repo");
+      const sibling = join(workspaceRoot, "sibling-repo");
+      created.push(workspaceRoot);
+
+      mkdirSync(hostRepo, { recursive: true });
+      mkdirSync(sibling, { recursive: true });
+      initRepo(sibling);
+      commitFile(sibling, "src/one.ts", "export const one = 1;\n", "feat(#109/T7): first commit");
+      enableTelemetry({ cwd: sibling, acceptTerms: true });
+      const exported = exportTelemetrySnapshot(sibling);
+
+      const snapshotPath = join(sibling, ".lognexus", "snapshot-v2.json");
+      const rawSnapshot = JSON.parse(readFileSync(snapshotPath, "utf8")) as Record<string, unknown>;
+      delete rawSnapshot.weeklyBuckets;
+      writeFileSync(snapshotPath, JSON.stringify(rawSnapshot), "utf8");
+
+      clearTelemetry(sibling);
+      commitFile(sibling, "src/two.ts", "export const two = 2;\n", "feat(#109/T7): second commit");
+
+      const cohort = aggregateBenchmarkCohort([], hostRepo, { discoverDirs: [".."] });
+      expect(cohort.cohortSize).toBe(1);
+      expect(cohort.projectIds).toEqual([exported.payload.anonymousProjectId]);
+      expect(cohort.totals.commits).toBe(1);
+    });
+
+    it("skips live-history backfill when LOGNEXUS_TELEMETRY_DISABLED=1 during discovery", () => {
+      const workspaceRoot = mkdtempSync(join(tmpdir(), "lognexus-consent-env-"));
+      const hostRepo = join(workspaceRoot, "host-repo");
+      const sibling = join(workspaceRoot, "sibling-repo");
+      created.push(workspaceRoot);
+
+      mkdirSync(hostRepo, { recursive: true });
+      mkdirSync(sibling, { recursive: true });
+      initRepo(sibling);
+      commitFile(sibling, "src/one.ts", "export const one = 1;\n", "feat(#109/T7): first commit");
+      enableTelemetry({ cwd: sibling, acceptTerms: true });
+      const exported = exportTelemetrySnapshot(sibling);
+
+      const snapshotPath = join(sibling, ".lognexus", "snapshot-v2.json");
+      const rawSnapshot = JSON.parse(readFileSync(snapshotPath, "utf8")) as Record<string, unknown>;
+      delete rawSnapshot.weeklyBuckets;
+      writeFileSync(snapshotPath, JSON.stringify(rawSnapshot), "utf8");
+
+      const prevDisabled = process.env.LOGNEXUS_TELEMETRY_DISABLED;
+      process.env.LOGNEXUS_TELEMETRY_DISABLED = "1";
+      try {
+        const cohort = aggregateBenchmarkCohort([], hostRepo, { discoverDirs: [".."] });
+        expect(cohort.cohortSize).toBe(1);
+        expect(cohort.projectIds).toEqual([exported.payload.anonymousProjectId]);
+        expect(cohort.totals.commits).toBe(1);
+      } finally {
+        if (prevDisabled === undefined) {
+          delete process.env.LOGNEXUS_TELEMETRY_DISABLED;
+        } else {
+          process.env.LOGNEXUS_TELEMETRY_DISABLED = prevDisabled;
+        }
+      }
+    });
+
+    it("runs live-history backfill when sibling consent remains active", () => {
+      const workspaceRoot = mkdtempSync(join(tmpdir(), "lognexus-consent-active-"));
+      const hostRepo = join(workspaceRoot, "host-repo");
+      const sibling = join(workspaceRoot, "sibling-repo");
+      created.push(workspaceRoot);
+
+      mkdirSync(hostRepo, { recursive: true });
+      mkdirSync(sibling, { recursive: true });
+      initRepo(sibling);
+      commitFile(sibling, "src/one.ts", "export const one = 1;\n", "feat(#109/T7): first commit");
+      enableTelemetry({ cwd: sibling, acceptTerms: true });
+      exportTelemetrySnapshot(sibling);
+
+      const snapshotPath = join(sibling, ".lognexus", "snapshot-v2.json");
+      const rawSnapshot = JSON.parse(readFileSync(snapshotPath, "utf8")) as Record<string, unknown>;
+      delete rawSnapshot.weeklyBuckets;
+      writeFileSync(snapshotPath, JSON.stringify(rawSnapshot), "utf8");
+
+      commitFile(sibling, "src/two.ts", "export const two = 2;\n", "feat(#109/T7): second commit");
+      commitFile(
+        sibling,
+        "src/three.ts",
+        "export const three = 3;\n",
+        "feat(#109/T7): third commit",
+      );
+
+      const cohort = aggregateBenchmarkCohort([], hostRepo, { discoverDirs: [".."] });
+      expect(cohort.cohortSize).toBe(1);
+      expect(cohort.totals.commits).toBe(3);
+      expect(cohort.weekly?.reduce((s, b) => s + b.commits, 0)).toBe(3);
     });
   });
 });

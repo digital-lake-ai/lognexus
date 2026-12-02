@@ -584,6 +584,111 @@ export function renderCompactDispatchPrompt(handoff: ContextHandoff): string {
   ].join("\n");
 }
 
+/** Options for rendering a CLI-first independent review dispatch prompt. */
+export interface ReviewDispatchOptions {
+  prNumber?: number;
+  reviewer?: string;
+}
+
+/** Strips newlines and backticks so untrusted metadata cannot break single-line Markdown or inline code spans. */
+function sanitizeInlineText(value: string): string {
+  return value.replace(/[\r\n]+/g, " ").replace(/`/g, "'");
+}
+
+/** Escapes characters interpreted inside POSIX/bash double-quoted strings (`\`, `"`, `$`, `` ` ``) and flattens newlines. */
+function escapeShellDoubleQuoted(value: string): string {
+  return value
+    .replace(/[\r\n]+/g, " ")
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"')
+    .replace(/\$/g, "\\$")
+    .replace(/`/g, "\\`");
+}
+
+/**
+ * Renders a CLI-first Markdown prompt for an independent or Cross-Vendor reviewer
+ * (e.g., Claude Desktop / Claude Code / Argon / Carbon / Neon) to verify and sign off a branch.
+ */
+export function renderReviewDispatchPrompt(
+  handoff: ContextHandoff,
+  options: ReviewDispatchOptions = {},
+): string {
+  const baseBranch = sanitizeInlineText("main");
+  const issueTag = sanitizeInlineText(
+    handoff.issue ? `#${handoff.issue.id} — ${handoff.issue.title}` : "active cycle",
+  );
+  const branch = sanitizeInlineText(handoff.issue?.branch ?? "<scoped-branch>");
+  const rawPr = options.prNumber;
+  if (rawPr !== undefined && (!Number.isSafeInteger(rawPr) || rawPr <= 0)) {
+    throw new RangeError(`Invalid prNumber: expected positive safe integer, got ${rawPr}`);
+  }
+  const prRef = rawPr !== undefined ? `#${rawPr}` : "<PR_NUMBER>";
+  const prArg = rawPr !== undefined ? String(rawPr) : "<PR_NUMBER>";
+  const explicitReviewer = options.reviewer?.trim();
+  const routedReviewer =
+    handoff.routing?.reviewer && handoff.routing.reviewer !== "auto"
+      ? handoff.routing.reviewer
+      : null;
+  const rawReviewer =
+    explicitReviewer && explicitReviewer !== ""
+      ? explicitReviewer
+      : (routedReviewer ?? "anthropic/claude-opus-5-5 (claude-desktop)");
+  const reviewer = sanitizeInlineText(rawReviewer);
+  const escapedReviewer = escapeShellDoubleQuoted(rawReviewer);
+  const reviewGate = sanitizeInlineText(handoff.routing?.reviewGate ?? "auto");
+
+  const completedList =
+    handoff.completedSubtasks.length > 0
+      ? handoff.completedSubtasks
+          .map((entry) => {
+            const id = sanitizeInlineText(entry.id);
+            const shortSha = sanitizeInlineText(entry.shortSha ?? "pending");
+            const author = sanitizeInlineText(entry.author ?? "unknown");
+            const summary = sanitizeInlineText(entry.title || entry.summary || "—");
+            return `- \`${id}\` (${shortSha}) — ${author}: ${summary}`;
+          })
+          .join("\n")
+      : "- _(inspect `git log main..HEAD` for delivered commits)_";
+
+  return [
+    "# LogNexus Independent Review Gate Dispatch",
+    "",
+    `- **Issue:** ${issueTag}`,
+    `- **Branch:** \`${branch}\` (base: \`${baseBranch}\`)`,
+    `- **Pull Request:** ${prRef}`,
+    `- **Review Gate Mode:** \`${reviewGate}\``,
+    `- **Reviewer Identity:** \`${reviewer}\``,
+    "",
+    "## 1. Governance & Token Hygiene Pre-Flight",
+    "- Read `AGENTS.md`, `CLAUDE.md` / `GEMINI.md`, and `.lognexus/routing.md` before auditing.",
+    "- **Token Hygiene:** NEVER read `node_modules/`, `package-lock.json`, `dist/`, `dist-pypi/`, or `coverage/`.",
+    `- **Anti-Spoofing & Independence:** Confirm \`Reviewed-by: ${reviewer}\` is a distinct canonical model family from every \`Authored-by:\` trailer on \`${branch}\`.`,
+    "",
+    "## 2. CLI-First Verification Suite",
+    "Run these commands locally against the branch checkout:",
+    "```bash",
+    "npx lognexus status",
+    `npx lognexus audit ${baseBranch}`,
+    `npx lognexus timeline ${baseBranch}`,
+    "npm run lint && npm test && npm run build",
+    `git diff ${baseBranch}...HEAD`,
+    "git notes --ref=refs/notes/lognexus list",
+    "npx lognexus note show HEAD",
+    "```",
+    "",
+    "## 3. Delivered Subtasks Snapshot",
+    completedList,
+    "",
+    "## 4. Verdict & `--no-ff` Sign-Off (ONLY on `[PASS]`)",
+    "- Report `[PASS]` or `[FAIL]` with `file:line` blocking findings for any failure.",
+    `- On \`[PASS]\`, append \`Reviewed-by: ${reviewer}\` to the PR body and approve + merge exclusively with \`--merge\` (never \`--squash\` or \`--rebase\`):`,
+    "```bash",
+    `gh pr review ${prArg} --approve --body "Reviewed-by: ${escapedReviewer}"`,
+    `gh pr merge ${prArg} --merge --delete-branch`,
+    "```",
+  ].join("\n");
+}
+
 export function writeContextHandoffFile(targetDir: string = process.cwd()): ContextHandoff {
   const handoff = generateContextHandoff(targetDir);
   const filePath = getHandoffPath(targetDir);

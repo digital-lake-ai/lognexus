@@ -59,6 +59,7 @@ export const WeeklyTelemetryBucketSchema = z.object({
   actualCostUsd: z.number().default(0),
   costSavingsUsd: z.number().default(0),
   tokensSaved: z.number().default(0),
+  tierCommits: TierCommitDistributionSchema.optional(),
 });
 export type WeeklyTelemetryBucket = z.infer<typeof WeeklyTelemetryBucketSchema>;
 
