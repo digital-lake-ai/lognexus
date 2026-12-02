@@ -21,6 +21,7 @@ import {
   generateContextHandoff,
   renderCompactDispatchPrompt,
   renderContextHandoff,
+  renderReviewDispatchPrompt,
   writeContextHandoffFile,
 } from "./state/handoff.js";
 import {
@@ -255,6 +256,9 @@ Context Handoff:
   lognexus handoff                  Write .lognexus/handoff.md and print the cycle handoff
     --json                          Emit the ContextHandoff JSON (no banner)
     --prompt                        Render the compact dispatch prompt for the next agent
+    --review                        Render the Cross-Vendor / Independent Review prompt
+    --pr <num>                      Pull request number to embed in --review output
+    --reviewer <id>                 Reviewer identity to embed in --review output
 
 MCP Server:
   lognexus mcp                      Start MCP server on stdio (JSON-RPC 2.0) for Claude Code,
@@ -844,22 +848,64 @@ async function handleNote(args: string[]) {
 }
 
 async function handleHandoff(args: string[]) {
-  const flags = args.filter((arg) => arg.startsWith("-"));
-  const known = ["--json", "--prompt", "--compact-prompt"];
-  const unknown = flags.filter((flag) => !known.includes(flag));
-  if (unknown.length > 0) {
-    console.error(`Unknown option(s) for handoff: ${unknown.join(", ")}\n`);
-    printUsage();
+  let asJson = false;
+  let asPrompt = false;
+  let asReview = false;
+  let prNumber: number | undefined;
+  let reviewer: string | undefined;
+
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === "--json") {
+      asJson = true;
+    } else if (arg === "--prompt" || arg === "--compact-prompt") {
+      asPrompt = true;
+    } else if (arg === "--review") {
+      asReview = true;
+    } else if (arg === "--pr" || arg.startsWith("--pr=")) {
+      const rawPr = arg === "--pr" ? args[++i] : arg.slice("--pr=".length);
+      if (!rawPr || rawPr.startsWith("-") || !/^[1-9]\d*$/.test(rawPr.trim())) {
+        console.error(
+          `Invalid --pr value for handoff: '${rawPr ?? ""}'. Expected a positive integer.\n`,
+        );
+        process.exit(1);
+      }
+      prNumber = Number.parseInt(rawPr.trim(), 10);
+    } else if (arg === "--reviewer" || arg.startsWith("--reviewer=")) {
+      const rawReviewer = arg === "--reviewer" ? args[++i] : arg.slice("--reviewer=".length);
+      if (!rawReviewer || rawReviewer.startsWith("-") || rawReviewer.trim() === "") {
+        console.error("Missing or invalid value for --reviewer in handoff.\n");
+        process.exit(1);
+      }
+      reviewer = rawReviewer.trim();
+    } else if (arg.startsWith("-")) {
+      console.error(`Unknown option(s) for handoff: ${arg}\n`);
+      printUsage();
+      process.exit(1);
+    } else {
+      console.error(`Unexpected argument for handoff: ${arg}\n`);
+      printUsage();
+      process.exit(1);
+    }
+  }
+
+  if (asReview && (asPrompt || asJson)) {
+    console.error("Cannot combine --review with --prompt or --json.\n");
     process.exit(1);
   }
 
-  if (flags.includes("--prompt") || flags.includes("--compact-prompt")) {
+  if (asReview) {
+    const handoff = writeContextHandoffFile();
+    console.log(renderReviewDispatchPrompt(handoff, { prNumber, reviewer }));
+    return;
+  }
+
+  if (asPrompt) {
     const handoff = writeContextHandoffFile();
     console.log(renderCompactDispatchPrompt(handoff));
     return;
   }
 
-  const asJson = flags.includes("--json");
   if (asJson) {
     const handoff = generateContextHandoff();
     writeContextHandoffFile();

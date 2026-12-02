@@ -16,6 +16,7 @@ import {
   IMPLEMENTER_IDENTITY,
   renderCompactDispatchPrompt,
   renderContextHandoff,
+  renderReviewDispatchPrompt,
   writeContextHandoffFile,
 } from "../src/state/handoff.js";
 import { saveState, setSubtask } from "../src/state/manager.js";
@@ -574,5 +575,33 @@ describe("Context Handoff Generator", () => {
     expect(withPlanPrompt).toContain(
       "1. Read `docs/contexto/issue-30-plan.md`, `.lognexus/handoff.md`, and `.lognexus/state.json` first (do not inline specs in chat).",
     );
+  });
+
+  it("renders a CLI-first Cross-Vendor review dispatch prompt with PR, reviewer, audit, and --no-ff merge instructions", () => {
+    seedState();
+    git('commit -q --allow-empty -m "feat(#30/T1): initial work"', tempDir);
+    const handoff = generateContextHandoff(tempDir);
+
+    const reviewPrompt = renderReviewDispatchPrompt(handoff, {
+      prNumber: 109,
+      reviewer: "anthropic/claude-opus-5-5 (claude-desktop)",
+    });
+
+    expect(reviewPrompt).toContain("# LogNexus Independent Review Gate Dispatch");
+    expect(reviewPrompt).toContain("#109");
+    expect(reviewPrompt).toContain("anthropic/claude-opus-5-5 (claude-desktop)");
+    expect(reviewPrompt).toContain("AGENTS.md");
+    expect(reviewPrompt).toContain("CLAUDE.md");
+    expect(reviewPrompt).toContain(".lognexus/routing.md");
+    expect(reviewPrompt).toContain("Token Hygiene");
+    expect(reviewPrompt).toContain("npx lognexus status");
+    expect(reviewPrompt).toContain("npx lognexus audit main");
+    expect(reviewPrompt).toContain("npx lognexus timeline main");
+    expect(reviewPrompt).toContain("npm run lint && npm test && npm run build");
+    expect(reviewPrompt).toContain("git diff main...HEAD");
+    expect(reviewPrompt).toContain("refs/notes/lognexus");
+    expect(reviewPrompt).toContain("Reviewed-by: anthropic/claude-opus-5-5 (claude-desktop)");
+    expect(reviewPrompt).toContain("gh pr review 109 --approve");
+    expect(reviewPrompt).toContain("gh pr merge 109 --merge --delete-branch");
   });
 });
