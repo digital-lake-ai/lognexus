@@ -1,0 +1,40 @@
+{
+  "$schema": "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
+  "generator": "LogNexus",
+  "version": "1.6.4",
+  "timestamp": "2026-12-02T01:32:31.905Z",
+  "issue": {
+    "id": 109,
+    "title": "feat(telemetry,site,handoff): stacked weekly tier bars, ModelCanon v0.3.1 sync, and native --review dispatch",
+    "tier": "tier-2"
+  },
+  "subtask": {
+    "id": "T4",
+    "title": "Render stacked Tier-1/2/3 weekly SVG bars and sync December 2026 catalog on site",
+    "status": "completed",
+    "contract": {
+      "allowedFiles": [
+        "site/cohort-metrics.json",
+        "site/index.html"
+      ],
+      "forbiddenFiles": [
+        "src/mcp/tools.ts",
+        "package.json",
+        ".claude-plugin/plugin.json"
+      ],
+      "decisionBudget": "narrow",
+      "verificationCmd": "npm run lint && npm test && npm run build",
+      "assignee": "google/gemini-4-hydrogen-high (antigravity)",
+      "isolation": "swarm",
+      "swarmWorkers": 1
+    },
+    "durationSec": 360
+  },
+  "tier": "tier-2",
+  "tierExplicit": false,
+  "author": "google/gemini-4-hydrogen-high (antigravity)",
+  "swarm": {
+    "workers": 1,
+    "posts": 0
+  }
+}
