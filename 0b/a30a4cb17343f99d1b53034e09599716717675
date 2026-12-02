@@ -1,0 +1,42 @@
+{
+  "$schema": "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
+  "generator": "LogNexus",
+  "version": "1.6.5",
+  "timestamp": "2026-12-02T04:24:52.075Z",
+  "issue": {
+    "id": 111,
+    "title": "chore(release): v1.6.5 December 2026 catalog sweep, handoff --review hardening, and 7-surface sync",
+    "tier": "tier-2"
+  },
+  "subtask": {
+    "id": "T5",
+    "title": "Remove --force notes fetch in handoff --review, harden mktemp/40-hex/AUDITED_SHA, and clarify discovery consent in privacy docs",
+    "status": "completed",
+    "contract": {
+      "allowedFiles": [
+        "src/state/handoff.ts",
+        "tests/handoff.test.ts",
+        "CHANGELOG.md",
+        "docs/TELEMETRY_PRIVACY.md"
+      ],
+      "forbiddenFiles": [
+        "src/mcp/tools.ts",
+        "package.json",
+        ".claude-plugin/plugin.json"
+      ],
+      "decisionBudget": "narrow",
+      "verificationCmd": "npx vitest run tests/handoff.test.ts && npm run version:check && npm run lint && npm run build",
+      "assignee": "google/gemini-4-hydrogen-high (antigravity)",
+      "isolation": "swarm",
+      "swarmWorkers": 1
+    },
+    "durationSec": 106
+  },
+  "tier": "tier-2",
+  "tierExplicit": false,
+  "author": "google/gemini-4-hydrogen-high (antigravity)",
+  "swarm": {
+    "workers": 1,
+    "posts": 0
+  }
+}
