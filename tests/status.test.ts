@@ -44,6 +44,7 @@ describe("getProjectStatus", () => {
       expect(status.branch).toBe("main");
       expect(status.recommendedTier).toContain("tier-1");
       expect(status.recommendedTier).toContain("Gemini 4 Carbon / Argon");
+      expect(status.recommendedTier).toContain("GPT-6.1 Terra");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

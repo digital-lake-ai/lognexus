@@ -708,6 +708,10 @@ describe("MCP Server (JSON-RPC 2.0 over stdio)", () => {
       expect(text).toContain("keep telemetry `100%` silent in the background");
       expect(text).toContain("Gemini 4 Carbon / Argon / Neon");
       expect(text).toContain("(`Neon`/`Carbon`/`Argon`/`Opus`/`Claude Fable 5.2`/`GPT-6.2 Astra`)");
+      expect(text).toContain("DeepSeek Flash");
+      expect(text).toContain("GLM-5.3-Flash");
+      expect(text).toContain("GPT-6.1 Terra");
+      expect(text).toContain("Kimi K3");
     });
 
     it("gets the lognexus-review prompt with the gate checklist", async () => {

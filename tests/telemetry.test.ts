@@ -480,7 +480,9 @@ describe("LogNexus Telemetry & ROI Engine (v1.2.0)", () => {
       // Legacy DeepSeek invariants
       expect(extractModelFamilyCategory("deepseek/VS Code (kimi-code)")).toBe("deepseek/v3");
       expect(extractModelFamilyCategory("deepseek/chat (kimi-code)")).toBe("deepseek/v3");
+      expect(extractModelFamilyCategory("deepseek-flash")).toBe("deepseek/v3");
       expect(inferTierFromAuthor("deepseek/chat (kimi-code)")).toBe("tier-3");
+      expect(inferTierFromAuthor("deepseek-flash")).toBe("tier-3");
       expect(inferTierFromAuthor("deepseek/r1")).toBe("tier-1");
       expect(inferTierFromAuthor("deepseek/v3")).toBe("tier-3");
 
@@ -511,18 +513,29 @@ describe("LogNexus Telemetry & ROI Engine (v1.2.0)", () => {
       expect(inferTierFromAuthor("zai/glm-4")).toBe("tier-2");
       expect(inferTierFromAuthor("zai/glm-4.5")).toBe("tier-2");
       expect(inferTierFromAuthor("zai/glm-4-flash")).toBe("tier-3");
+      expect(inferTierFromAuthor("zai/glm-5.3-flashx")).toBe("tier-3");
+      expect(inferTierFromAuthor("glm-5.3-flashx")).toBe("tier-3");
       expect(inferTierFromAuthor("zai/glm-4.5-air")).toBe("tier-3");
+      expect(inferTierFromAuthor("zai/glm-4-airx")).toBe("tier-3");
       expect(inferTierFromAuthor("glm-5-mini")).toBe("tier-3");
       expect(inferTierFromAuthor("glm-4-lite")).toBe("tier-3");
 
       // Alibaba Qwen 4 Max
       expect(extractModelFamilyCategory("qwen-4-max")).toBe("qwen/max");
+      expect(extractModelFamilyCategory("qwen4-max")).toBe("qwen/max");
+      expect(extractModelFamilyCategory("qwen3.8-max")).toBe("qwen/max");
       expect(extractModelFamilyCategory("qwen/qwen-max")).toBe("qwen/max");
       expect(extractModelFamilyCategory("Qwen 4 Max")).toBe("qwen/max");
       expect(extractModelFamilyCategory("qwen/qwen-plus")).toBe("qwen/coder");
       expect(extractModelFamilyCategory("qwen/coder")).toBe("qwen/coder");
       expect(inferTierFromAuthor("qwen-4-max")).toBe("tier-1");
       expect(inferTierFromAuthor("qwen-4-max-high")).toBe("tier-1");
+      expect(inferTierFromAuthor("qwen4-max")).toBe("tier-1");
+      expect(inferTierFromAuthor("qwen4-max-high")).toBe("tier-1");
+      expect(inferTierFromAuthor("qwen/qwen4-max")).toBe("tier-1");
+      expect(inferTierFromAuthor("alibaba/qwen4-max")).toBe("tier-1");
+      expect(inferTierFromAuthor("qwen3.8-max")).toBe("tier-1");
+      expect(inferTierFromAuthor("qwen/qwen3.8-max")).toBe("tier-1");
       expect(inferTierFromAuthor("qwen/qwen-max")).toBe("tier-1");
       expect(inferTierFromAuthor("qwen-max")).toBe("tier-1");
       expect(inferTierFromAuthor("qwen/coder")).toBe("tier-3");

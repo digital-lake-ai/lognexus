@@ -708,6 +708,7 @@ function shouldSkipEffortSuffix(head: string, suffix: string): boolean {
     head.startsWith("qwen/") ||
     head.startsWith("qwen-") ||
     head.includes("/qwen-") ||
+    /(?:^|\/)qwen[0-9.]*-max$/.test(head) ||
     head.endsWith("-codex-max")
   );
 }
@@ -772,7 +773,9 @@ export function inferTierFromAuthor(identityStr?: string | null): AuthorTier | n
   if (hasDelimitedMarker(head, "glm")) {
     if (
       hasDelimitedMarker(head, "flash") ||
+      hasDelimitedMarker(head, "flashx") ||
       hasDelimitedMarker(head, "air") ||
+      hasDelimitedMarker(head, "airx") ||
       hasDelimitedMarker(head, "mini") ||
       hasDelimitedMarker(head, "lite")
     ) {
@@ -823,7 +826,7 @@ export function inferTierFromAuthor(identityStr?: string | null): AuthorTier | n
     (!hasO3Mini && hasDelimitedMarker(head, "o3")) ||
     hasDelimitedMarker(head, "o4") ||
     GPT_5_PATTERN.test(head) ||
-    (hasDelimitedMarker(head, "qwen") && hasDelimitedMarker(head, "max")) ||
+    (/(?:^|[^a-z0-9])qwen[0-9.]*(?:$|[^a-z0-9])/.test(head) && hasDelimitedMarker(head, "max")) ||
     (hasDelimitedMarker(head, "kimi") &&
       (hasDelimitedMarker(head, "thinking") || hasDelimitedMarker(head, "pro"))) ||
     (head.includes("deepseek") &&
@@ -838,6 +841,7 @@ export function inferTierFromAuthor(identityStr?: string | null): AuthorTier | n
     hasO3Mini ||
     hasDelimitedMarker(head, "gpt-4o") ||
     hasDelimitedMarker(head, "sol") ||
+    hasDelimitedMarker(head, "terra") ||
     hasDelimitedMarker(head, "gpt-oss") ||
     hasDelimitedMarker(head, "codex")
   ) {

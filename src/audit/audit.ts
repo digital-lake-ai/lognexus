@@ -250,6 +250,7 @@ function shouldSkipEffortSuffix(slug: string, suffix: string): boolean {
     slug.startsWith("qwen/") ||
     slug.startsWith("qwen-") ||
     slug.includes("/qwen-") ||
+    /(?:^|\/)qwen[0-9.]*-max$/.test(slug) ||
     slug.endsWith("-codex-max")
   );
 }
@@ -329,7 +330,7 @@ function stripCanonicalDecorations(collapsed: string): string {
   else if (slug.startsWith("zai-")) slug = `zai/${slug.slice("zai-".length)}`;
   if (slug.startsWith("glm-")) slug = `zai/${slug}`;
   if (slug.startsWith("deepseek-")) slug = `deepseek/${slug.slice("deepseek-".length)}`;
-  if (slug.startsWith("qwen-")) slug = `qwen/${slug}`;
+  if (/^qwen(?:[-0-9.]|$)/.test(slug)) slug = `qwen/${slug}`;
   if (slug === "fable" || slug.startsWith("fable-")) slug = `claude/${slug}`;
   if (slug === "mythos" || slug.startsWith("mythos-")) slug = `claude/${slug}`;
   if (

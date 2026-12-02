@@ -670,6 +670,13 @@ describe("Canonical family normalization for the flagship Gemini 4 identities", 
       expect(parseIdentity("qwen-4-max")?.family).toBe("qwen/qwen-4-max");
       expect(parseIdentity("qwen-4-max-high")?.family).toBe("qwen/qwen-4-max");
       expect(parseIdentity("qwen/qwen-4-max")?.family).toBe("qwen/qwen-4-max");
+      expect(parseIdentity("qwen4-max")?.family).toBe("qwen/qwen4-max");
+      expect(parseIdentity("qwen4-max-high")?.family).toBe("qwen/qwen4-max");
+      expect(parseIdentity("qwen3.8-max")?.family).toBe("qwen/qwen3.8-max");
+      expect(parseIdentity("qwen/qwen4-max")?.family).toBe("qwen/qwen4-max");
+      expect(parseIdentity("zai/glm-5.3-flashx")?.family).toBe("zai/glm-5.3-flashx");
+      expect(parseIdentity("glm-5.3-flashx")?.family).toBe("zai/glm-5.3-flashx");
+      expect(checkReviewGate("qwen4-max", "qwen/qwen4-max", "intra-fleet").violated).toBe(true);
       expect(parseIdentity("gpt-6-2-cyber-high")?.family).toBe("openai/gpt-6.2-cyber");
       expect(parseIdentity("OpenAI GPT-6-Cyber")?.family).toBe("openai/gpt-6-cyber");
 

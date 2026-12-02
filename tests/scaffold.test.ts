@@ -130,10 +130,13 @@ describe("initProject", () => {
     expect(content).toContain("Claude Fable 5.2 / Mythos 5.2 / Opus 5.5");
     expect(content).toContain("GPT-6.2 Astra");
     expect(content).toContain("GPT-6.2 Sol");
+    expect(content).toContain("GPT-6.1 Terra");
     expect(content).toContain("GPT-6 Luna");
     expect(content).toContain("GPT-6-Cyber");
     expect(content).toContain("DeepSeek R1 / V4-Pro");
-    expect(content).toContain("DeepSeek V4.1-Flash / V3 (Chat)");
+    expect(content).toContain("DeepSeek Flash / V3 (Chat)");
+    expect(content).toContain("GLM-5.3-Flash");
+    expect(content).toContain("Kimi K3");
     expect(content).not.toContain("o3");
     expect(content).not.toContain("GPT-5.4");
     expect(content).not.toContain("GPT-4o-mini");
