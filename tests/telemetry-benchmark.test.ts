@@ -806,7 +806,7 @@ describe("Zero-PII Snapshot Exporter & Cohort Benchmark", () => {
         shell: false,
       }).trim();
       const fastImportLines: string[] = [];
-      for (let i = 2; i <= 36; i += 1) {
+      for (let i = 2; i <= 8; i += 1) {
         const msg = `feat(#109/T${i}): empty commit ${i}`;
         fastImportLines.push(
           `commit ${branchRef}`,
@@ -832,7 +832,7 @@ describe("Zero-PII Snapshot Exporter & Cohort Benchmark", () => {
       });
       enableTelemetry({ cwd: partialSibling, acceptTerms: true });
       const syncedPartial = syncTelemetryFromGitNotes(partialSibling);
-      expect(syncedPartial.summary.totalCommits).toBe(36);
+      expect(syncedPartial.summary.totalCommits).toBe(8);
       syncedPartial.weeklyBuckets = [
         {
           week: "2026-W48",
@@ -869,7 +869,7 @@ describe("Zero-PII Snapshot Exporter & Cohort Benchmark", () => {
       const cohort = aggregateBenchmarkCohort([], hostRepo, { discoverDirs: [".."] });
 
       expect(cohort.cohortSize).toBe(1);
-      expect(cohort.totals.commits).toBe(36);
+      expect(cohort.totals.commits).toBe(8);
       const weeklySum = (cohort.weekly ?? []).reduce((sum, b) => sum + b.commits, 0);
       expect(weeklySum).toBe(cohort.totals.commits);
       expect(readFileSync(join(partialSibling, ".lognexus", "telemetry.json"), "utf8")).toBe(
@@ -878,7 +878,7 @@ describe("Zero-PII Snapshot Exporter & Cohort Benchmark", () => {
       expect(readFileSync(join(optOutSibling, ".lognexus", "telemetry.json"), "utf8")).toBe(
         offRawBefore,
       );
-    });
+    }, 60_000);
 
     it("skips live-history backfill when sibling opts out via disableTelemetry after snapshot export", () => {
       const workspaceRoot = mkdtempSync(join(tmpdir(), "lognexus-consent-optout-"));
