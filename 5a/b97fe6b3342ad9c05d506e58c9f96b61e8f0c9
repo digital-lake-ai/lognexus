@@ -1,0 +1,37 @@
+{
+  "$schema": "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
+  "generator": "LogNexus",
+  "version": "1.6.5",
+  "timestamp": "2026-12-02T04:10:07.732Z",
+  "issue": {
+    "id": 111,
+    "title": "chore(release): v1.6.5 December 2026 catalog sweep, handoff --review hardening, and 7-surface sync",
+    "tier": "tier-2"
+  },
+  "subtask": {
+    "id": "T4",
+    "title": "Trim partial-weekly fixture commit loop and add Windows parallel timeout guard",
+    "status": "completed",
+    "contract": {
+      "allowedFiles": [
+        "tests/telemetry-benchmark.test.ts"
+      ],
+      "forbiddenFiles": [
+        "src/mcp/tools.ts"
+      ],
+      "decisionBudget": "narrow",
+      "verificationCmd": "npm test && npm run lint",
+      "assignee": "google/gemini-4-hydrogen-high (antigravity)",
+      "isolation": "swarm",
+      "swarmWorkers": 1
+    },
+    "durationSec": 276
+  },
+  "tier": "tier-2",
+  "tierExplicit": false,
+  "author": "google/gemini-4-hydrogen-high (antigravity)",
+  "swarm": {
+    "workers": 1,
+    "posts": 0
+  }
+}
