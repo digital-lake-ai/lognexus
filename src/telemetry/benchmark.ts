@@ -522,9 +522,6 @@ function discoverChildRepoPayloads(
             mayReadLiveHistory(repoDir)
           ) {
             const syncedStore = syncTelemetryFromGitNotes(repoDir, { persist: false });
-            if (!existsSync(getTelemetryPath(repoDir))) {
-              syncedStore.anonymousProjectId = snapshot.anonymousProjectId;
-            }
             const parsed = AnonymousDiagnosticPayloadSchema.safeParse(
               buildAnonymousDiagnosticPayload(syncedStore),
             );

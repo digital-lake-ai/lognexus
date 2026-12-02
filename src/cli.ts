@@ -81,7 +81,7 @@ export function getCliVersion(): string {
   } catch {
     // fallback
   }
-  return "1.6.4";
+  return "1.6.5";
 }
 
 function printHeader() {

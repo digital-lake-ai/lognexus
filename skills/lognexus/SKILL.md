@@ -84,7 +84,7 @@ updated_at: 2026-04-18T10:00:00Z
   - **What:** Add a "Rate Limiting" section to docs/api-reference.md.
   - **Verification:** Section exists and matches header values in integration test.
 
-Authored-by: claude/sonnet-4.6 (claude-code)
+Authored-by: anthropic/claude-sonnet-5-5 (claude-code)
 ```
 
 Apply lifecycle label: `gh issue edit 999 --add-label "lognexus/ready"`
@@ -112,7 +112,7 @@ Post session-start comment:
 **Starting tasks:** T1, T2
 **Plan:** Add headers in middleware (T1) then document (T2).
 
-Authored-by: claude/sonnet-4.6 (claude-code)
+Authored-by: anthropic/claude-sonnet-5-5 (claude-code)
 ```
 
 ### Step 3 — Commit Context (`/lognexus commit`)
@@ -122,7 +122,7 @@ After implementing T1, load `commands/lognexus/commit.md` and commit. Prefer `np
 ```bash
 npx @digital-lake/lognexus commit \
   -m "feat(#999/T1): add X-RateLimit-* headers to response middleware" \
-  --author "claude/sonnet-4.6 (claude-code)" \
+  --author "anthropic/claude-sonnet-5-5 (claude-code)" \
   --stage-allowed \
   --finish-task \
   --swarm-workers 2 \
@@ -143,7 +143,7 @@ git commit -F .tmp-commit-msg.md
 #
 # Injects the three standard headers into every API response via middleware.
 #
-# Authored-by: claude/sonnet-4.6 (claude-code)
+# Authored-by: anthropic/claude-sonnet-5-5 (claude-code)
 ```
 
 Post commit-note on the issue:
@@ -154,7 +154,7 @@ Post commit-note on the issue:
 **Why:** Clients need these to implement back-off without polling.
 **Verification:** curl localhost:3000/api/health — all three headers present.
 
-Authored-by: claude/sonnet-4.6 (claude-code)
+Authored-by: anthropic/claude-sonnet-5-5 (claude-code)
 ```
 
 Repeat for T2 commit (`docs(#999/T2): document rate-limit headers in API reference`).
@@ -174,8 +174,8 @@ gh pr create \
 
 PR body includes: envelope (`kind: history`), summary, `Closes #999`, Journey Timeline with both commits, Verification checklist, Reviews placeholder, and sig block:
 ```
-Authored-by: claude/sonnet-4.6 (claude-code)
-Last-code-by: claude/sonnet-4.6 (claude-code)
+Authored-by: anthropic/claude-sonnet-5-5 (claude-code)
+Last-code-by: anthropic/claude-sonnet-5-5 (claude-code)
 *Captain's log — PR timeline by **lognexus***
 ```
 
@@ -188,14 +188,14 @@ gh issue edit 999 --remove-label "lognexus/in-progress" --add-label "lognexus/ne
 
 Review gating is controlled by `review_gate: auto | intra-fleet | cross-vendor | advisory | off` in `.lognexus/routing.md` (where `auto` resolves to `intra-fleet` distinct-model review). **ChatGPT / OpenAI Codex environments NEVER force cross-vendor review**: `review_gate: auto` uses `intra-fleet` within OpenAI (`GPT-6.2 Astra` reviewing `GPT-6.2 Sol` or `GPT-6 Luna`), and single-session or solo ChatGPT / Codex workflows where cross-model review is unnecessary or unavailable can set `review_gate: advisory` or `review_gate: off`. Audit rules are configured in `.lognexus/policy.json` (`profiles`: `default` | `incremental` | `strict`), where rules `invalid-identity`, `review-gate-separation`, `base-branch-range`, and `invalid-policy` enforce a hardcoded non-overridable error floor.
 
-An independent reviewer model (e.g., `openai/gpt-6.2-astra (codex)` or `openai/gpt-5.4 (codex)` under cross-vendor review, or a distinct Tier-1 model like `Gemini 4 Argon`, `Gemini 4 Neon`, or `GPT-6.2 Astra` reviewing `GPT-6.2 Sol`/`GPT-6 Luna` under intra-fleet review) loads `commands/lognexus/review.md`, reads the diff, and posts the signed review comment on the PR:
+An independent reviewer model (e.g., `openai/gpt-6.2-astra (codex)` under cross-vendor review, or a distinct Tier-1 model like `Gemini 4 Argon`, `Gemini 4 Neon`, or `GPT-6.2 Astra` reviewing `GPT-6.2 Sol`/`GPT-6 Luna` under intra-fleet review) loads `commands/lognexus/review.md`, reads the diff, and posts the signed review comment on the PR:
 
 ```
 [lognexus/review-handoff] #999: Review of PR #<PR>
 
 Middleware approach is correct. Headers match RFC 6585 semantics.
 
-Reviewed-by: openai/gpt-5.4 (codex, effort: high)
+Reviewed-by: openai/gpt-6.2-astra (codex, effort: high)
 Disposition: approve
 Scope: full diff
 Follow-ups: none
@@ -204,7 +204,7 @@ Follow-ups: none
 The reviewer then updates the PR body review snapshot in place:
 ```
 Current state: approved
-Last reviewed by: openai/gpt-5.4 (codex, effort: high)
+Last reviewed by: openai/gpt-6.2-astra (codex, effort: high)
 Last reviewed at: 2026-04-18T15:00:00Z
 Reviewed commit: a1b2c3d
 Source artifact: <URL to review comment>
@@ -215,7 +215,7 @@ Needs re-review since: —
 
 ### Step 6 — Merge (`--no-ff` Mandatory)
 
-The independent review gate is satisfied (`Last-code-by: claude/sonnet-4.6` ≠ `Reviewed-by: openai/gpt-5.4`).
+The independent review gate is satisfied (`Last-code-by: anthropic/claude-sonnet-5-5` ≠ `Reviewed-by: openai/gpt-6.2-astra`).
 
 Merge the PR exclusively using `--merge` to force a merge commit (`--no-ff`):
 ```bash
@@ -414,7 +414,7 @@ Every lognexus artifact (comments, PR bodies, review sign-offs) must carry a pro
 | Tool | Source | Example signature |
 |------|--------|-------------------|
 | Claude Code | System prompt model name | `claude/fable-5.2 (claude-code)`, `claude/mythos-5.2 (claude-code)`, `claude/opus-5.5 (claude-code)`, `claude/sonnet-5.5 (claude-code)`, `claude/haiku-5.5 (claude-code)` |
-| Codex CLI / App / Cloud | `~/.codex/config.toml` `model` + effort (`CODEX_CI` / `CODEX_SANDBOX_NETWORK_DISABLED`) | `openai/gpt-6.2-astra (codex)`, `openai/gpt-6.2-sol (codex)`, `openai/gpt-6-luna (codex)`, `openai/codex-mini (codex)` |
+| Codex CLI / App / Cloud | `~/.codex/config.toml` `model` + effort (`CODEX_CI` / `CODEX_SANDBOX_NETWORK_DISABLED`) | `openai/gpt-6.2-astra (codex)`, `openai/gpt-6.2-sol (codex)`, `openai/gpt-6.1-terra (codex)`, `openai/gpt-6-luna (codex)` |
 | GitHub Copilot | `.github/copilot-instructions.md` (`copilot` ecosystem) | `claude/fable-5.2 (copilot)`, `openai/gpt-6.2-astra (copilot)` |
 | Cursor | System prompt model identifier | `claude/opus-5.5 (cursor)` |
 | Antigravity (Tier-1 Orchestrators) | Workspace agent configuration | **`Gemini 4 Neon`** (`gemini/neon`, `Orchestrator (Neon)` / `gemini-pro-orchestrator-neon`), `Gemini 4 Carbon` (`gemini/carbon`), `Gemini 4 Argon` (`gemini/argon`) |
@@ -425,9 +425,9 @@ Every lognexus artifact (comments, PR bodies, review sign-offs) must carry a pro
 | Qwen | API / CLI runtime environment | `qwen/qwen4-max (qwen-cli)` |
 | Other | Best available model identifier | `<family>/<version> (<tool>)` |
 
-**November 2026 Normalization & Shared-Weights Gate:**
+**December 2026 Normalization & Shared-Weights Gate:**
 - Effort/speed suffixes (`-ultrafast`, `-fast`, `-light`, `-max`, `-extra-high`, `-xhigh`, `-high`, `-medium`, `-low`, `-minimal`, `-none`) and `codex/* -> openai/*` provider aliases strip cleanly during family normalization (`claude/fable-5-2` == `claude/fable-5.2`, `openai/gpt-6-2-astra` == `openai/gpt-6.2-astra`).
-- Frontier models across DeepSeek (**DeepSeek V4-Pro** / **V4** / **V4.1-Flash**), xAI (**Grok 4.6/4.7** / **Grok Code Fast**), Z.ai (**GLM-5.3** / **GLM-4-Flash**), Qwen (**Qwen4 Max** / **Qwen Coder**), Moonshot (**Kimi K3.1 Pro / Thinking**), and OpenAI (**GPT-6-Cyber**) are fully supported and mapped into the 3-tier taxonomy.
+- Frontier models across DeepSeek (**DeepSeek V4-Pro** / **V4** / **DeepSeek Flash**), xAI (**Grok 4.6/4.7**), Z.ai (**GLM-5.3** / **GLM-5.3-Flash**), Qwen (**Qwen4 Max** / **Qwen Coder**), Moonshot (**Kimi K3.1 Pro** / **Kimi K3**), and OpenAI (**GPT-6-Cyber**) are fully supported and mapped into the 3-tier taxonomy.
 - `Claude Fable 5.2` (`claude/fable-5.2`) and `Claude Mythos 5.2` (`claude/mythos-5.2`) share identical underlying base weights: `Fable <-> Mythos` cross-review is blocked as self-approval, while `Fable`/`Mythos` may review `Opus 5.5`, `Sonnet 5.5`, or `Haiku 5.5` under `intra-fleet`.
 - In `CODEX_CI` or `CODEX_SANDBOX_NETWORK_DISABLED` agent subshells, interactive telemetry prompts stay suppressed (`CODEX_HOME` alone does not suppress human TTY prompts).
 
@@ -459,9 +459,9 @@ When an artifact is emitted as part of a multi-lane flow, qualifiers carry orche
 - `sub-agent: implementation` — delegated implementation lane
 
 Examples:
-- `Authored-by: openai/gpt-5.4 (codex, effort: high; orchestrator)`
-- `Reviewed-by: claude/opus-4.6 (claude-code, sub-agent: reviewer)`
-- `Authored-by: openai/gpt-5.4 (codex, sub-agent: verifier)`
+- `Authored-by: openai/gpt-6.2-astra (codex, effort: high; orchestrator)`
+- `Reviewed-by: anthropic/claude-opus-5-5 (claude-code, sub-agent: reviewer)`
+- `Authored-by: openai/gpt-6.2-astra (codex, sub-agent: verifier)`
 
 ### Correction rule
 

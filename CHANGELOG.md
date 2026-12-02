@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.6.5] - 2026-12-02
+
+### Summary
+A cohort observability, review-handoff hardening, Dec 2026 ModelCanon v0.3.1 catalog alignment, and v1.6.5 maintenance release (`#109` / PR `#110`, `#111`). Introduces per-week `tierCommits` and canonical cohort model tiers (`mayReadLiveHistory` consent gate, stacked `Tier-1/2/3` weekly SVG chart, and `qwen4-max`/`glm-flashx` detector/audit normalization), adds and hardens `lognexus handoff --review` (Git Notes sync fetch, `gh pr edit` body sign-off, and `--match-head-commit` SHA lock), removes dead discovery code in `src/telemetry/benchmark.ts`, sweeps retired and `< 30d` shutdown model labels across `README.md`, `commands/`, `skills/`, and `site/`, synchronizes `1.6.5` across all 7 version surfaces, and preserves **TDQS Grade A in Security & Schema Integrity** with `0` modifications to `src/mcp/tools.ts`, `"lognexusPolicy.minCriticalVersion": "0.0.0"`, and `Policy Version: 2.0.0`.
+
+### Added
+- **Weekly Tier Cohort Observability & `handoff --review` (`#109`, PR `#110`, `src/telemetry/schema.ts`, `src/telemetry/benchmark.ts`, `src/state/handoff.ts`, `src/cli.ts`, `site/index.html`):**
+  - Added per-week `tierCommits` breakdown, canonical cohort model tier normalization, and the `mayReadLiveHistory` consent gate in cohort workspace discovery.
+  - Added stacked `Tier-1/2/3` weekly SVG chart rendering in `site/index.html`.
+  - Added `lognexus handoff --review` (`renderReviewDispatchPrompt()`) to emit CLI-first independent review-gate dispatch prompts.
+- **Hardened `handoff --review` Sign-Off (`#111`, `src/state/handoff.ts`, `tests/handoff.test.ts`):**
+  - Added `npx lognexus note fetch origin` (without `--force`) and audit-time `AUDITED_SHA="$(git rev-parse HEAD)"` capture to Section 2 of `renderReviewDispatchPrompt()`.
+  - Added strict 40-hex `headSha` resolution (`ReviewDispatchOptions.headSha` and `ContextHandoff.headSha` validated with `/^[0-9a-f]{40}$/i`, falling back to `"$AUDITED_SHA"`), `mktemp`-backed `gh pr edit ... --body-file` `Reviewed-by:` sign-off with temporary file cleanup, optional distinct-account `gh pr review --approve`, and `--match-head-commit` merge lock in Section 4.
+
+### Fixed
+- **Model Detector/Audit Normalization & Dead Discovery Code (`#109` PR `#110`, `#111`, `src/telemetry/detector.ts`, `src/audit/audit.ts`, `src/telemetry/benchmark.ts`, `src/commit.ts`):**
+  - Normalized `qwen4-max` and `glm-flashx` across telemetry detection and review-gate auditing (`#109`, PR `#110`).
+  - Removed the unreachable `!existsSync(getTelemetryPath(repoDir))` fallback inside `discoverChildRepoPayloads()` in `src/telemetry/benchmark.ts` and updated the legacy reviewer placeholder example in `src/commit.ts` (`#111`).
+
+### Changed
+- **Dec 2026 ModelCanon v0.3.1 Catalog Sweep & 7-Surface Release Sync (`#111`):**
+  - Purged retired and `< 30d` shutting-down model labels across `.lognexus/routing.md`, `README.md`, `commands/lognexus/models.md`, `skills/lognexus/SKILL.md`, `skills/lognexus/references/model-routing.md`, and `site/llms.txt` (`GPT-6.1 Terra`, `DeepSeek Flash`, `GLM-5.3-Flash`, `Kimi K3.1 Pro`, `Kimi K3`, `Qwen4 Max`).
+  - Synchronized `1.6.5` across all 7 version surfaces (`package.json`, `package-lock.json`, `.claude-plugin/plugin.json`, `server.json`, `pyproject.toml`, `python/lognexus_mcp/__init__.py`, `src/cli.ts`), `site/index.html`, `site/llms.txt`, `site/sitemap.xml` (`2026-12-02`), and `docs/TELEMETRY_PRIVACY.md`.
+
+### Security
+- **TDQS Grade A in Security & Schema Integrity:**
+  - `0` modifications to `src/mcp/tools.ts`.
+  - `"lognexusPolicy.minCriticalVersion"` remains locked at `"0.0.0"`, PEP 639 fields in `pyproject.toml` remain intact, and `Policy Version: 2.0.0` / `schemaVersion: "2.0.0"` remain strictly separate from Software Version `1.6.5`.
+
 ## [1.6.4] - 2026-11-30
 
 ### Summary
