@@ -1,0 +1,44 @@
+{
+  "$schema": "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
+  "generator": "LogNexus",
+  "version": "1.6.4",
+  "timestamp": "2026-12-02T03:47:23.670Z",
+  "issue": {
+    "id": 111,
+    "title": "chore(release): v1.6.5 December 2026 catalog sweep, handoff --review hardening, and 7-surface sync",
+    "tier": "tier-2"
+  },
+  "subtask": {
+    "id": "T1",
+    "title": "Harden handoff --review sign-off commands and remove dead discovery check",
+    "status": "completed",
+    "contract": {
+      "allowedFiles": [
+        "src/state/handoff.ts",
+        "src/telemetry/benchmark.ts",
+        "src/commit.ts",
+        "tests/handoff.test.ts",
+        "tests/telemetry-benchmark.test.ts",
+        "tests/commit.test.ts"
+      ],
+      "forbiddenFiles": [
+        "src/mcp/tools.ts",
+        "package.json",
+        ".claude-plugin/plugin.json"
+      ],
+      "decisionBudget": "narrow",
+      "verificationCmd": "npx vitest run tests/handoff.test.ts tests/telemetry-benchmark.test.ts tests/commit.test.ts && npm run lint",
+      "assignee": "google/gemini-4-hydrogen-high (antigravity)",
+      "isolation": "swarm",
+      "swarmWorkers": 1
+    },
+    "durationSec": 135
+  },
+  "tier": "tier-2",
+  "tierExplicit": false,
+  "author": "google/gemini-4-hydrogen-high (antigravity)",
+  "swarm": {
+    "workers": 1,
+    "posts": 0
+  }
+}
