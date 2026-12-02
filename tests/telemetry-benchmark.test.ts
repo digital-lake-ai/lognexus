@@ -774,5 +774,108 @@ describe("Zero-PII Snapshot Exporter & Cohort Benchmark", () => {
       const siteRes = exportCohortSiteMetricsFile(cohort, "site/cohort-metrics.json", hostRepo);
       expect(siteRes.metrics.weekly.every((b) => b.tierCommits !== undefined)).toBe(true);
     });
+
+    it("backfills partial weeklyBuckets in memory without mutating telemetry.json and skips opt-out repos", () => {
+      const workspaceRoot = mkdtempSync(join(tmpdir(), "lognexus-partial-weekly-"));
+      const hostRepo = join(workspaceRoot, "host-repo");
+      const partialSibling = join(workspaceRoot, "partial-sibling");
+      const optOutSibling = join(workspaceRoot, "optout-sibling");
+      created.push(workspaceRoot);
+
+      mkdirSync(hostRepo, { recursive: true });
+      mkdirSync(partialSibling, { recursive: true });
+      mkdirSync(optOutSibling, { recursive: true });
+
+      initRepo(partialSibling);
+      commitFile(
+        partialSibling,
+        "src/seed.ts",
+        "export const seed = 1;\n",
+        "feat(#109/T1): seed commit",
+      );
+      const branchRef = execFileSync("git", ["symbolic-ref", "HEAD"], {
+        cwd: partialSibling,
+        encoding: "utf8",
+        shell: false,
+      }).trim();
+      const headSha = execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: partialSibling,
+        encoding: "utf8",
+        shell: false,
+      }).trim();
+      const fastImportLines: string[] = [];
+      for (let i = 2; i <= 36; i += 1) {
+        const msg = `feat(#109/T${i}): empty commit ${i}`;
+        fastImportLines.push(
+          `commit ${branchRef}`,
+          `mark :${i}`,
+          `author Test Runner <test@example.com> ${1796000000 + i * 60} +0000`,
+          `committer Test Runner <test@example.com> ${1796000000 + i * 60} +0000`,
+          `data ${Buffer.byteLength(msg, "utf8")}`,
+          msg,
+          i === 2 ? `from ${headSha}` : `from :${i - 1}`,
+          "",
+        );
+      }
+      execFileSync("git", ["fast-import", "--quiet"], {
+        cwd: partialSibling,
+        input: fastImportLines.join("\n"),
+        stdio: ["pipe", "ignore", "ignore"],
+        shell: false,
+      });
+      execFileSync("git", ["reset", "--hard", "HEAD"], {
+        cwd: partialSibling,
+        stdio: "ignore",
+        shell: false,
+      });
+      enableTelemetry({ cwd: partialSibling, acceptTerms: true });
+      const syncedPartial = syncTelemetryFromGitNotes(partialSibling);
+      expect(syncedPartial.summary.totalCommits).toBe(36);
+      syncedPartial.weeklyBuckets = [
+        {
+          week: "2026-W48",
+          commits: 2,
+          linesAdded: 1,
+          baselineCostUsd: 0.02,
+          actualCostUsd: 0.01,
+          costSavingsUsd: 0.01,
+          tokensSaved: 100,
+          tierCommits: { "tier-1": 0, "tier-2": 0, "tier-3": 2 },
+        },
+      ];
+      saveTelemetry(syncedPartial, partialSibling);
+      const partialRawBefore = readFileSync(
+        join(partialSibling, ".lognexus", "telemetry.json"),
+        "utf8",
+      );
+
+      // Opt-out repo (mode: "off", totalCommits: 0) must never be backfilled or included.
+      initRepo(optOutSibling);
+      commitFile(
+        optOutSibling,
+        "src/off.ts",
+        "export const off = 1;\n",
+        "feat(#109/T1): opt out commit",
+      );
+      const offStore = loadTelemetry(optOutSibling);
+      offStore.mode = "off";
+      offStore.consent = { accepted: false, policyVersion: "2.0.0", acceptedAt: null };
+      offStore.summary.totalCommits = 0;
+      saveTelemetry(offStore, optOutSibling);
+      const offRawBefore = readFileSync(join(optOutSibling, ".lognexus", "telemetry.json"), "utf8");
+
+      const cohort = aggregateBenchmarkCohort([], hostRepo, { discoverDirs: [".."] });
+
+      expect(cohort.cohortSize).toBe(1);
+      expect(cohort.totals.commits).toBe(36);
+      const weeklySum = (cohort.weekly ?? []).reduce((sum, b) => sum + b.commits, 0);
+      expect(weeklySum).toBe(cohort.totals.commits);
+      expect(readFileSync(join(partialSibling, ".lognexus", "telemetry.json"), "utf8")).toBe(
+        partialRawBefore,
+      );
+      expect(readFileSync(join(optOutSibling, ".lognexus", "telemetry.json"), "utf8")).toBe(
+        offRawBefore,
+      );
+    });
   });
 });

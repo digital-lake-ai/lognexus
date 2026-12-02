@@ -462,6 +462,19 @@ function shouldReplaceSnapshot(
   return compareGeneratedAt(candidate.generatedAt, existing.generatedAt) > 0;
 }
 
+function needsWeeklyBackfill(
+  weeklyBuckets: WeeklyTelemetryBucket[] | undefined,
+  totalCommits: number,
+): boolean {
+  if (totalCommits <= 0) return false;
+  if (!weeklyBuckets || weeklyBuckets.length === 0) return true;
+  if (weeklyBuckets.some((bucket) => bucket.tierCommits === undefined)) return true;
+  return (
+    weeklyBuckets.length < 12 &&
+    weeklyBuckets.reduce((sum, bucket) => sum + bucket.commits, 0) < totalCommits
+  );
+}
+
 function discoverChildRepoPayloads(
   discoverDirs: readonly string[],
   cwd: string,
@@ -499,11 +512,10 @@ function discoverChildRepoPayloads(
       if (existsSync(snapshotPath)) {
         const snapshot = readSnapshot(snapshotPath);
         if (snapshot !== null && snapshot.summary.totalCommits > 0) {
-          const missingWeeklyTiers =
-            !snapshot.weeklyBuckets ||
-            snapshot.weeklyBuckets.length === 0 ||
-            snapshot.weeklyBuckets.some((bucket) => bucket.tierCommits === undefined);
-          if (missingWeeklyTiers && existsSync(join(repoDir, ".git"))) {
+          if (
+            needsWeeklyBackfill(snapshot.weeklyBuckets, snapshot.summary.totalCommits) &&
+            existsSync(join(repoDir, ".git"))
+          ) {
             const syncedStore = syncTelemetryFromGitNotes(repoDir, { persist: false });
             if (!existsSync(getTelemetryPath(repoDir))) {
               syncedStore.anonymousProjectId = snapshot.anonymousProjectId;
@@ -524,20 +536,19 @@ function discoverChildRepoPayloads(
       const telemetryPath = getTelemetryPath(repoDir);
       if (existsSync(telemetryPath)) {
         const store = loadTelemetry(repoDir);
-        const missingWeeklyTiers =
-          !store.weeklyBuckets ||
-          store.weeklyBuckets.length === 0 ||
-          store.weeklyBuckets.some((bucket) => bucket.tierCommits === undefined);
-        const effectiveStore =
-          existsSync(join(repoDir, ".git")) && missingWeeklyTiers
-            ? syncTelemetryFromGitNotes(repoDir, { persist: false })
-            : store;
-        if (effectiveStore.summary.totalCommits > 0) {
-          const parsed = AnonymousDiagnosticPayloadSchema.safeParse(
-            buildAnonymousDiagnosticPayload(effectiveStore),
-          );
-          if (parsed.success) {
-            payloads.push(parsed.data);
+        if (store.mode === "local" && store.consent.accepted && store.summary.totalCommits > 0) {
+          const effectiveStore =
+            existsSync(join(repoDir, ".git")) &&
+            needsWeeklyBackfill(store.weeklyBuckets, store.summary.totalCommits)
+              ? syncTelemetryFromGitNotes(repoDir, { persist: false })
+              : store;
+          if (effectiveStore.summary.totalCommits > 0) {
+            const parsed = AnonymousDiagnosticPayloadSchema.safeParse(
+              buildAnonymousDiagnosticPayload(effectiveStore),
+            );
+            if (parsed.success) {
+              payloads.push(parsed.data);
+            }
           }
         }
       }
