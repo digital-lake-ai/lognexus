@@ -150,15 +150,15 @@ Authored-by: <family>/<version> (<tool>, orchestrator)
 
 ### 1. Turn-1 Discovery Probe Gate (`> 3` files, with or without an active issue)
 
-When code exploration spans more than 3 repository files, a Tier-1 orchestrator (`Neon` / `Carbon` / `Opus`) must **NEVER** read `> 3` files directly into its context. Instead, immediately auto-dispatch read-only exploration probes (`invoke_subagent` or read-only `swarm` probes) without prompting the developer:
-- Pin a Tier-2 or Tier-3 model (e.g. `google/gemini-3.8-flash-high (antigravity)`) whenever the orchestrator is Tier-1 (`Carbon`, `Neon`, `Opus`).
+When code exploration spans more than 3 repository files, a Tier-1 orchestrator (`Neon` / `Carbon` / `Argon` / `Opus`) must **NEVER** read `> 3` files directly into its context. Instead, immediately auto-dispatch read-only exploration probes (`invoke_subagent` or read-only `swarm` probes) without prompting the developer:
+- Pin a Tier-2 or Tier-3 model (e.g. `google/gemini-3.8-flash-high (antigravity)`) whenever the orchestrator is Tier-1 (`Carbon`, `Argon`, `Neon`, `Opus`).
 - Perform zero file writes during discovery probes.
 - Casual / single-scope queries (`<= 3` files) remain conversational and direct without spawning subagents.
 
 ### 2. Post-Plan Automatic Native Swarm Execution (`orchestration: auto`)
 
 Before writing code, the Tier-1 orchestrator emits the `T1..Tn` plan with pre-assigned subagents/models (`--assignee`), tier, isolation mode (`--isolation`), and file/LOC budgets, awaiting explicit developer confirmation. Once confirmed under `orchestration: auto`:
-- When Antigravity `Orchestrator` (`Neon` / `Carbon`) or a standard Tier-1 model with `swarm` is active, launch native `swarm` automatically under LogNexus contracts without asking again (standard Tier-1 models can invoke `swarm` directly without stacking conflicting IDE Orchestrator wrapper prompts).
+- When Antigravity `Orchestrator` (`Neon` / `Carbon` / `Argon`) or a standard Tier-1 model with `swarm` is active, launch native `swarm` automatically under LogNexus contracts without asking again (standard Tier-1 models can invoke `swarm` directly without stacking conflicting IDE Orchestrator wrapper prompts).
 - **Immediate Swarm UI Handoff:** Immediately after initial `swarm add` calls, emit a brief progress turn ending with `[Open the Swarm UI](sidecar://swarm/swarm_board/?auto_open=false)` on its own line BEFORE entering `swarm_wait`, so the UI button appears live instead of stalling until workers finish.
 - **Coordinator Model Sync:** Switching the IDE model selector mid-conversation changes which model answers turns while the Swarm roster keeps `@coordinator` labeled with its initial model unless `swarm{action: "model"}` is called.
 - **Right-Sized Effort:** Reserve `XHigh` / `Max` reasoning effort for deep architectural planning; use `Medium` Tier-1 or Tier-2/Tier-3 for routine status queries, visual reviews, and focused checks.

@@ -114,7 +114,7 @@ Use the lognexus PR timeline template from `../pr.md`. The PR body must include:
 9. Provenance signature (`Authored-by:`, `Last-code-by:`, and `Planned-by:` if driven by an external master plan)
 
 Sign exclusively with canonical model identities:
-- **Tier-1:** `Gemini 4 Neon` (`gemini/neon`, `Orchestrator (Neon)` / `gemini-pro-orchestrator-neon`), `Gemini 4 Carbon`, `Claude Opus 5.5`.
+- **Tier-1:** `Gemini 4 Neon` (`gemini/neon`, `Orchestrator (Neon)` / `gemini-pro-orchestrator-neon`), `Gemini 4 Carbon`, `Gemini 4 Argon`, `Claude Opus 5.5`.
 - **Tier-2 / Tier-3:** `Gemini 4 Hydrogen` (`google/gemini-4-hydrogen-high (antigravity)`), `Gemini 3.8 Flash` (`google/gemini-3.8-flash-high (antigravity)`), `gemini-flash-worker-agy`, `Claude Sonnet 5.5`, `deepseek/VS Code (kimi-code)`.
 - Never use literal placeholder identities (`"auto"`, `"<provider>/<model>"`, bare `"orchestrator"`, `"unknown/other"`).
 
@@ -151,7 +151,7 @@ Always use the repo's default branch (`$DEFAULT_BRANCH`), not a hardcoded value.
 
 ## Step 5: Review gate
 
-Review gating is configured via `review_gate: auto | intra-fleet | cross-vendor | advisory | off` in `.lognexus/routing.md` (`auto` defaults to `intra-fleet`). Both Cross-Vendor Review and Intra-Fleet Distinct-Model Review (`Gemini 4 Neon` / `Carbon` reviewing `Gemini 4 Hydrogen` / `3.8 Flash`; `Claude Opus 5.5` reviewing `Claude Sonnet 5.5`) satisfy the independent review gate (`Authored-by` != `Reviewed-by`).
+Review gating is configured via `review_gate: auto | intra-fleet | cross-vendor | advisory | off` in `.lognexus/routing.md` (`auto` defaults to `intra-fleet`). Both Cross-Vendor Review and Intra-Fleet Distinct-Model Review (`Gemini 4 Neon` / `Carbon` / `Argon` reviewing `Gemini 4 Hydrogen` / `3.8 Flash`; `Claude Opus 5.5` reviewing `Claude Sonnet 5.5`) satisfy the independent review gate (`Authored-by` != `Reviewed-by`).
 
 1. Note the review requirement in the PR body or a comment.
 2. See `closure-and-review.md` for the full review protocol.
