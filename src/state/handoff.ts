@@ -716,7 +716,7 @@ export function renderReviewDispatchPrompt(
     `gh pr review ${prArg} --approve --body "Reviewed-by: ${escapedReviewer}"`,
     ...(resolvedHeadSha === null
       ? [
-          '[ -n "${AUDITED_SHA:-}" ] || { echo "[FAIL] AUDITED_SHA is unset; run in the same shell as Step 2 or pass the audited 40-hex SHA." >&2; exit 1; }',
+          `[ -n "$${"{AUDITED_SHA:-}"}" ] || { echo "[FAIL] AUDITED_SHA is unset; run in the same shell as Step 2 or pass the audited 40-hex SHA." >&2; exit 1; }`,
         ]
       : []),
     `gh pr merge ${prArg} --merge --delete-branch --match-head-commit ${headCommitArg}`,
