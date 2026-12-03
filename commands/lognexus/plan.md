@@ -14,7 +14,7 @@ Convert a brainstorm to a planning issue when:
 - Multiple tasks with dependencies exist
 - Cross-model review will be required before shipping
 
-**Hard Turn-1 Probe Gate (`> 3` files):** When exploring code or context across more than 3 repository files, a Tier-1 orchestrator (`Neon` / `Carbon` / `Argon` / `Opus`) must **NEVER** read `> 3` files directly into its own context. Instead, immediately auto-dispatch read-only exploration probes (`Agent`, `invoke_subagent`, or read-only `swarm` probes) pinned to Tier-2/3 models (e.g. `google/gemini-3.8-flash-high (antigravity)`) without prompting first, performing zero file writes. Casual queries (`<= 3` files) remain conversational and direct.
+**Hard Turn-1 Probe Gate (`> 3` files):** When exploring code or context across more than 3 repository files, a Tier-1 orchestrator (`Neon` / `Carbon` / `Opus`) must **NEVER** read `> 3` files directly into its own context. Instead, immediately auto-dispatch read-only exploration probes (`Agent`, `invoke_subagent`, or read-only `swarm` probes) pinned to Tier-2/3 models (e.g. `google/gemini-3.8-flash-high (antigravity)`) without prompting first, performing zero file writes. Casual queries (`<= 3` files) remain conversational and direct.
 
 **Issue envelope requirements (mandatory):**
 - `kind: state` — planning issues carry state kind

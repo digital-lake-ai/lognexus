@@ -29,7 +29,7 @@ Derive your tier:
 
 | Model profile | Tier |
 |---------------|------|
-| `Gemini 4 Neon`, `Gemini 4 Carbon`, `Gemini 4 Argon`, `Claude Opus 5.5`, `OpenAI GPT-6.2 Astra`, `DeepSeek R1` | tier-1 (reasoning) |
+| `Gemini 4 Neon`, `Gemini 4 Carbon`, `Claude Opus 5.5`, `OpenAI GPT-6.2 Astra`, `DeepSeek R1` | tier-1 (reasoning) |
 | `Gemini 4 Hydrogen`, `Gemini 3.8 Flash High`, `Claude Sonnet 5.5`, `OpenAI GPT-6.2 Sol`, `Kimi K3` | tier-2 (capable) |
 | `Gemini 3.8 Flash`, `gemini-flash-worker-agy`, `Claude Haiku 5.5`, `DeepSeek V3`, `OpenAI GPT-6 Luna` | tier-3 (fast) |
 
