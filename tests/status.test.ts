@@ -35,7 +35,7 @@ describe("getProjectStatus", () => {
     }
   });
 
-  it("recommends tier-1 with the consolidated Gemini 4 Carbon / Argon identity on main", () => {
+  it("recommends tier-1 with the consolidated Gemini 4 Carbon / Neon identity on main", () => {
     const dir = mkdtempSync(join(tmpdir(), "lognexus-status-main-"));
     try {
       execFileSync("git", ["init", "-b", "main"], { cwd: dir, stdio: "ignore", shell: false });
@@ -43,7 +43,8 @@ describe("getProjectStatus", () => {
 
       expect(status.branch).toBe("main");
       expect(status.recommendedTier.startsWith("tier-1 (")).toBe(true);
-      expect(status.recommendedTier).toContain("Gemini 4 Carbon / Argon");
+      expect(status.recommendedTier).toContain("Gemini 4 Carbon / Neon");
+      expect(status.recommendedTier).not.toContain("Argon");
       expect(status.recommendedTier).not.toContain("GPT-6.1 Terra");
       expect(status.recommendedTier).not.toContain("codex-mini");
       expect(status.recommendedTier).not.toContain("Grok Code Fast");

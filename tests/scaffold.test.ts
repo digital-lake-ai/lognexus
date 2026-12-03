@@ -126,7 +126,8 @@ describe("initProject", () => {
     expect(content).not.toContain("# reviewer: auto");
     expect(content).toContain("Cross-family review is recommended");
     expect(content).toContain("Gemini 4 Neon");
-    expect(content).toContain("Argon/Carbon/Neon -> Hydrogen/Flash");
+    expect(content).toContain("Carbon/Neon -> Hydrogen/Flash");
+    expect(content).not.toContain("Argon");
     expect(content).toContain("Claude Fable 5.2 / Mythos 5.2 / Opus 5.5");
     expect(content).toContain("GPT-6.2 Astra");
     expect(content).toContain("GPT-6.2 Sol");
