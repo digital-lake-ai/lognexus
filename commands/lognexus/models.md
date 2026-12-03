@@ -35,7 +35,7 @@ Present the setup prompt:
 > **Tier reference & Taxonomy (December 2026):**
 > | Tier | Use For | Recommended Models |
 > |------|---------|--------------------|
-> | tier-1 (reasoning) | Architecture, master planning, independent review | `Gemini 4 Neon`, `Gemini 4 Carbon`, `Claude Fable 5.2`, `Claude Mythos 5.2`, `Claude Opus 5.5`, `OpenAI GPT-6.2 Astra`, `GPT-6-Cyber`, `DeepSeek R1`, `DeepSeek V4-Pro`, `xAI Grok 4.6/4.7`, `Z.ai GLM-5.3`, `Qwen4 Max`, `Kimi K3.1 Pro` |
+> | tier-1 (reasoning) | Architecture, master planning, independent review | `Gemini 4 Neon`, `Gemini 4 Carbon`, `Gemini 4 Argon`, `Claude Fable 5.2`, `Claude Mythos 5.2`, `Claude Opus 5.5`, `OpenAI GPT-6.2 Astra`, `GPT-6-Cyber`, `DeepSeek R1`, `DeepSeek V4-Pro`, `xAI Grok 4.6/4.7`, `Z.ai GLM-5.3`, `Qwen4 Max`, `Kimi K3.1 Pro` |
 > | tier-2 (capable) | Turn-1 exploration probes, complex implementation | `Gemini 4 Hydrogen`, `Gemini 3.8 Flash High`, `Claude Sonnet 5.5`, `OpenAI GPT-6.2 Sol`, `GPT-6.1 Terra`, `Codex`, `gpt-oss`, `DeepSeek V4`, `xAI Grok`, `Z.ai GLM`, `Qwen Coder` |
 > | tier-3 (fast) | Scoped execution, commits, timeline updates | `Gemini 3.8 Flash`, `gemini-flash-worker-agy`, `Claude Haiku 5.5`, `OpenAI GPT-6 Luna`, `DeepSeek Flash`, `DeepSeek V3`, `Z.ai GLM-5.3-Flash`, `Kimi K3` |
 >
