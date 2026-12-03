@@ -1,0 +1,38 @@
+{
+  "$schema": "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
+  "generator": "LogNexus",
+  "version": "1.6.5",
+  "timestamp": "2026-12-03T23:29:41.213Z",
+  "issue": {
+    "id": 113,
+    "title": "chore(models,handoff,site): retire gemini-4-argon from active recommendations, harden review sign-off, and refresh cohort metrics",
+    "tier": "tier-2"
+  },
+  "subtask": {
+    "id": "T5",
+    "title": "Remove deprecated gemini-4-argon from core skill references",
+    "status": "completed",
+    "contract": {
+      "allowedFiles": [
+        "skills/lognexus/SKILL.md",
+        "skills/lognexus/pr.md",
+        "skills/lognexus/references/brainstorm-workflow.md",
+        "skills/lognexus/references/closure-and-review.md",
+        "skills/lognexus/references/model-routing.md"
+      ],
+      "forbiddenFiles": [
+        "src/mcp/tools.ts",
+        "package.json",
+        "package-lock.json"
+      ],
+      "decisionBudget": "narrow",
+      "verificationCmd": "npm run lint",
+      "assignee": "google/gemini-4-hydrogen-high (antigravity)",
+      "isolation": "subagent"
+    },
+    "durationSec": 48
+  },
+  "tier": "tier-2",
+  "tierExplicit": false,
+  "author": "google/gemini-4-hydrogen-high (antigravity)"
+}
