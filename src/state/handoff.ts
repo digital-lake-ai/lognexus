@@ -614,7 +614,7 @@ function escapeShellDoubleQuoted(value: string): string {
 
 /**
  * Renders a CLI-first Markdown prompt for an independent or Cross-Vendor reviewer
- * (e.g., Claude Desktop / Claude Code / Argon / Carbon / Neon) to verify and sign off a branch.
+ * (e.g., Claude Desktop / Claude Code / Carbon / Neon) to verify and sign off a branch.
  */
 export function renderReviewDispatchPrompt(
   handoff: ContextHandoff,
@@ -703,12 +703,22 @@ export function renderReviewDispatchPrompt(
     `- On \`[PASS]\`, append \`Reviewed-by: ${reviewer}\` to the PR body and merge exclusively with \`--merge\` (never \`--squash\` or \`--rebase\`) pinned to the audited head commit:`,
     "```bash",
     'PR_BODY_FILE="$(mktemp)"',
-    `gh pr view ${prArg} --json body -q .body > "$PR_BODY_FILE"`,
-    `printf "\\nReviewed-by: %s\\n" "${escapedReviewer}" >> "$PR_BODY_FILE"`,
-    `gh pr edit ${prArg} --body-file "$PR_BODY_FILE"`,
+    `if gh pr view ${prArg} --json body -q .body > "$PR_BODY_FILE" && [ -s "$PR_BODY_FILE" ]; then`,
+    `  printf "\\nReviewed-by: %s\\n" "${escapedReviewer}" >> "$PR_BODY_FILE"`,
+    `  gh pr edit ${prArg} --body-file "$PR_BODY_FILE"`,
+    "else",
+    '  rm -f "$PR_BODY_FILE"',
+    '  echo "[FAIL] Could not fetch non-empty PR body; aborting sign-off edit." >&2',
+    "  exit 1",
+    "fi",
     'rm -f "$PR_BODY_FILE"',
     "# Optional (only when reviewer uses a distinct GitHub account from PR author):",
     `gh pr review ${prArg} --approve --body "Reviewed-by: ${escapedReviewer}"`,
+    ...(resolvedHeadSha === null
+      ? [
+          '[ -n "${AUDITED_SHA:-}" ] || { echo "[FAIL] AUDITED_SHA is unset; run in the same shell as Step 2 or pass the audited 40-hex SHA." >&2; exit 1; }',
+        ]
+      : []),
     `gh pr merge ${prArg} --merge --delete-branch --match-head-commit ${headCommitArg}`,
     "```",
   ].join("\n");

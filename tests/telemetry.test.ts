@@ -682,7 +682,7 @@ describe("LogNexus Telemetry & ROI Engine (v1.2.0)", () => {
       generateTelemetryReportFile(tempDir);
 
       const store = loadTelemetry(tempDir);
-      const model = store.models["gemini/argon"];
+      const model = store.models["gemini/carbon"];
       expect(model).toBeDefined();
       expect(model?.tier).toBe("tier-1");
       expect(model?.commits).toBe(1);
