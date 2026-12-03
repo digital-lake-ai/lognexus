@@ -706,8 +706,9 @@ describe("MCP Server (JSON-RPC 2.0 over stdio)", () => {
       expect(text).toContain('omitting `model` (`"auto"`) on implementation workers');
       expect(text).toContain("real runtime model identity");
       expect(text).toContain("keep telemetry `100%` silent in the background");
-      expect(text).toContain("Gemini 4 Carbon / Argon / Neon");
-      expect(text).toContain("(`Neon`/`Carbon`/`Argon`/`Opus`/`Claude Fable 5.2`/`GPT-6.2 Astra`)");
+      expect(text).toContain("Gemini 4 Carbon / Neon");
+      expect(text).toContain("(`Neon`/`Carbon`/`Opus`/`Claude Fable 5.2`/`GPT-6.2 Astra`)");
+      expect(text).not.toContain("Argon");
       expect(text).toContain("DeepSeek Flash");
       expect(text).toContain("GLM-5.3-Flash");
       expect(text).toContain("GPT-6.1 Terra");

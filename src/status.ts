@@ -293,7 +293,7 @@ const SINGLE_ECOSYSTEM_TIER_LABELS: Partial<
   Record<AgentEcosystemId, { readonly base: string; readonly issue: string }>
 > = {
   antigravity: {
-    base: "tier-1 (Reasoning / Planning: Gemini 4 Carbon / Argon / Neon)",
+    base: "tier-1 (Reasoning / Planning: Gemini 4 Carbon / Neon)",
     issue: "tier-3 (Scoped Execution: Gemini 3.8 Flash)",
   },
   "claude-code": {
@@ -378,7 +378,7 @@ export function getProjectStatus(targetDir: string = process.cwd()): ProjectStat
     ? (singleLabels?.issue ??
       "tier-3 (Scoped Execution: Claude Haiku 5.5, GPT-6 Luna, DeepSeek Flash, GLM-5.3-Flash, Kimi K3, Gemini Flash)")
     : (singleLabels?.base ??
-      "tier-1 (Reasoning / Planning: Gemini 4 Carbon / Argon / Neon, Claude Fable 5.2 / Claude Opus 5.5, OpenAI GPT-6.2 Astra / GPT-6-Cyber, Grok 4.7, DeepSeek R1 / V4-Pro, GLM-5.3, Qwen4 Max)");
+      "tier-1 (Reasoning / Planning: Gemini 4 Carbon / Neon, Claude Fable 5.2 / Claude Opus 5.5, OpenAI GPT-6.2 Astra / GPT-6-Cyber, Grok 4.7, DeepSeek R1 / V4-Pro, GLM-5.3, Qwen4 Max)");
 
   return {
     branch,

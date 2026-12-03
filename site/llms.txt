@@ -74,4 +74,4 @@ LogNexus exposes a standard JSON-RPC 2.0 stdio interface compatible with Claude 
 - **Claude Code:** Official plugin support via `claude plugin add digital-lake-ai/lognexus`.
 - **Cursor & VS Code:** Project-level integration via `.cursor/mcp.json`.
 - **Codex & GitHub Copilot:** Native instruction files via `.github/copilot-instructions.md`.
-- **Dec 2026 Models:** DeepSeek V4-Pro, DeepSeek Flash, xAI Grok 4.7, Z.ai GLM-5.3, Qwen4 Max, Kimi K3.1 Pro, GPT-6-Cyber, Claude Fable 5.2 / Mythos 5.2 / Opus 5.5, Gemini 4 Neon / Carbon / Argon / Hydrogen.
+- **Dec 2026 Models:** DeepSeek V4-Pro, DeepSeek Flash, xAI Grok 4.7, Z.ai GLM-5.3, Qwen4 Max, Kimi K3.1 Pro, GPT-6-Cyber, Claude Fable 5.2 / Mythos 5.2 / Opus 5.5, Gemini 4 Neon / Carbon / Hydrogen.
