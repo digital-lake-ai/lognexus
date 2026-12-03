@@ -1,0 +1,39 @@
+{
+  "$schema": "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
+  "generator": "LogNexus",
+  "version": "1.6.5",
+  "timestamp": "2026-12-03T23:25:40.184Z",
+  "issue": {
+    "id": 113,
+    "title": "chore(models,handoff,site): retire gemini-4-argon from active recommendations, harden review sign-off, and refresh cohort metrics",
+    "tier": "tier-2"
+  },
+  "subtask": {
+    "id": "T2",
+    "title": "Retire gemini-4-argon from active status, scaffold, and MCP prompt recommendations",
+    "status": "completed",
+    "contract": {
+      "allowedFiles": [
+        "src/status.ts",
+        "src/scaffold.ts",
+        "src/mcp/prompts.ts",
+        "tests/status.test.ts",
+        "tests/scaffold.test.ts",
+        "tests/mcp.test.ts"
+      ],
+      "forbiddenFiles": [
+        "src/mcp/tools.ts",
+        "package.json",
+        "package-lock.json"
+      ],
+      "decisionBudget": "narrow",
+      "verificationCmd": "npx vitest run tests/status.test.ts tests/scaffold.test.ts tests/mcp.test.ts",
+      "assignee": "google/gemini-4-hydrogen-high (antigravity)",
+      "isolation": "subagent"
+    },
+    "durationSec": 90
+  },
+  "tier": "tier-2",
+  "tierExplicit": false,
+  "author": "google/gemini-4-hydrogen-high (antigravity)"
+}
