@@ -210,7 +210,7 @@ Commit Command:
     -m, --message "<msg>"           Commit message (e.g. feat(#15/T1): add feature)
     -F, --file <file>               Read commit message from file
     --author "<identity>"           Author trailer (e.g. gemini/flash (antigravity))
-    --reviewer "<identity>"         Optional reviewer trailer (e.g. gemini/pro)
+    --reviewer "<identity>"         Optional reviewer trailer (e.g. google/gemini-4-neon-high (antigravity))
     --finish-task                   Mark active subtask as completed in state
     --stage-allowed                 Stage only working-tree files inside the active contract
     --allow-empty                   Allow creating empty commits
