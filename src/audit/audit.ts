@@ -452,8 +452,9 @@ function stripCanonicalDecorations(collapsed: string): string {
 }
 
 function canonicalBasename(slug: string): string {
-  if (slug.startsWith("gemini/")) return slug.slice("gemini/".length);
-  if (slug.startsWith("gemini-")) return slug.slice("gemini-".length);
+  for (const prefix of ["gemini/", "gemini-", "antigravity/", "antigravity-", "agy/", "agy-"]) {
+    if (slug.startsWith(prefix)) return slug.slice(prefix.length);
+  }
   return slug;
 }
 
@@ -479,7 +480,9 @@ function normalizeCanonicalFamily(raw: string): string {
 const CANONICAL_FLAGSHIP_BASENAMES = new Map<string, string>([
   ["4-carbon", "gemini/carbon"],
   ["carbon", "gemini/carbon"],
-  ["pro-orchestrator", "gemini/carbon"],
+  ["pro", "gemini/pro"],
+  ["4-pro", "gemini/pro"],
+  ["pro-orchestrator", "gemini/pro"],
   ["4-argon", "gemini/argon"],
   ["argon", "gemini/argon"],
   ["pro-orchestrator-argon", "gemini/argon"],
@@ -490,6 +493,24 @@ const CANONICAL_FLAGSHIP_BASENAMES = new Map<string, string>([
   ["hydrogen", "gemini/hydrogen"],
   ["flash-worker-agy", "gemini/flash-worker-agy"],
 ]);
+
+const TIER1_GEMINI_FAMILIES = new Set(["gemini/carbon", "gemini/neon", "gemini/argon"]);
+
+function resolveAmbiguousCollision(
+  firstRaw: string,
+  firstFamily: string,
+  secondRaw: string,
+  secondFamily: string,
+): readonly [string, string, string] | null {
+  const firstHitsSecond =
+    (firstFamily === "gemini/unresolved" && secondFamily.startsWith("gemini/")) ||
+    (firstFamily === "gemini/pro" &&
+      (secondFamily === "gemini/pro" || TIER1_GEMINI_FAMILIES.has(secondFamily)));
+  if (firstHitsSecond) {
+    return [firstRaw, secondRaw, secondFamily];
+  }
+  return null;
+}
 
 function parseIdentityInternal(value: string | null, depth: number): Identity | null {
   if (value === null) return null;
@@ -649,14 +670,21 @@ export function checkReviewGate(
 
   if (mode === "off") return { violated: false, severity: "warn" };
 
-  const unresolvedPair: readonly [string, string, string] | null =
-    author.family === "gemini/unresolved" && reviewer.family.startsWith("gemini/")
-      ? [authorStr ?? author.full, reviewerStr ?? reviewer.full, reviewer.family]
-      : reviewer.family === "gemini/unresolved" && author.family.startsWith("gemini/")
-        ? [reviewerStr ?? reviewer.full, authorStr ?? author.full, author.family]
-        : null;
-  if (unresolvedPair !== null) {
-    const [ambiguousRaw, concreteRaw, concreteFamily] = unresolvedPair;
+  const ambiguousPair =
+    resolveAmbiguousCollision(
+      authorStr ?? author.full,
+      author.family,
+      reviewerStr ?? reviewer.full,
+      reviewer.family,
+    ) ??
+    resolveAmbiguousCollision(
+      reviewerStr ?? reviewer.full,
+      reviewer.family,
+      authorStr ?? author.full,
+      author.family,
+    );
+  if (ambiguousPair !== null) {
+    const [ambiguousRaw, concreteRaw, concreteFamily] = ambiguousPair;
     return {
       violated: true,
       severity: mode === "advisory" ? "warn" : "error",

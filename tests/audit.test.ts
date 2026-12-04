@@ -585,8 +585,8 @@ describe("Canonical family normalization for the flagship Gemini 4 identities", 
     it.each([
       ["Orchestrator (Carbon)", "gemini/carbon"],
       ["Orchestrator (Argon)", "gemini/argon"],
-      ["gemini-pro-orchestrator", "gemini/carbon"],
-      ["google/gemini-pro-orchestrator (antigravity)", "gemini/carbon"],
+      ["gemini-pro-orchestrator", "gemini/pro"],
+      ["google/gemini-pro-orchestrator (antigravity)", "gemini/pro"],
       ["gemini-pro-orchestrator-argon", "gemini/argon"],
       ["google/gemini-pro-orchestrator-argon (antigravity)", "gemini/argon"],
       ["gemini-flash-worker-agy", "gemini/flash-worker-agy"],
@@ -1727,6 +1727,73 @@ describe("Canonical family normalization for the flagship Gemini 4 identities", 
       for (const [author, reviewer, expected] of D1_HISTORICAL_PAIRS) {
         const res = checkReviewGate(author, reviewer, "intra-fleet");
         expect(res.violated, `${author} vs ${reviewer}`).toBe(expected === "blocked");
+      }
+    });
+  });
+
+  describe("Issue #115 — Ambiguous Tier-1 gemini/pro & pro-orchestrator collision (T2)", () => {
+    const AMBIGUOUS_PRO_FORMS = [
+      "Gemini Pro",
+      "Gemini/Pro",
+      "Pro",
+      "gemini-pro-high",
+      "gemini-pro-orchestrator",
+      "google/gemini-pro-orchestrator (antigravity)",
+      "antigravity/pro (antigravity)",
+      "Orchestrator (Pro)",
+      "Orchestrator (Gemini Pro)",
+      "Gemini 4 Pro",
+      "google/gemini-4-pro (antigravity)",
+    ] as const;
+
+    const TIER1_GEMINI = [
+      "Gemini 4 Carbon",
+      "google/gemini-4-carbon-high (antigravity)",
+      "Gemini 4 Neon",
+      "google/gemini-4-neon-high (antigravity)",
+      "Gemini 4 Argon",
+      "gemini/pro (lead-architect)",
+    ] as const;
+
+    const LOWER_TIER_GEMINI = [
+      "gemini/flash (antigravity)",
+      "google/gemini-3.8-flash-high (antigravity)",
+      "google/gemini-4-hydrogen-high (antigravity)",
+    ] as const;
+
+    it("resolves Pro-tier and pro-orchestrator aliases to ambiguous gemini/pro", () => {
+      for (const form of AMBIGUOUS_PRO_FORMS) {
+        expect(isInvalidPlaceholderIdentity(form)).toBe(false);
+        expect(parseIdentity(form)?.family).toBe("gemini/pro");
+      }
+
+      expect(parseIdentity("gemini-pro-orchestrator-neon")?.family).toBe("gemini/neon");
+      expect(parseIdentity("gemini-pro-orchestrator-argon")?.family).toBe("gemini/argon");
+      expect(parseIdentity("gemini-3-pro")?.family).toBe("gemini/3-pro");
+      expect(parseIdentity("google/gemini-3.8-pro (antigravity)")?.family).toBe("gemini/3.8-pro");
+    });
+
+    it("blocks gemini/pro forms against Tier-1 Gemini models in both positions while allowing Flash and Hydrogen in intra-fleet", () => {
+      for (const proForm of AMBIGUOUS_PRO_FORMS) {
+        for (const tier1 of TIER1_GEMINI) {
+          const fwd = checkReviewGate(tier1, proForm, "intra-fleet");
+          expect(fwd.violated).toBe(true);
+          expect(fwd.severity).toBe("error");
+
+          const rev = checkReviewGate(proForm, tier1, "intra-fleet");
+          expect(rev.violated).toBe(true);
+          expect(rev.severity).toBe("error");
+
+          const adv = checkReviewGate(tier1, proForm, "advisory");
+          expect(adv.violated).toBe(true);
+          expect(adv.severity).toBe("warn");
+        }
+
+        for (const lower of LOWER_TIER_GEMINI) {
+          expect(checkReviewGate(lower, proForm, "intra-fleet").violated).toBe(false);
+          expect(checkReviewGate(proForm, lower, "intra-fleet").violated).toBe(false);
+          expect(checkReviewGate(lower, proForm, "cross-vendor").violated).toBe(true);
+        }
       }
     });
   });
