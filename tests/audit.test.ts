@@ -454,10 +454,10 @@ describe("Identity and trailer parsing under adversarial input", () => {
     );
   });
 
-  it("returns null for empty identities instead of inventing a family", () => {
+  it("returns null for empty identities and resolves bare 'gemini' to gemini/unresolved", () => {
     expect(parseIdentity(null)).toBeNull();
     expect(parseIdentity("   ")).toBeNull();
-    expect(parseIdentity("gemini")?.family).toBe("gemini");
+    expect(parseIdentity("gemini")?.family).toBe("gemini/unresolved");
   });
 
   it("extracts only the governance trailers from a commit body", () => {
@@ -1389,6 +1389,345 @@ describe("Canonical family normalization for the flagship Gemini 4 identities", 
       );
       expect(resolveAuditRuleSeverity("base-branch-range", "error", forgedPolicy)).toBe("error");
       expect(resolveAuditRuleSeverity("invalid-policy", "error", forgedPolicy)).toBe("error");
+    });
+  });
+
+  describe("Issue #115 — Model-less & role-only signature review-gate hardening (T1)", () => {
+    const VENDOR_BACKED_UNNAMED = [
+      "antigravity orchestrator",
+      "Antigravity Orchestrator",
+      "Orchestrator (antigravity)",
+      "Orchestrator (Antigravity Orchestrator)",
+      "google/antigravity-lead (antigravity)",
+      "antigravity/lead",
+      "Antigravity Lead Architect",
+      "antigravity",
+      "antigravity/lead-orchestrator (google-antigravity)",
+      "google/gemini (antigravity)",
+      "Gemini",
+      "Gemini CLI",
+      "gemini/orchestrator",
+      "agy",
+      "Gemini Code Assist",
+    ] as const;
+
+    const REV4_ADVERSARIAL_UNNAMED = [
+      "google/gemini (antigravity, effort: high)",
+      "Orchestrator (antigravity, effort: high)",
+      "antigravity-high (antigravity)",
+      "google/antigravity-xhigh (antigravity)",
+      "gemini/orchestrator-high (antigravity)",
+      "Orchestrator (antigravity, coordinator)",
+      "antigravity (swarm coordinator)",
+      "google/gemini (planner)",
+      "antigravity (auto)",
+      "Gemini 4 (antigravity)",
+      "google/gemini-4 (antigravity)",
+    ] as const;
+
+    const VENDORLESS_ROLE_ONLY = [
+      "lead/orchestrator",
+      "Lead Architect",
+      "swarm coordinator",
+      "Orchestrator (Lead Architect)",
+    ] as const;
+
+    const REPRO_AUTHORS = [
+      "Gemini 4 Carbon",
+      "google/gemini-4-carbon-high (antigravity)",
+      "Gemini 4 Neon",
+    ] as const;
+
+    it("resolves every vendor-backed model-less form and rev. 4 adversarial form to gemini/unresolved", () => {
+      for (const id of [...VENDOR_BACKED_UNNAMED, ...REV4_ADVERSARIAL_UNNAMED]) {
+        expect(isInvalidPlaceholderIdentity(id)).toBe(false);
+        expect(parseIdentity(id)?.family).toBe("gemini/unresolved");
+      }
+    });
+
+    it("rejects vendor-less role-only strings as invalid placeholders across all review_gate modes", () => {
+      for (const placeholder of VENDORLESS_ROLE_ONLY) {
+        expect(isInvalidPlaceholderIdentity(placeholder)).toBe(true);
+        for (const mode of ["intra-fleet", "cross-vendor", "advisory", "off"] as const) {
+          const revCheck = checkReviewGate("Gemini 4 Carbon", placeholder, mode);
+          expect(revCheck.violated).toBe(true);
+          expect(revCheck.severity).toBe("error");
+          const authCheck = checkReviewGate(placeholder, "Gemini 4 Neon", mode);
+          expect(authCheck.violated).toBe(true);
+          expect(authCheck.severity).toBe("error");
+        }
+      }
+    });
+
+    it("blocks all 55 reproduction pairs and rev. 4 adversarial forms against Gemini authors/reviewers", () => {
+      const reproUnnamed = [
+        "antigravity orchestrator",
+        "Antigravity Orchestrator",
+        "Orchestrator (antigravity)",
+        "Orchestrator (Antigravity Orchestrator)",
+        "google/antigravity-lead (antigravity)",
+        "antigravity/lead",
+        "lead/orchestrator",
+        "Antigravity Lead Architect",
+        "antigravity",
+      ] as const;
+
+      for (const author of REPRO_AUTHORS) {
+        for (const reviewer of reproUnnamed) {
+          for (const mode of ["intra-fleet", "advisory"] as const) {
+            expect(checkReviewGate(author, reviewer, mode).violated).toBe(true);
+          }
+        }
+      }
+      expect(
+        checkReviewGate("antigravity orchestrator", "Gemini 4 Carbon", "intra-fleet").violated,
+      ).toBe(true);
+
+      const geminiCounterparts = [
+        "Gemini 4 Carbon",
+        "Gemini 4 Neon",
+        "Gemini 4 Argon",
+        "google/gemini-4-hydrogen-high (antigravity)",
+        "google/gemini-3.8-flash-high (antigravity)",
+        "gemini-flash-worker-agy",
+      ] as const;
+
+      for (const unnamed of [...VENDOR_BACKED_UNNAMED, ...REV4_ADVERSARIAL_UNNAMED]) {
+        for (const concrete of geminiCounterparts) {
+          const fwd = checkReviewGate(concrete, unnamed, "intra-fleet");
+          expect(fwd.violated).toBe(true);
+          expect(fwd.severity).toBe("error");
+          expect(fwd.message).toContain("Ambiguous identity");
+
+          const rev = checkReviewGate(unnamed, concrete, "intra-fleet");
+          expect(rev.violated).toBe(true);
+          expect(rev.severity).toBe("error");
+
+          expect(checkReviewGate(concrete, unnamed, "cross-vendor").severity).toBe("error");
+          const adv = checkReviewGate(concrete, unnamed, "advisory");
+          expect(adv.violated).toBe(true);
+          expect(adv.severity).toBe("warn");
+
+          expect(checkReviewGate(concrete, unnamed, "off").violated).toBe(false);
+        }
+
+        // Cross-vendor authors stay distinct from gemini/unresolved
+        expect(checkReviewGate("deepseek/v3 (vscode)", unnamed, "intra-fleet").violated).toBe(
+          false,
+        );
+        expect(checkReviewGate("kimi-k2.7-code (vscode)", unnamed, "intra-fleet").violated).toBe(
+          false,
+        );
+        expect(
+          checkReviewGate("anthropic/claude-opus-5-5 (claude-desktop)", unnamed, "intra-fleet")
+            .violated,
+        ).toBe(false);
+      }
+    });
+
+    it("blocks antigravity orchestrator review on Carbon commits in auditBranch and executeAtomicCommit", () => {
+      const repoDir = mkdtempSync(join(tmpdir(), "lognexus-115-audit-"));
+      try {
+        git("init -b main", repoDir);
+        git('config user.email "dev@example.com"', repoDir);
+        git('config user.name "Dev"', repoDir);
+        writeFileSync(join(repoDir, "README.md"), "init\n", "utf8");
+        git("add .", repoDir);
+        git('commit -m "chore: init"', repoDir);
+
+        git("checkout -b security/115-test main", repoDir);
+        writeFileSync(join(repoDir, "app.ts"), "export const ok = true;\n", "utf8");
+
+        expect(() =>
+          executeAtomicCommit({
+            cwd: repoDir,
+            message: "fix(#115/T1): blocked commit",
+            author: "Gemini 4 Carbon",
+            reviewer: "antigravity orchestrator",
+            stageAllowed: false,
+            allowEmpty: false,
+          }),
+        ).toThrow(/Ambiguous identity/);
+
+        git("add app.ts", repoDir);
+        git(
+          'commit -m "fix(#115/T1): bypass attempt" -m "Authored-by: Gemini 4 Carbon" -m "Reviewed-by: antigravity orchestrator"',
+          repoDir,
+        );
+
+        const result = auditBranch("main", repoDir);
+        expect(result.passed).toBe(false);
+        const sep = result.violations.find((v) => v.rule === "review-gate-separation");
+        expect(sep).toBeDefined();
+        expect(sep?.severity).toBe("error");
+      } finally {
+        rmSync(repoDir, { recursive: true, force: true });
+      }
+    });
+
+    it("keeps qualified orchestrators, controls, and Carbon <-> Neon intra-fleet pairing valid", () => {
+      const validControls = [
+        ["Orchestrator (Carbon)", "gemini/carbon"],
+        ["Orchestrator (Neon)", "gemini/neon"],
+        ["Orchestrator (Argon)", "gemini/argon"],
+        ["gemini/3.8-flash (antigravity, role: orchestrator)", "gemini/3.8-flash"],
+        ["google/gemini-4-carbon-high (antigravity, orchestrator)", "gemini/carbon"],
+        ["Gemini 4 Carbon (Master Architecture & Security Co-Orchestrator)", "gemini/carbon"],
+        ["gemini-flash-worker-agy", "gemini/flash-worker-agy"],
+        ["human/dev-lead (lead-architect)", "human/dev-lead"],
+        ["deepseek/VS Code (kimi-code)", "deepseek/vs-code"],
+      ] as const;
+
+      for (const [identity, expectedFamily] of validControls) {
+        expect(isInvalidPlaceholderIdentity(identity)).toBe(false);
+        expect(parseIdentity(identity)?.family).toBe(expectedFamily);
+      }
+
+      expect(isInvalidPlaceholderIdentity("Max")).toBe(false);
+      expect(
+        checkReviewGate("Gemini 4 Carbon", "Orchestrator (Neon)", "intra-fleet").violated,
+      ).toBe(false);
+    });
+
+    it("preserves all 43 unique historical D1 intra-fleet verdicts unchanged", () => {
+      const D1_HISTORICAL_PAIRS: ReadonlyArray<readonly [string, string, "allowed" | "blocked"]> = [
+        ["gemini/flash (antigravity)", "gemini/pro (lead-architect)", "allowed"],
+        [
+          "gemini/3.8-flash (antigravity, role: orchestrator)",
+          "gemini/3.8-flash (antigravity, role: orchestrator)",
+          "blocked",
+        ],
+        [
+          "google/gemini-4-hydrogen-high (antigravity)",
+          "anthropic/claude-opus-5-5 (claude-desktop)",
+          "allowed",
+        ],
+        [
+          "google/gemini-4-hydrogen-high (antigravity)",
+          "anthropic/claude-opus-5-5-high (antigravity)",
+          "allowed",
+        ],
+        [
+          "google/gemini-4-hydrogen-high (antigravity)",
+          "google/gemini-4-argon-medium (antigravity)",
+          "allowed",
+        ],
+        [
+          "google/gemini-3.8-flash-high (antigravity)",
+          "google/gemini-4-argon-medium (antigravity)",
+          "allowed",
+        ],
+        [
+          "google/gemini-flash-worker-agy (antigravity)",
+          "claude/opus-5-5 (antigravity)",
+          "allowed",
+        ],
+        [
+          "google/gemini-3.8-flash-high (antigravity)",
+          "google/gemini-4-carbon-medium (antigravity)",
+          "allowed",
+        ],
+        ["google/gemini-4-hydrogen-high (antigravity)", "Gemini 4 Argon", "allowed"],
+        ["deepseek/VS Code (kimi-code)", "Gemini 4 Carbon", "allowed"],
+        [
+          "deepseek/VS Code (kimi-code)",
+          "Gemini 4 Carbon (Master Architecture & Security Co-Orchestrator)",
+          "allowed",
+        ],
+        [
+          "deepseek/VS Code (kimi-code)",
+          "Gemini 4 Argon (Master Architecture & Security Orchestrator)",
+          "allowed",
+        ],
+        ["deepseek/VS Code (kimi-code)", "Gemini 4 Argon (antigravity)", "allowed"],
+        ["deepseek/VS Code (kimi-code)", "google/gemini-3.8-flash-high (antigravity)", "allowed"],
+        ["deepseek/chat (kimi-code)", "google/gemini-3.8-flash-high (antigravity)", "allowed"],
+        ["deepseek/chat (kimi-code)", "google/gemini (antigravity)", "allowed"],
+        ["gemini/flash (antigravity)", "deepseek/chat (r1)", "allowed"],
+        [
+          "deepseek/chat (kimi-code)",
+          "gemini/3.8-flash (antigravity, role: orchestrator)",
+          "allowed",
+        ],
+        [
+          "google/gemini-4-carbon-medium (antigravity)",
+          "anthropic/claude-opus-5-5-medium (antigravity)",
+          "allowed",
+        ],
+        [
+          "google/gemini-4-hydrogen-high (antigravity), google/gemini-3.8-flash-high (antigravity)",
+          "gemini/carbon-medium (antigravity)",
+          "allowed",
+        ],
+        [
+          "google/gemini-4-hydrogen-high (antigravity)",
+          "gemini/carbon-medium (antigravity)",
+          "allowed",
+        ],
+        [
+          "google/gemini-4-hydrogen-high (antigravity)",
+          "gemini/argon-medium (antigravity)",
+          "allowed",
+        ],
+        [
+          "google/gemini-3.8-flash-high (antigravity)",
+          "gemini/carbon-medium (antigravity)",
+          "allowed",
+        ],
+        ["gemini/hydrogen-xhigh (antigravity)", "gemini/carbon-medium (antigravity)", "allowed"],
+        ["gemini/hydrogen-xhigh (antigravity)", "gemini/argon-medium (antigravity)", "allowed"],
+        ["gemini/flash-high (antigravity)", "gemini/carbon-medium (antigravity)", "allowed"],
+        ["gemini/flash-high (antigravity)", "gemini/argon-medium (antigravity)", "allowed"],
+        ["gemini/carbon-medium (antigravity)", "claude/opus-5-5 (antigravity)", "allowed"],
+        ["gemini/4-hydrogen (antigravity)", "gemini/4-carbon (antigravity)", "allowed"],
+        ["gemini/4-hydrogen (antigravity)", "claude/opus (claude-desktop)", "allowed"],
+        ["gemini/3.8-flash-high (antigravity)", "gemini/4-carbon (antigravity)", "allowed"],
+        ["gemini/3.8-flash (antigravity)", "gemini/4-carbon (antigravity)", "allowed"],
+        ["gemini/4-carbon (antigravity)", "gemini/4-argon (antigravity)", "allowed"],
+        ["gemini/4-argon (antigravity)", "gemini/4-carbon (antigravity)", "allowed"],
+        [
+          "google/gemini-4-neon-medium (antigravity)",
+          "google/gemini-4-argon-high (antigravity)",
+          "allowed",
+        ],
+        [
+          "google/gemini-4-argon-medium (antigravity)",
+          "google/gemini-4-carbon-high (antigravity)",
+          "allowed",
+        ],
+        [
+          "google/gemini-4-carbon-medium (antigravity)",
+          "google/gemini-4-argon-high (antigravity)",
+          "allowed",
+        ],
+        [
+          "google/gemini-4-hydrogen (antigravity)",
+          "google/gemini-4-carbon (antigravity)",
+          "allowed",
+        ],
+        [
+          "google/gemini-4-hydrogen (antigravity)",
+          "google/gemini-4-argon (antigravity)",
+          "allowed",
+        ],
+        [
+          "kimi-k2.7-code (vscode)",
+          "antigravity/lead-orchestrator (google-antigravity)",
+          "allowed",
+        ],
+        ["deepseek/v3 (vscode)", "antigravity/lead-orchestrator (google-antigravity)", "allowed"],
+        [
+          "antigravity/lead-orchestrator (google-antigravity)",
+          "antigravity/lead-orchestrator (google-antigravity)",
+          "blocked",
+        ],
+        ["gemini/flash-worker-agy (antigravity)", "gemini/carbon (antigravity)", "allowed"],
+      ];
+
+      for (const [author, reviewer, expected] of D1_HISTORICAL_PAIRS) {
+        const res = checkReviewGate(author, reviewer, "intra-fleet");
+        expect(res.violated, `${author} vs ${reviewer}`).toBe(expected === "blocked");
+      }
     });
   });
 });

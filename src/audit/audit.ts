@@ -144,10 +144,105 @@ function extractBalancedParenthetical(value: string, openIdx: number): string {
 
 const INVALID_PLACEHOLDER_HEADS = new Set(["auto", "unknown", "unknown/other"]);
 
+const GEMINI_VENDOR_TOKENS = new Set([
+  "antigravity",
+  "agy",
+  "google",
+  "gemini",
+  "vertex",
+  "vertexai",
+]);
+
+const ROLE_CLIENT_TOKENS = new Set([
+  "orchestrator",
+  "orchestration",
+  "lead",
+  "architect",
+  "agent",
+  "subagent",
+  "sub",
+  "role",
+  "worker",
+  "reviewer",
+  "review",
+  "gate",
+  "cli",
+  "ide",
+  "code",
+  "assist",
+  "assistant",
+  "ai",
+  "bot",
+  "master",
+  "co",
+  "security",
+  "architecture",
+  "implementation",
+  "verifier",
+  "swarm",
+  "coordinator",
+  "planner",
+  "implementer",
+  "author",
+]);
+
+const UNRESOLVED_MODIFIER_TOKENS = new Set([
+  "effort",
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "extra",
+  "xhigh",
+  "xtrahigh",
+  "max",
+  "fast",
+  "ultrafast",
+  "light",
+  "thinking",
+  "reasoning",
+  "tier",
+  "t1",
+  "t2",
+  "t3",
+  "auto",
+  "default",
+  "studio",
+  "cloud",
+  "api",
+  "desktop",
+  "vscode",
+  "vs",
+  "4",
+]);
+
+function tokenizeIdentityAlphaNum(raw: string): string[] {
+  const lower = raw.toLowerCase();
+  const tokens: string[] = [];
+  let start = -1;
+  for (let i = 0; i < lower.length; i += 1) {
+    const code = lower.charCodeAt(i);
+    const isAlphaNum = (code >= 97 && code <= 122) || (code >= 48 && code <= 57);
+    if (isAlphaNum) {
+      if (start === -1) start = i;
+    } else if (start !== -1) {
+      tokens.push(lower.slice(start, i));
+      start = -1;
+    }
+  }
+  if (start !== -1) {
+    tokens.push(lower.slice(start));
+  }
+  return tokens;
+}
+
 /**
  * Rejects template or placeholder agent identities (`auto`, bare `orchestrator`,
- * `unknown`, `unknown/other`, or `<provider>/<model>` placeholders) while keeping
- * empty/omitted strings (`false`) and qualified orchestrators (`Orchestrator (Carbon)`) distinct.
+ * `unknown`, `unknown/other`, vendor-less role-only strings like `lead/orchestrator`,
+ * or `<provider>/<model>` placeholders) while keeping empty/omitted strings (`false`)
+ * and vendor-backed or qualified orchestrators (`Orchestrator (Carbon)`,
+ * `Orchestrator (antigravity)`) distinct for ambiguity/family checking.
  */
 export function isInvalidPlaceholderIdentity(raw?: string | null): boolean {
   if (raw == null) return false;
@@ -157,6 +252,7 @@ export function isInvalidPlaceholderIdentity(raw?: string | null): boolean {
     return true;
   }
 
+  let exitedNonOrchestrator = false;
   for (let depth = 0; depth < 16 && current !== ""; depth += 1) {
     const parenIdx = current.indexOf("(");
     const head = (parenIdx === -1 ? current : current.slice(0, parenIdx)).trim();
@@ -164,7 +260,8 @@ export function isInvalidPlaceholderIdentity(raw?: string | null): boolean {
       return true;
     }
     if (head !== "orchestrator") {
-      return false;
+      exitedNonOrchestrator = true;
+      break;
     }
     if (parenIdx === -1) {
       return true;
@@ -175,7 +272,12 @@ export function isInvalidPlaceholderIdentity(raw?: string | null): boolean {
     }
     current = qualifier;
   }
-  return true;
+  if (!exitedNonOrchestrator) {
+    return true;
+  }
+
+  const tokens = tokenizeIdentityAlphaNum(raw);
+  return tokens.length > 0 && tokens.every((token) => ROLE_CLIENT_TOKENS.has(token));
 }
 
 /**
@@ -398,6 +500,20 @@ function parseIdentityInternal(value: string | null, depth: number): Identity | 
   const cleaned = unwrapOuterBalancedParens(trimmedValue);
   if (cleaned === "") return null;
 
+  const tokens = tokenizeIdentityAlphaNum(cleaned);
+  if (
+    tokens.length > 0 &&
+    tokens.some((token) => GEMINI_VENDOR_TOKENS.has(token)) &&
+    tokens.every(
+      (token) =>
+        GEMINI_VENDOR_TOKENS.has(token) ||
+        ROLE_CLIENT_TOKENS.has(token) ||
+        UNRESOLVED_MODIFIER_TOKENS.has(token),
+    )
+  ) {
+    return { full: trimmedValue.toLowerCase(), family: "gemini/unresolved" };
+  }
+
   const parenIdx = cleaned.indexOf("(");
   const rawHead = (parenIdx === -1 ? cleaned : cleaned.slice(0, parenIdx)).trim();
   const head = stripStrayOuterParens(rawHead);
@@ -532,6 +648,21 @@ export function checkReviewGate(
   }
 
   if (mode === "off") return { violated: false, severity: "warn" };
+
+  const unresolvedPair: readonly [string, string, string] | null =
+    author.family === "gemini/unresolved" && reviewer.family.startsWith("gemini/")
+      ? [authorStr ?? author.full, reviewerStr ?? reviewer.full, reviewer.family]
+      : reviewer.family === "gemini/unresolved" && author.family.startsWith("gemini/")
+        ? [reviewerStr ?? reviewer.full, authorStr ?? author.full, author.family]
+        : null;
+  if (unresolvedPair !== null) {
+    const [ambiguousRaw, concreteRaw, concreteFamily] = unresolvedPair;
+    return {
+      violated: true,
+      severity: mode === "advisory" ? "warn" : "error",
+      message: `Ambiguous identity: '${ambiguousRaw}' does not name a distinct model and may be the same model as '${concreteRaw}' ('${concreteFamily}'). Sign with the exact runtime identity (e.g. 'google/gemini-4-neon-high (antigravity)')${mode === "advisory" ? " (advisory review_gate mode)" : ""}.`,
+    };
+  }
 
   if (author.family === reviewer.family) {
     return {
