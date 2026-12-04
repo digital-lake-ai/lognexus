@@ -1,0 +1,43 @@
+{
+  "$schema": "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
+  "generator": "LogNexus",
+  "version": "1.6.5",
+  "timestamp": "2026-12-04T01:45:49.839Z",
+  "issue": {
+    "id": 115,
+    "title": "fix(audit): resolve model-less Antigravity/Gemini signatures as ambiguous in review-gate separation",
+    "tier": "tier-2"
+  },
+  "subtask": {
+    "id": "T1",
+    "title": "Resolve model-less Gemini/Antigravity signatures to an ambiguous gemini/unresolved family",
+    "status": "completed",
+    "contract": {
+      "allowedFiles": [
+        "src/audit/audit.ts",
+        "tests/audit.test.ts"
+      ],
+      "forbiddenFiles": [
+        "src/mcp/tools.ts",
+        "src/telemetry/detector.ts",
+        "src/telemetry/collector.ts",
+        "src/commit.ts",
+        "src/notes/attach.ts",
+        "src/audit/policy.ts",
+        "CHANGELOG.md",
+        "package.json",
+        "commands/",
+        "skills/",
+        ".claude-plugin/"
+      ],
+      "decisionBudget": "narrow",
+      "verificationCmd": "npm run lint && npm run build && npx vitest run tests/audit.test.ts",
+      "assignee": "google/gemini-4-hydrogen-high (antigravity)",
+      "isolation": "worktree"
+    },
+    "durationSec": 161
+  },
+  "tier": "tier-2",
+  "tierExplicit": false,
+  "author": "google/gemini-4-hydrogen-high (antigravity)"
+}
