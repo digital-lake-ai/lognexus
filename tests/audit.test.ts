@@ -17,6 +17,13 @@ import {
   resolveAuditRuleSeverity,
   unwrapOuterBalancedParens,
 } from "../src/audit/audit.js";
+import {
+  AuditPolicySchema,
+  IMMUTABLE_PROTECTED_FLOOR,
+  loadAuditPolicyFromGitRef,
+  resolveEffectiveProtectedPatterns,
+  resolveEffectiveSshsigRequirement,
+} from "../src/audit/policy.js";
 import { executeAtomicCommit } from "../src/commit.js";
 import { attachCurrentStateToCommit } from "../src/notes/attach.js";
 import { attachNote } from "../src/notes/notes.js";
@@ -1389,6 +1396,142 @@ describe("Canonical family normalization for the flagship Gemini 4 identities", 
       );
       expect(resolveAuditRuleSeverity("base-branch-range", "error", forgedPolicy)).toBe("error");
       expect(resolveAuditRuleSeverity("invalid-policy", "error", forgedPolicy)).toBe("error");
+    });
+
+    it("B-M1: reads policy strictly from --base and ignores --head / working-tree weakening", () => {
+      git(`checkout ${baseBranch}`, tempDir);
+      mkdirSync(join(tempDir, ".lognexus"), { recursive: true });
+      writeFileSync(
+        join(tempDir, ".lognexus", "policy.json"),
+        JSON.stringify({ profile: "strict", extraBranchPrefixes: ["custom"] }, null, 2),
+        "utf8",
+      );
+      execSync("git add .lognexus/policy.json", { cwd: tempDir, stdio: "ignore" });
+      git('commit -m "chore: commit base strict policy"', tempDir);
+
+      // Feature branch attempts to downgrade profile to incremental and inject an extra prefix.
+      git("checkout -b issue/99-weaken-policy", tempDir);
+      writeFileSync(
+        join(tempDir, ".lognexus", "policy.json"),
+        JSON.stringify(
+          { profile: "incremental", extraBranchPrefixes: ["custom", "rogue"] },
+          null,
+          2,
+        ),
+        "utf8",
+      );
+      commitFile(
+        tempDir,
+        "feature.ts",
+        "export const x = 1;\n",
+        "feat(#99/T1): weaken policy in head",
+      );
+      // Also mutate working tree policy even further.
+      writeFileSync(
+        join(tempDir, ".lognexus", "policy.json"),
+        JSON.stringify({ profile: "default", requireSshsig: false }, null, 2),
+        "utf8",
+      );
+
+      const policyAtBase = loadAuditPolicyFromGitRef(baseBranch, tempDir);
+      expect(policyAtBase.exists).toBe(true);
+      expect(policyAtBase.valid).toBe(true);
+      expect(policyAtBase.profile).toBe("strict");
+      expect(policyAtBase.extraBranchPrefixes).toEqual(["custom"]);
+    });
+
+    it("B-M1: preserves immutable protected floor even when policy omits it and rejects negated patterns", () => {
+      const parsed = AuditPolicySchema.safeParse({
+        protectedPatterns: ["config/protected.json"],
+      });
+      expect(parsed.success).toBe(true);
+
+      const merged = resolveEffectiveProtectedPatterns(
+        parsed.success ? { protectedPatterns: parsed.data.protectedPatterns } : null,
+      );
+      for (const floorPattern of IMMUTABLE_PROTECTED_FLOOR) {
+        expect(merged).toContain(floorPattern);
+      }
+      expect(merged).toContain("config/protected.json");
+
+      const negated = AuditPolicySchema.safeParse({
+        protectedPatterns: ["!.lognexus/**"],
+      });
+      expect(negated.success).toBe(false);
+    });
+
+    it("B-M1: keeps sshsig opt-in in standard repos and monotonic when allowed_signers@base or explicit flag is set", () => {
+      expect(
+        resolveEffectiveSshsigRequirement({
+          baseRef: baseBranch,
+          targetDir: tempDir,
+          policyAtBase: { requireSshsig: false },
+          explicitRequireSshsig: false,
+        }),
+      ).toBe(false);
+
+      expect(
+        resolveEffectiveSshsigRequirement({
+          baseRef: baseBranch,
+          targetDir: tempDir,
+          policyAtBase: { requireSshsig: false },
+          explicitRequireSshsig: true,
+        }),
+      ).toBe(true);
+
+      git(`checkout ${baseBranch}`, tempDir);
+      mkdirSync(join(tempDir, ".lognexus"), { recursive: true });
+      writeFileSync(
+        join(tempDir, ".lognexus", "allowed_signers"),
+        "reviewer@example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample\n",
+        "utf8",
+      );
+      writeFileSync(
+        join(tempDir, ".lognexus", "policy.json"),
+        JSON.stringify({ requireSshsig: false }, null, 2),
+        "utf8",
+      );
+      execSync("git add .lognexus/allowed_signers .lognexus/policy.json", {
+        cwd: tempDir,
+        stdio: "ignore",
+      });
+      git('commit -m "chore: commit base allowed_signers"', tempDir);
+
+      // Even if a branch removes allowed_signers locally and sets requireSshsig: false, @base wins.
+      git("checkout -b issue/100-strip-signers", tempDir);
+      rmSync(join(tempDir, ".lognexus", "allowed_signers"));
+      const policyAtBase = loadAuditPolicyFromGitRef(baseBranch, tempDir);
+      expect(
+        resolveEffectiveSshsigRequirement({
+          baseRef: baseBranch,
+          targetDir: tempDir,
+          policyAtBase,
+          explicitRequireSshsig: false,
+        }),
+      ).toBe(true);
+    });
+
+    it.each([
+      { field: "extraBranchPrefixes", value: ["refs/heads/"] },
+      { field: "extraBranchPrefixes", value: ["refs/tags/"] },
+      { field: "extraBranchPrefixes", value: ["refs/notes/"] },
+      { field: "extraBranchPrefixes", value: [""] },
+      { field: "extraBranchPrefixes", value: ["custom*"] },
+      { field: "extraBranchPrefixes", value: ["custom?"] },
+      { field: "extraBranchPrefixes", value: ["custom[a]"] },
+      { field: "extraBranchPrefixes", value: ["custom{a,b}"] },
+      { field: "extraBranchPrefixes", value: ["issue"] },
+      { field: "ignoredRefPrefixes", value: ["refs/heads/"] },
+      { field: "ignoredRefPrefixes", value: ["refs/tags/"] },
+      { field: "ignoredRefPrefixes", value: ["refs/notes/"] },
+      { field: "ignoredRefPrefixes", value: [""] },
+      { field: "ignoredRefPrefixes", value: ["refs/checkpoints/*"] },
+      { field: "ignoredRefPrefixes", value: ["refs/checkpoints/?"] },
+      { field: "ignoredRefPrefixes", value: ["refs/checkpoints/[a]"] },
+      { field: "ignoredRefPrefixes", value: ["refs/checkpoints/{a,b}"] },
+    ])("B-M1: rejects invalid $field value $value", ({ field, value }) => {
+      const parsed = AuditPolicySchema.safeParse({ [field]: value });
+      expect(parsed.success).toBe(false);
     });
   });
 
