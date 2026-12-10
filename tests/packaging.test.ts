@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -158,5 +159,62 @@ describe("CLI --help & Biome schema parity", () => {
     };
 
     expect(biome.$schema).toContain(pkg.version);
+  });
+
+  it("contains zero forbidden external IDE, bridge, or private fixture identifiers", () => {
+    const trackedRaw = execFileSync("git", ["ls-files", "-z"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      shell: false,
+    });
+    const trackedFiles = trackedRaw.split("\u0000").filter((entry) => entry.length > 0);
+    const binaryExtPattern = /\.(?:png|jpe?g|gif|webp|ico|woff2?|pdf|zip)$/i;
+
+    const globalForbidden = [
+      ["t3", "code"].join(""),
+      ["t3-", "code"].join(""),
+      ["t3", ".codes"].join(""),
+      ["t3", ".json"].join(""),
+      ["refs/", "t3"].join(""),
+      ["val", "kyrie"].join(""),
+      ["split-", "blade"].join(""),
+      ["$lnx", "-"].join(""),
+      ["bridge_", "package_name"].join(""),
+      ["bridge_", "product_title"].join(""),
+      ["upstream_core_", "spec_version"].join(""),
+      ["ever_had_", "bridge"].join(""),
+      ["warp-", "tty"].join(""),
+      ["especificaci_n", "_auditada"].join(""),
+      ["ko8", "r4"].join(""),
+      ["se", "tga"].join(""),
+    ];
+    const boundedForbidden = new RegExp(
+      `(?:^|[^a-z0-9_])(?:${["t3", "/"].join("")}|${["t3", "__"].join("")}|\\.${["wa", "rp"].join("")}|${["bridge", "-bundle"].join("")})`,
+      "i",
+    );
+    const codeOnlyToken = ["horchata", "html"].join("");
+
+    const violations: string[] = [];
+    for (const relPath of trackedFiles) {
+      if (binaryExtPattern.test(relPath)) continue;
+      const content = readRepoFile(relPath);
+      const lower = content.toLowerCase();
+      for (const token of globalForbidden) {
+        if (lower.includes(token.toLowerCase())) {
+          violations.push(`${relPath}: ${token}`);
+        }
+      }
+      if (boundedForbidden.test(content)) {
+        violations.push(`${relPath}: bounded-forbidden-token`);
+      }
+      if (
+        (relPath.startsWith("src/") || relPath.startsWith("tests/")) &&
+        lower.includes(codeOnlyToken)
+      ) {
+        violations.push(`${relPath}: ${codeOnlyToken}`);
+      }
+    }
+
+    expect(violations).toEqual([]);
   });
 });

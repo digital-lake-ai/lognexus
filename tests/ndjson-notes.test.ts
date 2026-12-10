@@ -1,0 +1,217 @@
+import { execFileSync } from "node:child_process";
+import * as fsp from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  assertReviewsNotRewritable,
+  canonicalizeJson,
+  LOGNEXUS_NOTES_REF,
+  parseNoteRecords,
+  REVIEWS_NOTES_REF,
+  readCommitNotes,
+} from "../src/notes/ndjson-notes.js";
+import { attachNote, exportNotesJsonl, getNote, searchNotesMemory } from "../src/notes/notes.js";
+import { SplitScopeError } from "../src/utils/ntfs-io.js";
+
+const tempDirs: string[] = [];
+
+async function makeTempGitRepo(prefix = "lognexus-ndjson-"): Promise<string> {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  execFileSync("git", ["init", "-b", "main"], { cwd: dir, stdio: "ignore", shell: false });
+  execFileSync("git", ["config", "user.name", "Test Bot"], {
+    cwd: dir,
+    stdio: "ignore",
+    shell: false,
+  });
+  execFileSync("git", ["config", "user.email", "test@example.com"], {
+    cwd: dir,
+    stdio: "ignore",
+    shell: false,
+  });
+  await fsp.writeFile(path.join(dir, "README.md"), "# Seed\n", "utf8");
+  execFileSync("git", ["add", "README.md"], { cwd: dir, stdio: "ignore", shell: false });
+  execFileSync("git", ["commit", "-m", "chore(#119/T1): seed commit"], {
+    cwd: dir,
+    stdio: "ignore",
+    shell: false,
+  });
+  return dir;
+}
+
+afterEach(async () => {
+  for (const dir of tempDirs.splice(0, tempDirs.length)) {
+    await fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
+});
+
+describe("Canonical NDJSON codec and dual reader (src/notes/ndjson-notes.ts)", () => {
+  it("serializes nested JSON deterministically onto a single line without undefined fields", () => {
+    const a = canonicalizeJson({
+      z: 1,
+      a: { d: "x", b: [3, { k2: 2, k1: 1 }], drop: undefined },
+      skip: undefined,
+    });
+    const b = canonicalizeJson({
+      a: { b: [3, { k1: 1, k2: 2 }], d: "x" },
+      z: 1,
+    });
+
+    expect(a).toBe(b);
+    expect(a).toBe('{"a":{"b":[3,{"k1":1,"k2":2}],"d":"x"},"z":1}');
+    expect(a).not.toContain("\n");
+    expect(() => canonicalizeJson(undefined)).toThrowError(SplitScopeError);
+  });
+
+  it("parses empty notes, legacy multiline JSON, 1-line NDJSON, and multi-record cat_sort_uniq NDJSON", () => {
+    expect(parseNoteRecords(null)).toEqual({
+      records: [],
+      malformedLines: [],
+      isLegacyMultiline: false,
+    });
+    expect(parseNoteRecords("  \n\t  ")).toEqual({
+      records: [],
+      malformedLines: [],
+      isLegacyMultiline: false,
+    });
+
+    const legacyPretty = JSON.stringify({ issue: { id: 119 }, subtask: { id: "T1" } }, null, 2);
+    expect(parseNoteRecords(legacyPretty)).toEqual({
+      records: [{ issue: { id: 119 }, subtask: { id: "T1" } }],
+      malformedLines: [],
+      isLegacyMultiline: true,
+    });
+
+    const oneLineNdjson = '{"issue":{"id":119},"subtask":{"id":"T1"}}\n';
+    expect(parseNoteRecords(oneLineNdjson)).toEqual({
+      records: [{ issue: { id: 119 }, subtask: { id: "T1" } }],
+      malformedLines: [],
+      isLegacyMultiline: false,
+    });
+
+    const multiNdjson = [
+      '{"issue":{"id":119},"subtask":{"id":"T1"}}',
+      "",
+      '{"issue":{"id":119},"subtask":{"id":"T2"},"tier":"tier-2"}',
+      "",
+    ].join("\n");
+    expect(parseNoteRecords(multiNdjson)).toEqual({
+      records: [
+        { issue: { id: 119 }, subtask: { id: "T1" } },
+        { issue: { id: 119 }, subtask: { id: "T2" }, tier: "tier-2" },
+      ],
+      malformedLines: [],
+      isLegacyMultiline: false,
+    });
+  });
+
+  it("collects malformed lines non-destructively and fails closed in strict mode with NOTES_MALFORMED", () => {
+    const mixed = [
+      '{"issue":{"id":119},"subtask":{"id":"T1"}}',
+      "not-valid-json",
+      "[1, 2, 3]",
+      '{"issue":{"id":119},"subtask":{"id":"T2"}}',
+    ].join("\n");
+
+    const lenient = parseNoteRecords(mixed);
+    expect(lenient.isLegacyMultiline).toBe(false);
+    expect(lenient.records).toHaveLength(2);
+    expect(lenient.malformedLines).toEqual(["not-valid-json", "[1, 2, 3]"]);
+
+    let caught: unknown;
+    try {
+      parseNoteRecords(mixed, { strict: true });
+    } catch (err: unknown) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(SplitScopeError);
+    expect((caught as SplitScopeError).code).toBe("NOTES_MALFORMED");
+  });
+
+  it("reads multi-record NDJSON notes via readCommitNotes, searchNotesMemory, and exportNotesJsonl while keeping 1.6.5 attachNote pretty-printed", async () => {
+    const repo = await makeTempGitRepo();
+
+    const empty = readCommitNotes(repo, "HEAD", LOGNEXUS_NOTES_REF);
+    expect(empty).toEqual({ records: [], malformedLines: [], isLegacyMultiline: false });
+
+    const prettyLegacy = JSON.stringify(
+      { issue: { id: 119 }, subtask: { id: "T1", title: "Legacy" }, tier: "tier-2" },
+      null,
+      2,
+    );
+    attachNote(prettyLegacy, "HEAD", { cwd: repo });
+    const rawStored = getNote("HEAD", { cwd: repo });
+    expect(rawStored).not.toBeNull();
+    expect(rawStored).toContain("\n");
+    expect(() => JSON.parse(rawStored ?? "")).not.toThrow();
+
+    await fsp.writeFile(path.join(repo, "a.ts"), "export const a = 1;\n", "utf8");
+    execFileSync("git", ["add", "a.ts"], { cwd: repo, stdio: "ignore", shell: false });
+    execFileSync("git", ["commit", "-m", "feat(#120/T2): ndjson commit"], {
+      cwd: repo,
+      stdio: "ignore",
+      shell: false,
+    });
+
+    const twoRecords = [
+      canonicalizeJson({
+        issue: { id: 120 },
+        subtask: { id: "T1", title: "First" },
+        tier: "tier-3",
+      }),
+      canonicalizeJson({
+        issue: { id: 120 },
+        subtask: { id: "T2", title: "Second NDJSON" },
+        tier: "tier-2",
+      }),
+    ].join("\n");
+    attachNote(`${twoRecords}\n`, "HEAD", { cwd: repo });
+
+    const parsed = readCommitNotes<{ subtask?: { id?: string } }>(repo, "HEAD", LOGNEXUS_NOTES_REF);
+    expect(parsed.records.map((r) => r.subtask?.id)).toEqual(["T1", "T2"]);
+
+    const searched = searchNotesMemory(repo, { issue: 120 });
+    expect(searched).toHaveLength(1);
+    expect(searched[0]?.subtaskId).toBe("T2");
+    expect(searched[0]?.subtaskTitle).toBe("Second NDJSON");
+
+    const exported = exportNotesJsonl(repo, { issue: "120" });
+    expect(exported.count).toBe(1);
+    const exportedRecord = JSON.parse(exported.jsonl.trim()) as {
+      note: { subtask?: { id?: string } };
+    };
+    expect(exportedRecord.note.subtask?.id).toBe("T2");
+  });
+
+  it("blocks exact and wildmatch notes.rewriteRef / GIT_NOTES_REWRITE_REF patterns covering reviews ref", async () => {
+    const repo = await makeTempGitRepo("lognexus-rewrite-guard-");
+    expect(() => assertReviewsNotRewritable(repo, {})).not.toThrow();
+
+    for (const envPattern of [
+      REVIEWS_NOTES_REF,
+      "refs/notes/*",
+      "refs/notes/lognexus-*",
+      "refs/notes/lognexus-review?",
+      "refs/notes/lognexus-review[s]",
+      "refs/notes/log*",
+    ]) {
+      expect(() =>
+        assertReviewsNotRewritable(repo, {
+          GIT_NOTES_REWRITE_REF: `refs/notes/other:${envPattern}`,
+        }),
+      ).toThrowError(SplitScopeError);
+    }
+
+    expect(() =>
+      assertReviewsNotRewritable(repo, { GIT_NOTES_REWRITE_REF: "refs/notes/unrelated" }),
+    ).not.toThrow();
+
+    execFileSync("git", ["config", "notes.rewriteRef", "refs/notes/lognexus-*"], {
+      cwd: repo,
+      stdio: "ignore",
+      shell: false,
+    });
+    expect(() => assertReviewsNotRewritable(repo, {})).toThrowError(SplitScopeError);
+  });
+});
