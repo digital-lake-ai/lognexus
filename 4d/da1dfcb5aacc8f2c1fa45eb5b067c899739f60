@@ -1,0 +1,41 @@
+{
+  "$schema": "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
+  "generator": "LogNexus",
+  "version": "1.6.5",
+  "timestamp": "2026-12-10T12:21:48.579Z",
+  "issue": {
+    "id": 123,
+    "title": "feat(state,policy,commit): add multi-worktree Split-Scope engine, base-anchored AuditPolicySchema, and fail-closed MCP scope boundary",
+    "tier": "tier-3"
+  },
+  "subtask": {
+    "id": "T1",
+    "title": "Extend strict AuditPolicySchema with base-ref anchor and add ScopeStateV2 adapter",
+    "status": "completed",
+    "contract": {
+      "allowedFiles": [
+        "src/audit/policy.ts",
+        "src/state/upstream-adapter.ts",
+        "tests/audit.test.ts",
+        "tests/split-scope.test.ts"
+      ],
+      "forbiddenFiles": [
+        "src/mcp/tools.ts",
+        "src/cli.ts",
+        "src/index.ts",
+        "tests/packaging.test.ts",
+        "commands/**",
+        "skills/**",
+        ".claude-plugin/**"
+      ],
+      "decisionBudget": "narrow",
+      "verificationCmd": "npm run lint && npx vitest run tests/audit.test.ts tests/split-scope.test.ts",
+      "assignee": "google/gemini-4-hydrogen-high (antigravity)",
+      "isolation": "branch"
+    },
+    "durationSec": 364
+  },
+  "tier": "tier-2",
+  "tierExplicit": false,
+  "author": "google/gemini-4-hydrogen-high (antigravity)"
+}
