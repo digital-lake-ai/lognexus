@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import { extractTrailers } from "../audit/audit.js";
 import { rejectNotesReference, validateGitReference, verifyCommitish } from "../git/safe.js";
 import { resolveConfinedOutputPath } from "../telemetry/report.js";
+import { parseNoteRecords } from "./ndjson-notes.js";
 
 export const DEFAULT_NOTES_REF = "refs/notes/lognexus";
 
@@ -135,23 +136,22 @@ function parseNotePayload(note: string): {
   tier: string | null;
 } {
   const empty = { subtaskId: null, subtaskTitle: null, issueId: null, tier: null };
-  try {
-    const parsed: unknown = JSON.parse(note);
-    if (parsed === null || typeof parsed !== "object") return empty;
-    const record = parsed as {
-      issue?: { id?: unknown } | null;
-      subtask?: { id?: unknown; title?: unknown } | null;
-      tier?: unknown;
-    };
-    return {
-      subtaskId: typeof record.subtask?.id === "string" ? record.subtask.id : null,
-      subtaskTitle: typeof record.subtask?.title === "string" ? record.subtask.title : null,
-      issueId: typeof record.issue?.id === "number" ? record.issue.id : null,
-      tier: typeof record.tier === "string" ? record.tier : null,
-    };
-  } catch {
+  const parsed = parseNoteRecords<{
+    issue?: { id?: unknown } | null;
+    subtask?: { id?: unknown; title?: unknown } | null;
+    tier?: unknown;
+  }>(note);
+  if (parsed.malformedLines.length > 0 || parsed.records.length === 0) {
     return empty;
   }
+  const record = parsed.records[parsed.records.length - 1];
+  if (!record) return empty;
+  return {
+    subtaskId: typeof record.subtask?.id === "string" ? record.subtask.id : null,
+    subtaskTitle: typeof record.subtask?.title === "string" ? record.subtask.title : null,
+    issueId: typeof record.issue?.id === "number" ? record.issue.id : null,
+    tier: typeof record.tier === "string" ? record.tier : null,
+  };
 }
 
 /**
@@ -369,13 +369,10 @@ function hasDelimitedToken(haystack: string, token: string): boolean {
 
 function parseNoteExportContent(rawNote: string): Record<string, unknown> | string {
   const trimmed = rawNote.trim();
-  try {
-    const parsed: unknown = JSON.parse(trimmed);
-    if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>;
-    }
-  } catch {
-    // Plain-text or legacy notes remain trimmed strings.
+  const parsed = parseNoteRecords(rawNote);
+  if (parsed.malformedLines.length === 0) {
+    const latest = parsed.records[parsed.records.length - 1];
+    if (latest) return latest;
   }
   return trimmed;
 }
