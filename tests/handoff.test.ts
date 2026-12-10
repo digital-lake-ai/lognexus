@@ -2,7 +2,8 @@ import { execFileSync, execSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { main as runCliMain } from "../src/cli.js";
 import { attachNote } from "../src/notes/notes.js";
 import {
   AUDITOR_IDENTITY,
@@ -778,14 +779,21 @@ describe("Context Handoff Generator", () => {
       expect(mainHandoff.issue).toBeNull();
       expect(existsSync(join(mainRepo, ".lognexus", "handoff.md"))).toBe(false);
 
-      const cliOut = execFileSync(
-        process.execPath,
-        [join(process.cwd(), "dist", "cli.js"), "handoff"],
-        {
-          cwd: mainRepo,
-          encoding: "utf8",
-        },
-      );
+      const prevCwd = process.cwd();
+      const capturedLogs: string[] = [];
+      const logSpy = vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+        capturedLogs.push(args.map((a) => String(a)).join(" "));
+      });
+      let exitCode = -1;
+      try {
+        process.chdir(mainRepo);
+        exitCode = await runCliMain(["handoff"]);
+      } finally {
+        logSpy.mockRestore();
+        process.chdir(prevCwd);
+      }
+      const cliOut = capturedLogs.join("\n");
+      expect(exitCode).toBe(0);
       expect(cliOut).toContain("# LogNexus Context Handoff");
       expect(cliOut).toContain("- **Issue:** none active");
     } finally {
