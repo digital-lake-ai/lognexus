@@ -25,7 +25,7 @@ LogNexus is an open-source orchestrator and Git-backed cognitive memory layer fo
 - **Dogfooding:** We use LogNexus to build LogNexus. Every change is tracked through issues, tasks, and pull requests.
 - **Cross-Model Review:** No AI model or developer merges unreviewed changes. Code written by one model is independently reviewed by another before merge.
 - **Traceability:** Commits and PRs carry signed envelopes and provenance tags (`Authored-by:`, `Reviewed-by:`).
-- **Canonical identities:** The principal architect signs as **`Gemini 4 Neon`** (`gemini/neon` / `Orchestrator (Neon)`), **`Gemini 4 Argon`** (`gemini/argon`), or **`Gemini 4 Carbon`** (`gemini/carbon`), the co-flagship tier-1 identities, never abbreviated as `Gemini/Pro`, `Pro`, or bare `Neon`/`Carbon`/`Argon`. External master plans carry a `Planned-by:` trailer.
+- **Canonical identities:** The active co-flagship principal architects sign as **`Gemini 4 Neon`** (`gemini/neon` / `Orchestrator (Neon)`) or **`Gemini 4 Carbon`** (`gemini/carbon`), never abbreviated as `Gemini/Pro`, `Pro`, or bare `Neon`/`Carbon` (legacy **`Gemini 4 Argon`** / `gemini/argon`, shutting down `2026-12-15`, is retained strictly for historical provenance). External master plans carry a `Planned-by:` trailer.
 - **Closed-PR policy:** A merged or closed PR is never reused. Follow-up work starts from a new issue and a new scoped branch cut from `main`.
 
 ---

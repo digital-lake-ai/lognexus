@@ -82,7 +82,7 @@ const CONTRACT_FORMAT = `### Contract
 
 const TIER_TABLE = `| Tier | Role | Example models | Typical work |
 | --- | --- | --- | --- |
-| tier-1 | Reasoning, architecture, review | Claude Fable 5.2 / Opus 5.5, OpenAI GPT-6.2 Astra / GPT-6-Cyber, Gemini 4 Carbon / Argon / Neon (Gemini Pro), DeepSeek R1 / V4-Pro, Grok 4.7, GLM-5.3, Qwen4 Max | Issue decomposition, architectural decisions, review gate |
+| tier-1 | Reasoning, architecture, review | Claude Fable 5.2 / Opus 5.5, OpenAI GPT-6.2 Astra / GPT-6-Cyber, Gemini 4 Carbon / Neon (Gemini Pro), DeepSeek R1 / V4-Pro, Grok 4.7, GLM-5.3, Qwen4 Max | Issue decomposition, architectural decisions, review gate |
 | tier-2 | Large-context discovery and triage | Claude Sonnet 5.5, OpenAI GPT-6.2 Sol / GPT-6.1 Terra / Codex, Gemini 4 Hydrogen / Pro (1M), DeepSeek V3 | Repository exploration, discovery triage |
 | tier-3 | Scoped execution | Claude Haiku 5.5, OpenAI GPT-6 Luna, Gemini Flash, DeepSeek Flash, GLM-5.3-Flash, Kimi K3 | Single-contract subtasks, atomic commits |`;
 
@@ -112,7 +112,7 @@ ${issueLine}
 ${contextBlock}
 ## Rules
 
-1. Stay conversational on trivial/single-file queries (\`<= 3\` files). For deep multi-module discovery (\`> 3\` files, with or without an active issue), NEVER read \`> 3\` codebase files directly in the orchestrator; immediately auto-dispatch read-only discovery probes (zero writes) to \`tier-2\`/\`tier-3\` subagents without asking first — pin a fast \`tier-2\`/\`tier-3\` model (e.g. \`flash\`) whenever the orchestrator is \`tier-1\` (\`Neon\`/\`Carbon\`/\`Argon\`/\`Opus\`/\`Claude Fable 5.2\`/\`GPT-6.2 Astra\`), and omit \`model\` only when the coordinator itself is \`tier-2\`/\`tier-3\`.
+1. Stay conversational on trivial/single-file queries (\`<= 3\` files). For deep multi-module discovery (\`> 3\` files, with or without an active issue), NEVER read \`> 3\` codebase files directly in the orchestrator; immediately auto-dispatch read-only discovery probes (zero writes) to \`tier-2\`/\`tier-3\` subagents without asking first — pin a fast \`tier-2\`/\`tier-3\` model (e.g. \`flash\`) whenever the orchestrator is \`tier-1\` (\`Neon\`/\`Carbon\`/\`Opus\`/\`Claude Fable 5.2\`/\`GPT-6.2 Astra\`), and omit \`model\` only when the coordinator itself is \`tier-2\`/\`tier-3\`.
 2. Decompose the work into ordered subtasks, each named \`[tier-X]\` according to the model tier suited to it, with pre-delimited subagent/isolation assignments awaiting developer confirmation before executing writes. Once the developer confirms the plan, when \`orchestration: auto\` and Antigravity \`Orchestrator\` (\`swarm\` tool) are active, launch native \`swarm\` execution automatically without asking again, omitting \`model\` (\`"auto"\`) on implementation workers unless a specific model is requested.
 3. Every subtask must carry a closed delegation contract. Never leave a subtask open-ended.
 4. Subtasks must not overlap in the files they touch. If they would, split further or sequence them.

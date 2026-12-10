@@ -598,8 +598,11 @@ describe("Context Handoff Generator", () => {
     expect(reviewPrompt).toContain("Token Hygiene");
     expect(reviewPrompt).toContain("npx lognexus note fetch origin");
     expect(reviewPrompt).not.toContain("--force");
+    const auditedShaGuard = `[ -n "$${"{AUDITED_SHA:-}"}" ]`;
     expect(reviewPrompt).toContain('AUDITED_SHA="$(git rev-parse HEAD)"');
     expect(reviewPrompt).toContain('PR_BODY_FILE="$(mktemp)"');
+    expect(reviewPrompt).toContain('[ -s "$PR_BODY_FILE" ]');
+    expect(reviewPrompt).not.toContain(auditedShaGuard);
     expect(reviewPrompt).not.toContain("/tmp/pr-body.md");
     expect(reviewPrompt).toContain('rm -f "$PR_BODY_FILE"');
     expect(reviewPrompt).toContain("npx lognexus status");
@@ -622,12 +625,14 @@ describe("Context Handoff Generator", () => {
   it('supports 40-hex explicit headSha override and falls back to "$AUDITED_SHA" when short, unavailable, or invalid', () => {
     seedState();
     const handoff = generateContextHandoff(tempDir);
+    const auditedShaGuard = `[ -n "$${"{AUDITED_SHA:-}"}" ]`;
 
     const explicitPrompt = renderReviewDispatchPrompt(handoff, {
       prNumber: 111,
       reviewer: "anthropic/claude-opus-5-5 (claude-desktop)",
       headSha: "5ab97fe6b3342ad9c05d506e58c9f96b61e8f0c9",
     });
+    expect(explicitPrompt).not.toContain(auditedShaGuard);
     expect(explicitPrompt).toContain(
       "gh pr merge 111 --merge --delete-branch --match-head-commit 5ab97fe6b3342ad9c05d506e58c9f96b61e8f0c9",
     );
@@ -640,6 +645,7 @@ describe("Context Handoff Generator", () => {
         headSha: "5ab97fe",
       },
     );
+    expect(shortShaPrompt).toContain(auditedShaGuard);
     expect(shortShaPrompt).toContain(
       'gh pr merge 111 --merge --delete-branch --match-head-commit "$AUDITED_SHA"',
     );
@@ -649,6 +655,7 @@ describe("Context Handoff Generator", () => {
       { ...handoff, headSha: null },
       { prNumber: 111, reviewer: "anthropic/claude-opus-5-5 (claude-desktop)" },
     );
+    expect(unavailablePrompt).toContain(auditedShaGuard);
     expect(unavailablePrompt).toContain(
       'gh pr merge 111 --merge --delete-branch --match-head-commit "$AUDITED_SHA"',
     );
@@ -659,6 +666,7 @@ describe("Context Handoff Generator", () => {
       reviewer: "anthropic/claude-opus-5-5 (claude-desktop)",
       headSha: "not-a-sha; rm -rf /",
     });
+    expect(invalidOverridePrompt).toContain(auditedShaGuard);
     expect(invalidOverridePrompt).toContain(
       'gh pr merge 111 --merge --delete-branch --match-head-commit "$AUDITED_SHA"',
     );

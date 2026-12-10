@@ -480,7 +480,7 @@ export function extractModelFamilyCategory(identityStr: string | null | undefine
     trimmed.includes("antigravity") &&
     (trimmed.includes("lead") || trimmed.includes("orchestrator") || trimmed.includes("architect"))
   ) {
-    return "gemini/argon";
+    return "gemini/carbon";
   }
 
   // Well-known model family heuristics
