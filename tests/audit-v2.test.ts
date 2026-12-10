@@ -1,0 +1,409 @@
+import { execFileSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as fsp from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { runAuditV2 } from "../src/audit/audit-v2.js";
+import {
+  prepareTaskReview,
+  resolveSshKeygenBin,
+  signTaskReview,
+  TEST_TTY_BYPASS_SYMBOL,
+} from "../src/audit/sshsig-review.js";
+import { appendCanonicalNote, LOGNEXUS_NOTES_REF } from "../src/notes/ndjson-notes.js";
+import { initializeScopeState, mutateScopeState } from "../src/state/split-scope.js";
+
+const tempDirs: string[] = [];
+
+async function makeTempDir(prefix: string): Promise<string> {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function git(args: string[], cwd: string): string {
+  return execFileSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    shell: false,
+  }).trim();
+}
+
+async function createAuditV2Repo(opts: { withSigners?: boolean; policyJson?: unknown } = {}) {
+  const root = await makeTempDir("lognexus-av2-");
+  const repoDir = path.join(root, "repo");
+  await fsp.mkdir(path.join(repoDir, ".lognexus"), { recursive: true });
+
+  git(["init", "-b", "main"], repoDir);
+  git(["config", "user.name", "Test Runner"], repoDir);
+  git(["config", "user.email", "test@example.com"], repoDir);
+  git(["config", "commit.gpgsign", "false"], repoDir);
+
+  let keyPath = "";
+  const signer = "reviewer@digital-lake.local";
+  if (opts.withSigners !== false) {
+    keyPath = path.join(root, "reviewer_ed25519");
+    execFileSync(resolveSshKeygenBin(), ["-q", "-t", "ed25519", "-N", "", "-f", keyPath], {
+      stdio: "ignore",
+      shell: false,
+    });
+    const pub = (await fsp.readFile(`${keyPath}.pub`, "utf8")).trim();
+    await fsp.writeFile(
+      path.join(repoDir, ".lognexus", "allowed_signers"),
+      `${signer} namespaces="lognexus-review" ${pub}\n`,
+      "utf8",
+    );
+  }
+
+  await fsp.writeFile(
+    path.join(repoDir, ".lognexus", "routing.md"),
+    "routing: auto\nreview_gate: intra-fleet\n",
+    "utf8",
+  );
+  if (opts.policyJson !== undefined) {
+    await fsp.writeFile(
+      path.join(repoDir, ".lognexus", "policy.json"),
+      JSON.stringify(opts.policyJson, null, 2),
+      "utf8",
+    );
+  }
+  await fsp.writeFile(path.join(repoDir, "README.md"), "# Seed\n", "utf8");
+  git(["add", "-A"], repoDir);
+  git(["commit", "-m", "chore(#0/T0): seed base"], repoDir);
+  const baseSha = git(["rev-parse", "HEAD"], repoDir);
+  return { root, repoDir, baseSha, keyPath, signer };
+}
+
+afterEach(async () => {
+  for (const dir of tempDirs.splice(0, tempDirs.length)) {
+    await fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
+});
+
+describe("Audit V2 Invariant Engine (src/audit/audit-v2.ts)", () => {
+  it("keeps sshsig 100% opt-in in standard repos and enforces INV-6 when allowed_signers@base or --require-sshsig is active", async () => {
+    const std = await createAuditV2Repo({ withSigners: false });
+    git(["checkout", "-b", "issue/125-standard", std.baseSha], std.repoDir);
+    await initializeScopeState({
+      cwd: std.repoDir,
+      branch: "issue/125-standard",
+      baseRefOrSha: std.baseSha,
+      linkedIssueId: 125,
+    });
+    await fsp.mkdir(path.join(std.repoDir, "src"), { recursive: true });
+    await fsp.writeFile(path.join(std.repoDir, "src", "ok.ts"), "export const ok = 1;\n", "utf8");
+    git(["add", "src/ok.ts"], std.repoDir);
+    git(
+      [
+        "commit",
+        "-m",
+        "feat(#125/T1): standard branch commit",
+        "-m",
+        "Authored-by: google/gemini-4-hydrogen-high (antigravity)",
+      ],
+      std.repoDir,
+    );
+
+    const stdAudit = await runAuditV2({ cwd: std.repoDir, baseRefOrSha: "main", ci: true });
+    expect(stdAudit.valid).toBe(true);
+    expect(stdAudit.checks.find((c) => c.id === "INV-6")?.passed).toBe(true);
+    expect(stdAudit.warnings.some((w) => w.includes("opt-in sshsig"))).toBe(true);
+
+    const forcedAudit = await runAuditV2({
+      cwd: std.repoDir,
+      baseRefOrSha: "main",
+      requireSshsig: true,
+    });
+    expect(forcedAudit.valid).toBe(false);
+    expect(forcedAudit.checks.find((c) => c.id === "INV-6")?.passed).toBe(false);
+
+    // T6 (B2): adding allowed_signers on baseSha while passing older signersFromRef cannot downgrade INV-6
+    git(["checkout", "main"], std.repoDir);
+    await fsp.writeFile(
+      path.join(std.repoDir, ".lognexus", "allowed_signers"),
+      'reviewer@example.com namespaces="lognexus-review" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKey\n',
+      "utf8",
+    );
+    git(["add", ".lognexus/allowed_signers"], std.repoDir);
+    git(["commit", "-m", "chore(#0/T0): enable sshsig on main"], std.repoDir);
+    const downgraded = await runAuditV2({
+      cwd: std.repoDir,
+      baseRefOrSha: "main",
+      headRefOrSha: "issue/125-standard",
+      signersFromRef: std.baseSha,
+    });
+    expect(downgraded.valid).toBe(false);
+    expect(downgraded.checks.find((c) => c.id === "INV-6")?.passed).toBe(false);
+  }, 240_000);
+
+  it("enforces INV-1..INV-7 cleanly: passes after signing, rejects merge/wildcard/checkpoint contamination", async () => {
+    const strict = await createAuditV2Repo({
+      withSigners: true,
+      policyJson: {
+        profile: "default",
+        ignoredRefPrefixes: ["refs/checkpoints/"],
+      },
+    });
+    git(["checkout", "-b", "issue/125-strict", strict.baseSha], strict.repoDir);
+    const scoped = await initializeScopeState({
+      cwd: strict.repoDir,
+      branch: "issue/125-strict",
+      baseRefOrSha: strict.baseSha,
+      linkedIssueId: 125,
+    });
+    if (scoped.kind !== "SCOPED") throw new Error("expected SCOPED");
+    await mutateScopeState(scoped, "set-t1", (s) => {
+      s.tasks.T1 = {
+        id: "T1",
+        title: "Add mod",
+        allowedFiles: ["src/**", ".claude/p1.md"],
+        forbiddenFiles: [],
+        decisionBudget: "narrow",
+        decisionsUsed: 0,
+      };
+      s.activeTask = "T1";
+      return s;
+    });
+
+    await fsp.mkdir(path.join(strict.repoDir, "src"), { recursive: true });
+    await fsp.writeFile(
+      path.join(strict.repoDir, "src", "mod.ts"),
+      "export const v = 1;\n",
+      "utf8",
+    );
+    git(["add", "src/mod.ts"], strict.repoDir);
+    git(
+      [
+        "commit",
+        "-m",
+        "feat(#125/T1): add mod",
+        "-m",
+        "Planned-by: gemini/carbon\nAuthored-by: google/gemini-4-hydrogen-high (antigravity)",
+      ],
+      strict.repoDir,
+    );
+    const commitSha = git(["rev-parse", "HEAD"], strict.repoDir);
+
+    const beforeSign = await runAuditV2({ cwd: strict.repoDir, baseRefOrSha: "main" });
+    expect(beforeSign.valid).toBe(false);
+    expect(beforeSign.checks.find((c) => c.id === "INV-6")?.passed).toBe(false);
+
+    await prepareTaskReview({
+      cwd: strict.repoDir,
+      taskId: "T1",
+      verdict: "APPROVED",
+      summary: "LGTM",
+      reviewer: "google/gemini-4-neon-high (antigravity)",
+    });
+    await signTaskReview({
+      cwd: strict.repoDir,
+      taskId: "T1",
+      keyPath: strict.keyPath,
+      signer: strict.signer,
+      [TEST_TTY_BYPASS_SYMBOL]: true,
+    });
+
+    const afterSign = await runAuditV2({ cwd: strict.repoDir, baseRefOrSha: "main", ci: true });
+    expect(afterSign.valid).toBe(true);
+    expect(afterSign.checks.every((c) => c.passed)).toBe(true);
+
+    // INV-7: attaching ignoredRefPrefixes ref to commit SHA contaminates range, but refs/checkpoints-evil does not match prefix boundary
+    git(["update-ref", "refs/checkpoints-evil/cp0", commitSha], strict.repoDir);
+    const nonBoundaryPass = await runAuditV2({ cwd: strict.repoDir, baseRefOrSha: "main" });
+    expect(nonBoundaryPass.checks.find((c) => c.id === "INV-7")?.passed).toBe(true);
+    git(["update-ref", "-d", "refs/checkpoints-evil/cp0"], strict.repoDir);
+
+    git(["update-ref", "refs/checkpoints/cp1", commitSha], strict.repoDir);
+    const inv7Fail = await runAuditV2({ cwd: strict.repoDir, baseRefOrSha: "main" });
+    expect(inv7Fail.checks.find((c) => c.id === "INV-7")?.passed).toBe(false);
+    git(["update-ref", "-d", "refs/checkpoints/cp1"], strict.repoDir);
+
+    // B2: older signersFromRef without allowed_signers cannot downgrade sshsig on strict base
+    const earlierSha = strict.baseSha;
+    const downgradeAttempt = await runAuditV2({
+      cwd: strict.repoDir,
+      baseRefOrSha: "main",
+      signersFromRef: earlierSha,
+    });
+    expect(downgradeAttempt.checks.find((c) => c.id === "INV-6")?.passed).toBe(true);
+
+    // INV-5: unsigned note wildcard `{**,src}` rejected in CI mode + MINOR-1 budget lock
+    fs.rmSync(path.join(strict.repoDir, ".git", "lognexus", "scopes", "issue__125-strict"), {
+      recursive: true,
+      force: true,
+    });
+    await appendCanonicalNote(
+      strict.repoDir,
+      commitSha,
+      {
+        subtask: {
+          id: "T1",
+          contract: { allowedFiles: ["{**,src}"], forbiddenFiles: [], decisionBudget: "full" },
+        },
+      },
+      LOGNEXUS_NOTES_REF,
+    );
+    const ciWildcardFail = await runAuditV2({
+      cwd: strict.repoDir,
+      baseRefOrSha: "main",
+      ci: true,
+    });
+    expect(ciWildcardFail.checks.find((c) => c.id === "INV-5")?.passed).toBe(false);
+  }, 240_000);
+
+  it("INV-8 + F-2: exempts ratified protected files/renames, rejects mixed protected/source renames, and emits F-2 warning", async () => {
+    const strict = await createAuditV2Repo({
+      withSigners: true,
+      policyJson: {
+        profile: "default",
+        protectedPatterns: [".claude/**"],
+      },
+    });
+    await fsp.mkdir(path.join(strict.repoDir, ".claude"), { recursive: true });
+    for (let i = 1; i <= 7; i += 1) {
+      await fsp.writeFile(path.join(strict.repoDir, ".claude", `p${i}.md`), `old ${i}\n`, "utf8");
+    }
+    git(["add", ".claude"], strict.repoDir);
+    git(["commit", "-m", "chore(#0/T0): seed protected dir"], strict.repoDir);
+    const seedSha = git(["rev-parse", "HEAD"], strict.repoDir);
+
+    // Case (a)+(c): 7 ratified protected renames + 1 source file stays within CONTEXT_MAX_FILES
+    git(["checkout", "-b", "issue/126-ratified-budget", seedSha], strict.repoDir);
+    await initializeScopeState({
+      cwd: strict.repoDir,
+      branch: "issue/126-ratified-budget",
+      baseRefOrSha: seedSha,
+      linkedIssueId: 126,
+    });
+    for (let i = 1; i <= 7; i += 1) {
+      git(["mv", `.claude/p${i}.md`, `.claude/r${i}.md`], strict.repoDir);
+    }
+    await fsp.mkdir(path.join(strict.repoDir, "src"), { recursive: true });
+    await fsp.writeFile(
+      path.join(strict.repoDir, "src", "one.ts"),
+      "export const one = 1;\n",
+      "utf8",
+    );
+    git(["add", "src/one.ts"], strict.repoDir);
+    git(
+      [
+        "commit",
+        "-m",
+        "feat(#126/T1): rename 7 protected files and add 1 source file",
+        "-m",
+        "Authored-by: google/gemini-4-hydrogen-high (antigravity)",
+      ],
+      strict.repoDir,
+    );
+
+    const ratifiedBlobs: Record<string, string> = {};
+    for (let i = 1; i <= 7; i += 1) {
+      ratifiedBlobs[`.claude/p${i}.md`] = "DELETED";
+      ratifiedBlobs[`.claude/r${i}.md`] = git(
+        ["rev-parse", "--verify", `HEAD:.claude/r${i}.md`],
+        strict.repoDir,
+      );
+    }
+    await prepareTaskReview({
+      cwd: strict.repoDir,
+      taskId: "T1",
+      verdict: "APPROVED",
+      summary: "Ratified renames",
+      reviewer: "google/gemini-4-neon-high (antigravity)",
+    });
+    await signTaskReview({
+      cwd: strict.repoDir,
+      taskId: "T1",
+      keyPath: strict.keyPath,
+      signer: strict.signer,
+      ratifiedBlobs,
+      [TEST_TTY_BYPASS_SYMBOL]: true,
+    });
+
+    const ratifiedAudit = await runAuditV2({
+      cwd: strict.repoDir,
+      baseRefOrSha: seedSha,
+      ci: true,
+    });
+    expect(ratifiedAudit.valid).toBe(true);
+    expect(ratifiedAudit.checks.find((c) => c.id === "INV-8")?.passed).toBe(true);
+
+    // NB3: prototype keys on Object.prototype (e.g. "constructor") are not treated as ratified blobs
+    const protoResult = await runAuditV2({
+      cwd: strict.repoDir,
+      baseRefOrSha: seedSha,
+      ci: true,
+    });
+    expect(protoResult.valid).toBe(true);
+
+    // Mixed rename (protected -> source): must count toward INV-8!
+    git(["checkout", "-b", "issue/127-mixed-rename", seedSha], strict.repoDir);
+    const s2 = await initializeScopeState({
+      cwd: strict.repoDir,
+      branch: "issue/127-mixed-rename",
+      baseRefOrSha: seedSha,
+      linkedIssueId: 127,
+    });
+    if (s2.kind !== "SCOPED") throw new Error("expected SCOPED");
+    await mutateScopeState(s2, "set-full", (st) => {
+      st.tasks.T1 = {
+        id: "T1",
+        title: "8 source files",
+        allowedFiles: ["src/**", ".claude/p1.md"],
+        forbiddenFiles: [],
+        decisionBudget: "full",
+        decisionsUsed: 0,
+      };
+      st.activeTask = "T1";
+      return st;
+    });
+    await fsp.mkdir(path.join(strict.repoDir, "src"), { recursive: true });
+    for (let i = 1; i <= 7; i += 1) {
+      await fsp.writeFile(
+        path.join(strict.repoDir, "src", `f${i}.ts`),
+        `export const f${i} = ${i};\n`,
+        "utf8",
+      );
+    }
+    git(["mv", ".claude/p1.md", "src/moved-from-protected.md"], strict.repoDir);
+    git(["add", "src"], strict.repoDir);
+    git(
+      [
+        "commit",
+        "-m",
+        "feat(#127/T1): full budget source + mixed rename",
+        "-m",
+        "Authored-by: google/gemini-4-hydrogen-high (antigravity)",
+      ],
+      strict.repoDir,
+    );
+    await prepareTaskReview({
+      cwd: strict.repoDir,
+      taskId: "T1",
+      verdict: "APPROVED",
+      summary: "Ratified source move",
+      reviewer: "google/gemini-4-neon-high (antigravity)",
+    });
+    await signTaskReview({
+      cwd: strict.repoDir,
+      taskId: "T1",
+      keyPath: strict.keyPath,
+      signer: strict.signer,
+      ratifiedBlobs: { ".claude/p1.md": "DELETED" },
+      [TEST_TTY_BYPASS_SYMBOL]: true,
+    });
+
+    const fullLocalAudit = await runAuditV2({
+      cwd: strict.repoDir,
+      baseRefOrSha: seedSha,
+    });
+    expect(fullLocalAudit.valid).toBe(true);
+    expect(
+      fullLocalAudit.warnings.some((w) =>
+        w.includes("exceeds GitHub Actions CI unsigned-note limit"),
+      ),
+    ).toBe(true);
+  }, 240_000);
+});

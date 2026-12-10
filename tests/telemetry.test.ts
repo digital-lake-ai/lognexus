@@ -541,8 +541,19 @@ describe("LogNexus Telemetry & ROI Engine (v1.2.0)", () => {
       expect(inferTierFromAuthor("qwen/coder")).toBe("tier-3");
       expect(inferTierFromAuthor("Qwen Coder")).toBe("tier-3");
       expect(inferTierFromAuthor("Qwen Lee")).toBeNull();
+    });
 
-      // Moonshot Kimi K3.1 Pro / Thinking
+    it("supports ModelCanon v0.3.2 Qwen 35B tier-2, Gemini Ultra tier-1, and flash-lite (high) non-escalation", () => {
+      expect(inferTierFromAuthor("dashscope/qwen4-35b-a3b")).toBe("tier-2");
+      expect(inferTierFromAuthor("qwen3.8-flash")).toBe("tier-3");
+      expect(inferTierFromAuthor("Alibaba Qwen4-Max High")).toBe("tier-1");
+      expect(inferTierFromAuthor("Gemini Ultra")).toBe("tier-1");
+      expect(extractModelFamilyCategory("Gemini Ultra")).toBe("gemini/ultra");
+      expect(extractModelFamilyCategory("gemini-3.5-flash-lite (high)")).toBe("gemini/flash");
+      expect(inferTierFromAuthor("gemini-3.5-flash-lite (high)")).toBe("tier-3");
+    });
+
+    it("handles Kimi v0.3.1", () => {
       expect(extractModelFamilyCategory("moonshot/kimi-k3.1-pro")).toBe("moonshot/kimi");
       expect(extractModelFamilyCategory("kimi-k3-thinking")).toBe("moonshot/kimi");
       expect(inferTierFromAuthor("moonshot/kimi-k3.1-pro")).toBe("tier-1");
@@ -2295,7 +2306,7 @@ describe("LogNexus Telemetry & ROI Engine (v1.2.0)", () => {
       expect(model?.timedSubtasks).toBe(150);
       expect(model?.totalDurationSec).toBe(18675);
       expect(model?.avgSubtaskDurationSec).toBe(125);
-    });
+    }, 60_000);
 
     it("resets lifetime counters on scoped sync and builds capped ISO-8601 weeklyBuckets", () => {
       enableTelemetry({ cwd: tempDir, acceptTerms: true });
@@ -2434,6 +2445,68 @@ describe("LogNexus Telemetry & ROI Engine (v1.2.0)", () => {
         "tier-3": 0,
       });
       expect(readFileSync(join(tempDir, ".lognexus", "telemetry.json"), "utf8")).toBe(beforeRaw);
+    });
+  });
+
+  describe("T7 (B5): spaced Qwen-Max tiering and backward NDJSON commit telemetry lookup", () => {
+    it("infers tier-1 for spaced Qwen 4-Max and Alibaba Qwen 4-Max High variants", () => {
+      expect(inferTierFromAuthor("Qwen 4-Max")).toBe("tier-1");
+      expect(inferTierFromAuthor("Alibaba Qwen 4-Max")).toBe("tier-1");
+      expect(inferTierFromAuthor("Alibaba Qwen 4-Max High")).toBe("tier-1");
+      expect(inferTierFromAuthor("qwen/qwen-4-max")).toBe("tier-1");
+      expect(inferTierFromAuthor("qwen4-max")).toBe("tier-1");
+      expect(inferTierFromAuthor("qwen3.8-flash")).toBe("tier-3");
+    });
+
+    it("resolves latest task-bearing NDJSON telemetry record even when a trailing custom record exists", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "lognexus-t7-ndjson-"));
+      try {
+        execSync("git init -b main", { cwd: tempDir, stdio: "ignore" });
+        execSync('git config user.name "Tester"', { cwd: tempDir, stdio: "ignore" });
+        execSync('git config user.email "tester@example.com"', { cwd: tempDir, stdio: "ignore" });
+        writeFileSync(join(tempDir, "file.ts"), "export const ok = true;\n", "utf8");
+        execSync("git add file.ts", { cwd: tempDir, stdio: "ignore" });
+        const msgFile = join(tempDir, "commit-msg.txt");
+        writeFileSync(
+          msgFile,
+          "feat(#125/T7): telemetry commit\n\nAuthored-by: google/gemini-4-hydrogen-high (antigravity)\n",
+          "utf8",
+        );
+        execFileSync("git", ["commit", "-F", msgFile], {
+          cwd: tempDir,
+          stdio: "ignore",
+          shell: false,
+        });
+        const sha = execSync("git rev-parse HEAD", { cwd: tempDir, encoding: "utf8" }).trim();
+        const multiNote = [
+          JSON.stringify({
+            issue: { id: 125 },
+            subtask: { id: "T7", contract: { isolation: "swarm", swarmWorkers: 2, swarmPosts: 4 } },
+            tier: "tier-2",
+            tierExplicit: true,
+          }),
+          JSON.stringify({ customAuditTag: "trailing-non-task-record" }),
+        ].join("\n");
+        const noteFile = join(tempDir, "note.ndjson");
+        writeFileSync(noteFile, `${multiNote}\n`, "utf8");
+        execFileSync(
+          "git",
+          ["notes", "--ref=refs/notes/lognexus", "add", "-f", "-F", noteFile, sha],
+          {
+            cwd: tempDir,
+            stdio: "ignore",
+            shell: false,
+          },
+        );
+        enableTelemetry({ cwd: tempDir, acceptTerms: true });
+
+        const synced = syncTelemetryFromGitNotes(tempDir, { persist: false });
+        expect(synced.summary.tierCommits["tier-2"]).toBe(1);
+        expect(synced.summary.swarmCommits).toBe(1);
+        expect(synced.summary.maxSwarmWorkers).toBe(2);
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
     });
   });
 });

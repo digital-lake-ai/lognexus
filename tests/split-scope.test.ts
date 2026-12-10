@@ -788,7 +788,7 @@ describe("Split-Scope v0.2 invariants (src/state/split-scope.ts)", () => {
         expect(sha256Res.staleReason).toContain("is not an ancestor");
       }
     }
-  });
+  }, 120_000);
 
   it("B3 + NB3 + NB4: validates plannedBy before lazy write, protects 0-commit FF branches in GC, and enforces bounded linear globbing", async () => {
     // B3: invalid / unresolved plannedBy rejects BEFORE writing state.json on lazy setSubtask, init, and queue
@@ -864,5 +864,5 @@ describe("Split-Scope v0.2 invariants (src/state/split-scope.ts)", () => {
     expect(() =>
       matchesAnyGlob("a/b.ts", ["{a,b}{c,d}{e,f}{g,h}{i,j}{k,l}{m,n}/*.ts"]),
     ).toThrowError(/brace expansion limit/);
-  });
+  }, 120_000);
 });

@@ -1,9 +1,12 @@
 import { execFileSync } from "node:child_process";
+import { execGitSafe } from "../git/git-safe.js";
 import { rejectNotesReference, validateGitReference } from "../git/safe.js";
+import { parseNoteRecords } from "../notes/ndjson-notes.js";
 import { getNote } from "../notes/notes.js";
 import {
   type EffectiveReviewGateMode,
   parseRoutingConfigContent,
+  type ReviewGateMode as RoutingReviewGateMode,
   resolveRoutingProfile,
 } from "../routing/profile.js";
 import { inferTierFromAuthor, isGovernanceOrConfigSurface } from "../telemetry/detector.js";
@@ -215,7 +218,39 @@ const UNRESOLVED_MODIFIER_TOKENS = new Set([
   "vscode",
   "vs",
   "4",
+  "4.0",
+  "3",
+  "3.0",
+  "3.1",
+  "3.5",
+  "3.8",
+  "2",
+  "2.0",
+  "2.5",
+  "1.5",
+  "preview",
+  "cursor",
+  "windsurf",
+  "zed",
+  "roo",
+  "aider",
+  "copilot",
+  "codex",
 ]);
+
+function isAsciiDigit(code: number): boolean {
+  return code >= 48 && code <= 57;
+}
+
+function hasIdentityControlChars(raw: string): boolean {
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code < 32 || code === 127) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function tokenizeIdentityAlphaNum(raw: string): string[] {
   const lower = raw.toLowerCase();
@@ -223,8 +258,15 @@ function tokenizeIdentityAlphaNum(raw: string): string[] {
   let start = -1;
   for (let i = 0; i < lower.length; i += 1) {
     const code = lower.charCodeAt(i);
-    const isAlphaNum = (code >= 97 && code <= 122) || (code >= 48 && code <= 57);
-    if (isAlphaNum) {
+    const isAlphaNum = (code >= 97 && code <= 122) || isAsciiDigit(code);
+    const isInternalNumericDot =
+      code === 46 &&
+      start !== -1 &&
+      i > 0 &&
+      i + 1 < lower.length &&
+      isAsciiDigit(lower.charCodeAt(i - 1)) &&
+      isAsciiDigit(lower.charCodeAt(i + 1));
+    if (isAlphaNum || isInternalNumericDot) {
       if (start === -1) start = i;
     } else if (start !== -1) {
       tokens.push(lower.slice(start, i));
@@ -246,6 +288,7 @@ function tokenizeIdentityAlphaNum(raw: string): string[] {
  */
 export function isInvalidPlaceholderIdentity(raw?: string | null): boolean {
   if (raw == null) return false;
+  if (hasIdentityControlChars(raw)) return true;
   let current = raw.trim().toLowerCase();
   if (current === "") return false;
   if (current.includes("<") || current.includes(">")) {
@@ -327,6 +370,9 @@ const PROVIDER_ALIASES: ReadonlyArray<readonly [readonly string[], string]> = [
   [["anthropic/"], "claude"],
   [["codex/"], "openai"],
 ];
+const ALIBABA_PREFIXES = ["alibaba/", "dashscope/", "alibaba-", "dashscope-"] as const;
+const NON_QWEN_HOSTED_MODEL_REGEX =
+  /^(?:deepseek(?:[/-]|$)|glm-|zai(?:[/-]|$)|z\.ai(?:[/-]|$)|z-ai(?:[/-]|$)|kimi(?:[/-]|$)|moonshot(?:[/-]|$)|claude(?:[/-]|$)|anthropic(?:[/-]|$)|fable(?:[/-]|$)|mythos(?:[/-]|$)|openai(?:[/-]|$)|gpt-|o[134](?:[/-]|$)|codex(?:[/-]|$)|gemini(?:[/-]|$)|google(?:[/-]|$)|vertex(?:ai)?(?:[/-]|$)|grok-|xai(?:[/-]|$)|x-ai(?:[/-]|$))/;
 
 function isAsciiDigits(value: string): boolean {
   if (value.length === 0) return false;
@@ -352,7 +398,7 @@ function shouldSkipEffortSuffix(slug: string, suffix: string): boolean {
     slug.startsWith("qwen/") ||
     slug.startsWith("qwen-") ||
     slug.includes("/qwen-") ||
-    /(?:^|\/)qwen[0-9.]*-max$/.test(slug) ||
+    /(?:^|[/-])qwen(?:-[0-9.]+|[0-9.]*)-max$/.test(slug) ||
     slug.endsWith("-codex-max")
   );
 }
@@ -406,6 +452,19 @@ function stripCanonicalDecorations(collapsed: string): string {
     slug = slug.slice(0, -suffix.length);
   }
 
+  for (const prefix of ALIBABA_PREFIXES) {
+    if (!slug.startsWith(prefix)) continue;
+    const rest = slug.slice(prefix.length);
+    const isHostedThirdParty =
+      (rest.includes("/") && !rest.startsWith("qwen/")) || NON_QWEN_HOSTED_MODEL_REGEX.test(rest);
+    if (isHostedThirdParty) {
+      slug = rest;
+    } else {
+      slug = rest.startsWith("qwen/") ? rest : `qwen/${rest}`;
+    }
+    break;
+  }
+
   for (const [prefixes, target] of PROVIDER_ALIASES) {
     const prefix = prefixes.find((p) => slug.startsWith(p));
     if (!prefix) continue;
@@ -431,6 +490,17 @@ function stripCanonicalDecorations(collapsed: string): string {
   else if (slug.startsWith("z-ai-")) slug = `zai/${slug.slice("z-ai-".length)}`;
   else if (slug.startsWith("zai-")) slug = `zai/${slug.slice("zai-".length)}`;
   if (slug.startsWith("glm-")) slug = `zai/${slug}`;
+  if (slug.startsWith("moonshot/")) {
+    const rest = slug.slice("moonshot/".length);
+    if (rest.startsWith("kimi/")) slug = rest;
+    else if (rest.startsWith("kimi-")) slug = `kimi/${rest.slice("kimi-".length)}`;
+    else slug = `kimi/${rest}`;
+  } else if (slug.startsWith("moonshot-")) {
+    const rest = slug.slice("moonshot-".length);
+    slug = rest.startsWith("kimi-") ? `kimi/${rest.slice("kimi-".length)}` : `kimi/${rest}`;
+  } else if (slug.startsWith("kimi-")) {
+    slug = `kimi/${slug.slice("kimi-".length)}`;
+  }
   if (slug.startsWith("deepseek-")) slug = `deepseek/${slug.slice("deepseek-".length)}`;
   if (/^qwen(?:[-0-9.]|$)/.test(slug)) slug = `qwen/${slug}`;
   if (slug === "fable" || slug.startsWith("fable-")) slug = `claude/${slug}`;
@@ -447,15 +517,35 @@ function stripCanonicalDecorations(collapsed: string): string {
   ) {
     slug = `openai/${slug}`;
   }
+  if (slug.startsWith("antigravity/gemini-")) {
+    slug = `gemini/${slug.slice("antigravity/gemini-".length)}`;
+  } else if (slug.startsWith("agy/gemini-")) {
+    slug = `gemini/${slug.slice("agy/gemini-".length)}`;
+  }
+  if (slug.startsWith("gemini/gemini-")) slug = `gemini/${slug.slice("gemini/gemini-".length)}`;
+  else if (slug.startsWith("claude/claude-"))
+    slug = `claude/${slug.slice("claude/claude-".length)}`;
+  else if (slug.startsWith("openai/openai-"))
+    slug = `openai/${slug.slice("openai/openai-".length)}`;
+  else if (slug.startsWith("deepseek/deepseek-")) {
+    slug = `deepseek/${slug.slice("deepseek/deepseek-".length)}`;
+  }
   slug = normalizeProviderDashVersions(slug);
   return slug;
 }
 
 function canonicalBasename(slug: string): string {
+  let base = slug;
   for (const prefix of ["gemini/", "gemini-", "antigravity/", "antigravity-", "agy/", "agy-"]) {
-    if (slug.startsWith(prefix)) return slug.slice(prefix.length);
+    if (base.startsWith(prefix)) {
+      base = base.slice(prefix.length);
+      break;
+    }
   }
-  return slug;
+  if (base.startsWith("gemini-") || base.startsWith("gemini/")) {
+    base = base.slice(7);
+  }
+  return base;
 }
 
 /**
@@ -491,10 +581,18 @@ const CANONICAL_FLAGSHIP_BASENAMES = new Map<string, string>([
   ["pro-orchestrator-neon", "gemini/neon"],
   ["4-hydrogen", "gemini/hydrogen"],
   ["hydrogen", "gemini/hydrogen"],
+  ["4-live", "gemini/4-live"],
+  ["ultra", "gemini/ultra"],
+  ["4-ultra", "gemini/ultra"],
   ["flash-worker-agy", "gemini/flash-worker-agy"],
 ]);
 
-const TIER1_GEMINI_FAMILIES = new Set(["gemini/carbon", "gemini/neon", "gemini/argon"]);
+const TIER1_GEMINI_FAMILIES = new Set([
+  "gemini/carbon",
+  "gemini/neon",
+  "gemini/argon",
+  "gemini/ultra",
+]);
 
 function resolveAmbiguousCollision(
   firstRaw: string,
@@ -513,7 +611,7 @@ function resolveAmbiguousCollision(
 }
 
 function parseIdentityInternal(value: string | null, depth: number): Identity | null {
-  if (value === null) return null;
+  if (value === null || hasIdentityControlChars(value)) return null;
 
   const trimmedValue = value.trim();
   if (trimmedValue === "") return null;
@@ -722,6 +820,62 @@ export function checkReviewGate(
   return { violated: false, severity: mode === "advisory" ? "warn" : "error" };
 }
 
+export type ObservedReviewPairing = "cross-vendor" | "intra-fleet" | "same-family";
+
+/** Parses configured (`auto` preserved) and enforced (`auto -> intra-fleet`) `review_gate` from `.lognexus/routing.md`. */
+export function parseRoutingGatePolicy(raw: string | null | undefined): {
+  configuredGate: RoutingReviewGateMode;
+  enforcedGate: EffectiveReviewGateMode;
+} {
+  if (!raw) return { configuredGate: "intra-fleet", enforcedGate: "intra-fleet" };
+  const parsed = parseRoutingConfigContent(raw);
+  const configuredGate = parsed.configuredReviewGate;
+  const enforcedGate = configuredGate === "auto" ? "intra-fleet" : configuredGate;
+  return { configuredGate, enforcedGate };
+}
+
+/** Reads `configuredGate` and `enforcedGate` strictly from an immutable Git ref/SHA (never from worktree). */
+export function resolveEnforcedGateFromRef(
+  worktreeRoot: string,
+  refOrSha: string,
+  override?: EffectiveReviewGateMode,
+): { configuredGate: RoutingReviewGateMode; enforcedGate: EffectiveReviewGateMode } {
+  if (override) return { configuredGate: override, enforcedGate: override };
+  const safeRef = validateGitReference(refOrSha);
+  const shown = execGitSafe(["show", `${safeRef}:.lognexus/routing.md`], {
+    cwd: worktreeRoot,
+    allowNonZero: true,
+  });
+  return shown.exitCode === 0
+    ? parseRoutingGatePolicy(shown.stdout)
+    : { configuredGate: "intra-fleet", enforcedGate: "intra-fleet" };
+}
+
+/**
+ * Classifies observed reviewer/author pairing across a range via `checkReviewGate`,
+ * returning the weakest relationship (`same-family` < `intra-fleet` < `cross-vendor`).
+ */
+export function classifyReviewPairing(
+  authorIdentities: readonly string[],
+  reviewerIdentity: string,
+): ObservedReviewPairing {
+  const cleanedAuthors = authorIdentities
+    .map((a) => a.trim())
+    .filter((a) => a.length > 0 && !isInvalidPlaceholderIdentity(a));
+  if (cleanedAuthors.length === 0) return "intra-fleet";
+
+  let weakest: ObservedReviewPairing = "cross-vendor";
+  for (const authorRaw of cleanedAuthors) {
+    if (checkReviewGate(authorRaw, reviewerIdentity, "intra-fleet").violated) {
+      return "same-family";
+    }
+    if (checkReviewGate(authorRaw, reviewerIdentity, "cross-vendor").violated) {
+      weakest = "intra-fleet";
+    }
+  }
+  return weakest;
+}
+
 export function checkSelfApproval(
   authorStr: string | null,
   reviewerStr: string | null,
@@ -842,23 +996,23 @@ function listCommitFiles(sha: string, targetDir: string): string[] {
 
 function readContract(note: string | null): NoteContract | null {
   if (note === null) return null;
-  try {
-    const parsed = JSON.parse(note) as NotePayload;
-    return parsed?.subtask?.contract ?? null;
-  } catch {
+  const parsed = parseNoteRecords<NotePayload>(note);
+  if (parsed.malformedLines.length > 0 || parsed.records.length === 0) {
     return null;
   }
+  for (let i = parsed.records.length - 1; i >= 0; i -= 1) {
+    const contract = parsed.records[i]?.subtask?.contract;
+    if (contract) return contract;
+  }
+  return null;
 }
 
 function isEscalationAcknowledged(note: string | null, subject: string): boolean {
   if (/\[escalated\]/i.test(subject)) return true;
   if (note === null) return false;
-  try {
-    const parsed = JSON.parse(note) as NotePayload;
-    return parsed?.escalated === true;
-  } catch {
-    return false;
-  }
+  const parsed = parseNoteRecords<NotePayload>(note);
+  if (parsed.malformedLines.length > 0) return false;
+  return parsed.records.some((record) => record?.escalated === true);
 }
 
 /**
@@ -867,12 +1021,9 @@ function isEscalationAcknowledged(note: string | null, subject: string): boolean
  */
 function isTierOneIssue(note: string | null): boolean {
   if (note === null) return false;
-  try {
-    const parsed = JSON.parse(note) as NotePayload;
-    return parsed?.issue?.tier === "tier-1";
-  } catch {
-    return false;
-  }
+  const parsed = parseNoteRecords<NotePayload>(note);
+  if (parsed.malformedLines.length > 0) return false;
+  return parsed.records.some((record) => record?.issue?.tier === "tier-1");
 }
 
 function isImplementationFile(file: string): boolean {

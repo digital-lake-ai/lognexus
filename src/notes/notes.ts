@@ -144,7 +144,19 @@ function parseNotePayload(note: string): {
   if (parsed.malformedLines.length > 0 || parsed.records.length === 0) {
     return empty;
   }
-  const record = parsed.records[parsed.records.length - 1];
+  let record = parsed.records[parsed.records.length - 1];
+  for (let i = parsed.records.length - 1; i >= 0; i -= 1) {
+    const candidate = parsed.records[i];
+    if (
+      candidate &&
+      (candidate.subtask !== undefined ||
+        candidate.issue !== undefined ||
+        candidate.tier !== undefined)
+    ) {
+      record = candidate;
+      break;
+    }
+  }
   if (!record) return empty;
   return {
     subtaskId: typeof record.subtask?.id === "string" ? record.subtask.id : null,
@@ -367,14 +379,13 @@ function hasDelimitedToken(haystack: string, token: string): boolean {
   return false;
 }
 
-function parseNoteExportContent(rawNote: string): Record<string, unknown> | string {
+function parseNoteExportRecords(rawNote: string): Array<Record<string, unknown> | string> {
   const trimmed = rawNote.trim();
   const parsed = parseNoteRecords(rawNote);
-  if (parsed.malformedLines.length === 0) {
-    const latest = parsed.records[parsed.records.length - 1];
-    if (latest) return latest;
+  if (parsed.malformedLines.length === 0 && parsed.records.length > 0) {
+    return parsed.records;
   }
-  return trimmed;
+  return [trimmed];
 }
 
 function matchesExportIssue(
@@ -474,18 +485,20 @@ export function exportNotesJsonl(
     const rawNote = getNote(sha, { cwd: targetDir, ref });
     if (rawNote === null) continue;
 
-    const note = parseNoteExportContent(rawNote);
+    const parsedNotes = parseNoteExportRecords(rawNote);
     const body = bodyParts.join("\u0000");
-    if (normalizedIssue !== null && !matchesExportIssue(normalizedIssue, subject, body, note)) {
-      continue;
-    }
+    for (const note of parsedNotes) {
+      if (normalizedIssue !== null && !matchesExportIssue(normalizedIssue, subject, body, note)) {
+        continue;
+      }
 
-    records.push({
-      sha,
-      timestamp: timestamp.trim(),
-      subject: subject.trim(),
-      note,
-    });
+      records.push({
+        sha,
+        timestamp: timestamp.trim(),
+        subject: subject.trim(),
+        note,
+      });
+    }
   }
 
   const jsonl =

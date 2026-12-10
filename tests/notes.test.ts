@@ -688,4 +688,23 @@ describe("Git Notes JSONL Export (exportNotesJsonl)", () => {
 
     expect(() => exportNotesJsonl(tempDir, { ref: "--bad-ref" })).toThrow(/Governance violation/);
   });
+
+  it("T7 (B5): selects latest task-bearing NDJSON record backward when a trailing non-task record exists", () => {
+    const multi = [
+      JSON.stringify({
+        issue: { id: 125 },
+        subtask: { id: "T2", title: "Semantic lookup" },
+        tier: "tier-2",
+      }),
+      JSON.stringify({ reviewSummary: "trailing audit record", ok: true }),
+    ].join("\n");
+    attachNote(`${multi}\n`, shaUnnoted, { cwd: tempDir });
+
+    const matched = searchNotesMemory(tempDir, { query: "Semantic lookup" });
+    const entry = matched.find((n) => n.commitSha === shaUnnoted);
+    expect(entry?.subtaskId).toBe("T2");
+    expect(entry?.subtaskTitle).toBe("Semantic lookup");
+    expect(entry?.issueId).toBe(125);
+    expect(entry?.tier).toBe("tier-2");
+  });
 });

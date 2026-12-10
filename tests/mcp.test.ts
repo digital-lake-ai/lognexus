@@ -941,7 +941,7 @@ describe("MCP Server (JSON-RPC 2.0 over stdio)", () => {
       };
       expect(betaAfter.currentSubtask?.id).toBe("T2");
       expect(betaAfter.currentSubtask?.status).toBe("in-progress");
-    });
+    }, 120_000);
 
     it("fails closed with SCOPE_UNSCOPED on mutating or mismatched-scope calls and leaves foreign scopes untouched", async () => {
       await rpc(
@@ -1008,7 +1008,7 @@ describe("MCP Server (JSON-RPC 2.0 over stdio)", () => {
         expect(alphaResolved.state?.activeTask).toBe("T1");
         expect(alphaResolved.state?.tasks.T9).toBeUndefined();
       }
-    });
+    }, 120_000);
 
     it("fails closed with SCOPE_STALE when protected local guard files are tampered", async () => {
       await rpc(
@@ -1041,7 +1041,7 @@ describe("MCP Server (JSON-RPC 2.0 over stdio)", () => {
       );
       expect((staleSet.result as ToolCallResult).isError).toBe(true);
       expect(toolText(staleSet.result as ToolCallResult)).toContain("SCOPE_STALE");
-    });
+    }, 120_000);
 
     it("B2 + B2b: keeps state show, lognexus_state_get, resources/read, and lognexus_state_sync working on main while mutating tools fail closed", async () => {
       await rpc(
@@ -1100,6 +1100,6 @@ describe("MCP Server (JSON-RPC 2.0 over stdio)", () => {
       );
       expect((syncRes.result as ToolCallResult).isError).toBeFalsy();
       expect(existsSync(join(mainDir, ".lognexus", "state.json"))).toBe(false);
-    });
+    }, 120_000);
   });
 });

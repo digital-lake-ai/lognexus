@@ -182,16 +182,29 @@ describe("Resilient NTFS atomic I/O and mutex locking (src/utils/ntfs-io.ts)", (
 
 describe("Hermetic Git execution and worktree path resolution (src/git/git-safe.ts)", () => {
   it("provides a verified empty 0700 hooks directory and flags polluted directories", async () => {
-    const emptyHooks = getSafeNullHooksPath();
-    const entries = await fsp.readdir(emptyHooks);
-    expect(entries).toEqual([]);
-
-    const tempProbe = path.join(emptyHooks, "rogue-hook-probe");
-    await fsp.writeFile(tempProbe, "exit 1\n", "utf8");
+    const isolatedRuntime = await makeTempDir("lognexus-hooks-rt-");
+    const prevLocalAppData = process.env.LOCALAPPDATA;
+    const prevXdgRuntimeDir = process.env.XDG_RUNTIME_DIR;
+    process.env.LOCALAPPDATA = isolatedRuntime;
+    process.env.XDG_RUNTIME_DIR = isolatedRuntime;
     try {
-      expect(() => getSafeNullHooksPath()).toThrowError(SplitScopeError);
+      const emptyHooks = getSafeNullHooksPath();
+      expect(emptyHooks.startsWith(isolatedRuntime)).toBe(true);
+      const entries = await fsp.readdir(emptyHooks);
+      expect(entries).toEqual([]);
+
+      const tempProbe = path.join(emptyHooks, "rogue-hook-probe");
+      await fsp.writeFile(tempProbe, "exit 1\n", "utf8");
+      try {
+        expect(() => getSafeNullHooksPath()).toThrowError(SplitScopeError);
+      } finally {
+        await fsp.unlink(tempProbe).catch(() => undefined);
+      }
     } finally {
-      await fsp.unlink(tempProbe).catch(() => undefined);
+      if (prevLocalAppData === undefined) delete process.env.LOCALAPPDATA;
+      else process.env.LOCALAPPDATA = prevLocalAppData;
+      if (prevXdgRuntimeDir === undefined) delete process.env.XDG_RUNTIME_DIR;
+      else process.env.XDG_RUNTIME_DIR = prevXdgRuntimeDir;
     }
   });
 
@@ -244,5 +257,23 @@ describe("Hermetic Git execution and worktree path resolution (src/git/git-safe.
     expect(linked.gitDir).not.toBe(primary.gitDir);
 
     execGitSafe(["worktree", "remove", "--force", wtDir], { cwd: repo });
+  });
+
+  it("NB6: accepts 64-hex sha256 commit OIDs in resolveGitWorkspace when git supports --object-format=sha256", async () => {
+    const sha256Repo = await makeTempDir("lognexus-sha256-");
+    const initRes = execGitSafe(["init", "--object-format=sha256", "-b", "main"], {
+      cwd: sha256Repo,
+      allowNonZero: true,
+    });
+    if (initRes.exitCode !== 0) return;
+
+    execGitSafe(["config", "user.name", "Test Bot"], { cwd: sha256Repo });
+    execGitSafe(["config", "user.email", "test@example.com"], { cwd: sha256Repo });
+    await fsp.writeFile(path.join(sha256Repo, "a.txt"), "sha256\n", "utf8");
+    execGitSafe(["add", "a.txt"], { cwd: sha256Repo });
+    execGitSafe(["commit", "-m", "feat: sha256 root"], { cwd: sha256Repo });
+
+    const ws = resolveGitWorkspace(sha256Repo);
+    expect(ws.headSha).toMatch(/^[0-9a-f]{64}$/);
   });
 });

@@ -1,0 +1,693 @@
+import { execGitSafe, resolveGitWorkspace } from "../git/git-safe.js";
+import { LOGNEXUS_NOTES_REF, REVIEWS_NOTES_REF, readCommitNotes } from "../notes/ndjson-notes.js";
+import {
+  detectBranchRangeDrift,
+  isInvalidPlaceholderIdentity,
+  isInvalidPlannedByIdentity,
+  matchesAnyGlob,
+  resolveScope,
+} from "../state/split-scope.js";
+import type { TaskContract, UpstreamDecisionBudget } from "../state/upstream-adapter.js";
+import { parseIdentity } from "./audit.js";
+import {
+  hasAllowedSignersAtGitRef,
+  loadAuditPolicyFromGitRef,
+  resolveEffectiveProtectedPatterns,
+  resolveEffectiveSshsigRequirement,
+} from "./policy.js";
+import {
+  type ReviewAttestationV1,
+  readRangeCommits,
+  validateSafeCommitishRef,
+  verifyBranchReviews,
+} from "./sshsig-review.js";
+
+const HEX_COMMIT_SHA_REGEX = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+
+function refMatchesPrefixBoundary(refName: string, prefix: string): boolean {
+  const clean = prefix.replace(/\/+$/, "");
+  return clean !== "" && (refName === clean || refName.startsWith(`${clean}/`));
+}
+
+function isRefBoundaryBefore(ch: string): boolean {
+  return !/[A-Za-z0-9._/-]/.test(ch);
+}
+
+function isRefBoundaryAfter(ch: string): boolean {
+  return ch === "/" || !/[A-Za-z0-9._-]/.test(ch);
+}
+
+function containsRefPrefixToken(text: string, prefix: string): boolean {
+  const clean = prefix.replace(/\/+$/, "");
+  if (!clean) return false;
+  let searchFrom = 0;
+  while (searchFrom < text.length) {
+    const idx = text.indexOf(clean, searchFrom);
+    if (idx === -1) return false;
+    const beforeOk = idx === 0 || isRefBoundaryBefore(text.charAt(idx - 1));
+    const afterIdx = idx + clean.length;
+    const afterOk = afterIdx >= text.length || isRefBoundaryAfter(text.charAt(afterIdx));
+    if (beforeOk && afterOk) return true;
+    searchFrom = idx + clean.length;
+  }
+  return false;
+}
+
+export const CONTEXT_MAX_FILES = 6;
+export const CONTEXT_MAX_LOC = 1200;
+
+const TASK_SUBJECT_REGEX =
+  /^(feat|fix|docs|refactor|test|chore|style|perf|ci|build)\((?:#\d+|[A-Z][A-Z0-9]*-\d+)\/(T[A-Za-z0-9._-]*)\):\s+\S+/i;
+
+export interface AuditInvariantCheck {
+  id: "INV-1" | "INV-2" | "INV-3" | "INV-4" | "INV-5" | "INV-6" | "INV-7" | "INV-8";
+  name: string;
+  passed: boolean;
+  details: string[];
+}
+
+export interface AuditV2Params {
+  cwd?: string;
+  baseRefOrSha?: string;
+  headRefOrSha?: string;
+  ci?: boolean;
+  requireSshsig?: boolean;
+  signersFromRef?: string;
+  allowedSignersContent?: string;
+  explicitScope?: string;
+  maxFiles?: number;
+  maxLoc?: number;
+  env?: NodeJS.ProcessEnv;
+}
+
+export interface AuditV2Result {
+  valid: boolean;
+  baseSha: string;
+  headSha: string;
+  mergeBase: string;
+  commitCount: number;
+  checks: AuditInvariantCheck[];
+  errors: string[];
+  warnings: string[];
+}
+
+interface NoteSubtaskPayload {
+  subtask?: {
+    id?: string;
+    contract?: {
+      allowedFiles?: string[];
+      forbiddenFiles?: string[];
+      decisionBudget?: UpstreamDecisionBudget;
+    };
+  } | null;
+}
+
+interface ResolvedTaskContract
+  extends Pick<TaskContract, "allowedFiles" | "forbiddenFiles" | "decisionBudget"> {
+  source: "scope" | "unsigned-note";
+}
+
+function isWildcardAllContract(patterns: readonly string[]): boolean {
+  return (
+    patterns.length > 0 &&
+    matchesAnyGlob("__canary_root_file__.txt", patterns) &&
+    matchesAnyGlob("__canary_dir__/nested/deep.xyz", patterns)
+  );
+}
+
+function readCommitDiffPaths(cwd: string, commitSha: string): string[] {
+  const res = execGitSafe(["diff-tree", "--no-commit-id", "-r", "--root", "-M", "-z", commitSha], {
+    cwd,
+    trimOutput: false,
+  });
+  const tokens = res.stdout.split("\0");
+  const paths = new Set<string>();
+  for (let i = 0; i < tokens.length; i += 1) {
+    const meta = tokens[i];
+    if (!meta?.startsWith(":")) continue;
+    const status = meta.trim().split(/\s+/).pop() ?? "";
+    const p1 = tokens[++i];
+    if (p1) paths.add(p1);
+    if ((status.startsWith("R") || status.startsWith("C")) && tokens[i + 1]) {
+      const p2 = tokens[++i];
+      if (p2) paths.add(p2);
+    }
+  }
+  return Array.from(paths);
+}
+
+function readCommitNumstat(
+  cwd: string,
+  commitSha: string,
+  ratifiedBlobs: Readonly<Record<string, string>>,
+  protectedPatterns: readonly string[],
+): { files: string[]; loc: number; sourceFiles: string[]; sourceLoc: number } {
+  const res = execGitSafe(
+    ["diff-tree", "--no-commit-id", "--numstat", "-r", "--root", "-M", "-z", commitSha],
+    {
+      cwd,
+      trimOutput: false,
+    },
+  );
+  const tokens = res.stdout.split("\0");
+  const files = new Set<string>();
+  const sourceFiles = new Set<string>();
+  let loc = 0;
+  let sourceLoc = 0;
+  const isProtected = (p: string): boolean =>
+    Boolean(p) && matchesAnyGlob(p, protectedPatterns, { ignoreCase: true });
+  const isRatifiedProtected = (p: string): boolean =>
+    Boolean(p) && Object.hasOwn(ratifiedBlobs, p) && isProtected(p);
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const entry = tokens[i];
+    if (!entry) continue;
+    const parts = entry.split("\t");
+    if (parts.length < 3) continue;
+    const added = Number.parseInt(parts[0] ?? "0", 10);
+    const deleted = Number.parseInt(parts[1] ?? "0", 10);
+    const entryLoc =
+      (Number.isFinite(added) ? added : 0) + (Number.isFinite(deleted) ? deleted : 0);
+
+    const pathPart = parts.slice(2).join("\t");
+    let hasSourceTouch = false;
+    if (pathPart === "") {
+      const oldPath = tokens[++i];
+      const newPath = tokens[++i];
+      if (isRatifiedProtected(oldPath ?? "") && isRatifiedProtected(newPath ?? "")) {
+        continue;
+      }
+      if (oldPath) {
+        files.add(oldPath);
+        if (!isProtected(oldPath)) {
+          sourceFiles.add(oldPath);
+          hasSourceTouch = true;
+        }
+      }
+      if (newPath) {
+        files.add(newPath);
+        if (!isProtected(newPath)) {
+          sourceFiles.add(newPath);
+          hasSourceTouch = true;
+        }
+      }
+    } else {
+      if (isRatifiedProtected(pathPart)) {
+        continue;
+      }
+      files.add(pathPart);
+      if (!isProtected(pathPart)) {
+        sourceFiles.add(pathPart);
+        hasSourceTouch = true;
+      }
+    }
+    loc += entryLoc;
+    if (hasSourceTouch) sourceLoc += entryLoc;
+  }
+  return { files: Array.from(files), loc, sourceFiles: Array.from(sourceFiles), sourceLoc };
+}
+
+function listIgnoredCheckpointRefs(
+  cwd: string,
+  prefixes: readonly string[],
+): Array<{ prefix: string; objects: Set<string> }> {
+  const entries: Array<{ prefix: string; objects: Set<string> }> = [];
+  for (const rawPrefix of prefixes) {
+    const prefix = rawPrefix.trim();
+    if (!prefix) continue;
+    const clean = prefix.replace(/\/+$/, "");
+    if (!clean) continue;
+    const res = execGitSafe(["for-each-ref", "--format=%(objectname)%09%(refname)", clean], {
+      cwd,
+      allowNonZero: true,
+    });
+    const objects = new Set<string>();
+    if (res.exitCode === 0 && res.stdout) {
+      for (const line of res.stdout.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const tabIdx = trimmed.indexOf("\t");
+        if (tabIdx === -1) continue;
+        const objectSha = trimmed.slice(0, tabIdx).trim();
+        const refName = trimmed.slice(tabIdx + 1).trim();
+        if (objectSha && refName && refMatchesPrefixBoundary(refName, prefix)) {
+          objects.add(objectSha);
+        }
+      }
+    }
+    entries.push({ prefix, objects });
+  }
+  return entries;
+}
+
+function readCommitPlannedByTrailers(cwd: string, commitSha: string): string[] {
+  const res = execGitSafe(
+    ["log", "-1", "--format=%(trailers:key=Planned-by,valueonly,separator=%x1f)", commitSha],
+    { cwd, allowNonZero: true },
+  );
+  if (res.exitCode !== 0 || !res.stdout) return [];
+  return res.stdout
+    .split("\u001f")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/** Runs all 8 hardened Phase-2 invariants anchored strictly to `--base`. */
+export async function runAuditV2(params: AuditV2Params = {}): Promise<AuditV2Result> {
+  const ws = resolveGitWorkspace(params.cwd);
+  const baseRef = validateSafeCommitishRef(params.baseRefOrSha ?? "main", "baseRefOrSha");
+  const headRef = validateSafeCommitishRef(params.headRefOrSha ?? "HEAD", "headRefOrSha");
+  const signersRefValidated =
+    params.signersFromRef !== undefined
+      ? validateSafeCommitishRef(params.signersFromRef, "signersFromRef")
+      : undefined;
+  const baseSha = execGitSafe(["rev-parse", "--verify", `${baseRef}^{commit}`], {
+    cwd: ws.worktreeRoot,
+  }).stdout;
+  const headSha = execGitSafe(["rev-parse", "--verify", `${headRef}^{commit}`], {
+    cwd: ws.worktreeRoot,
+  }).stdout;
+  const mbRes = execGitSafe(["merge-base", baseSha, headSha], {
+    cwd: ws.worktreeRoot,
+    allowNonZero: true,
+  });
+  const mergeBase = mbRes.exitCode === 0 ? mbRes.stdout : "";
+
+  const policyAtBase = loadAuditPolicyFromGitRef(baseSha, ws.worktreeRoot);
+  const effectiveProtectedPatterns = resolveEffectiveProtectedPatterns(policyAtBase);
+  const signersAnchor = signersRefValidated ?? baseSha;
+  const enforceAtBase = resolveEffectiveSshsigRequirement({
+    baseRef: baseSha,
+    targetDir: ws.worktreeRoot,
+    policyAtBase,
+    explicitRequireSshsig: params.requireSshsig,
+  });
+  const hasSignersAtBase = hasAllowedSignersAtGitRef(baseSha, ws.worktreeRoot);
+  const hasSignersAtRef =
+    signersAnchor !== baseSha
+      ? hasAllowedSignersAtGitRef(signersAnchor, ws.worktreeRoot)
+      : hasSignersAtBase;
+  const enforceSshsig = enforceAtBase || hasSignersAtRef;
+  const hasSignersAnchor =
+    Boolean(params.allowedSignersContent && params.allowedSignersContent.trim() !== "") ||
+    hasSignersAtBase ||
+    hasSignersAtRef;
+
+  const scopeRes = await resolveScope({
+    cwd: ws.worktreeRoot,
+    explicitScope: params.explicitScope,
+    env: params.env,
+  }).catch(() => null);
+  const scopeState = scopeRes && scopeRes.kind === "SCOPED" ? scopeRes.state : null;
+
+  const warnings: string[] = [];
+  const inv1Details: string[] = [];
+  if (!mergeBase) {
+    inv1Details.push(
+      `No common merge-base between "${baseRef}" (${baseSha.slice(0, 7)}) and "${headRef}" (${headSha.slice(0, 7)}).`,
+    );
+  }
+  if (scopeState?.baseSha) {
+    if (!HEX_COMMIT_SHA_REGEX.test(scopeState.baseSha)) {
+      inv1Details.push(`Scope state.baseSha "${scopeState.baseSha}" is not a valid commit SHA.`);
+    } else {
+      const stateAnc = execGitSafe(["merge-base", "--is-ancestor", scopeState.baseSha, headSha], {
+        cwd: ws.worktreeRoot,
+        allowNonZero: true,
+      });
+      if (stateAnc.exitCode !== 0) {
+        inv1Details.push(
+          `Scope state.baseSha (${scopeState.baseSha.slice(0, 7)}) is not an ancestor of HEAD (${headSha.slice(0, 7)}).`,
+        );
+      }
+    }
+  }
+  if (params.ci && mergeBase) {
+    const hasOriginMain =
+      execGitSafe(["show-ref", "--verify", "--quiet", "refs/remotes/origin/main"], {
+        cwd: ws.worktreeRoot,
+        allowNonZero: true,
+      }).exitCode === 0;
+    if (hasOriginMain) {
+      const originAnc = execGitSafe(
+        ["merge-base", "--is-ancestor", mergeBase, "refs/remotes/origin/main"],
+        {
+          cwd: ws.worktreeRoot,
+          allowNonZero: true,
+        },
+      );
+      if (originAnc.exitCode !== 0) {
+        inv1Details.push(
+          `mergeBase (${mergeBase.slice(0, 7)}) is not an ancestor of refs/remotes/origin/main.`,
+        );
+      }
+    }
+  }
+
+  const effectiveStart = mergeBase || baseSha;
+  const mergeList = mergeBase
+    ? execGitSafe(["rev-list", "--merges", `${effectiveStart}..${headSha}`], {
+        cwd: ws.worktreeRoot,
+      }).stdout
+    : "";
+  const mergeCommits = mergeList
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const inv2Details = mergeCommits.map(
+    (m) => `Forbidden merge commit in task branch: ${m.slice(0, 7)}.`,
+  );
+
+  const commits = mergeBase ? readRangeCommits(ws.worktreeRoot, effectiveStart, headSha) : [];
+  if (commits.length === 0 && (params.ci || enforceSshsig)) {
+    inv1Details.push("Branch range contains 0 commits to audit.");
+  }
+
+  const inv3Details: string[] = [];
+  const inv4Details: string[] = [];
+  const inv5Details: string[] = [];
+  const inv6Details: string[] = [];
+  const inv7Details: string[] = [];
+  const inv8Details: string[] = [];
+
+  if (!policyAtBase.valid) {
+    inv5Details.push(
+      `Invalid .lognexus/policy.json at base ref: ${policyAtBase.errors.join("; ")}`,
+    );
+  }
+
+  const ignoredPrefixEntries = listIgnoredCheckpointRefs(
+    ws.worktreeRoot,
+    policyAtBase.ignoredRefPrefixes ?? [],
+  );
+  const commitTaskIds = new Map<string, string>();
+  const taskContracts = new Map<string, ResolvedTaskContract>();
+
+  if (scopeState?.tasks) {
+    for (const [id, contract] of Object.entries(scopeState.tasks)) {
+      taskContracts.set(id.toUpperCase(), {
+        allowedFiles: contract.allowedFiles,
+        forbiddenFiles: contract.forbiddenFiles,
+        decisionBudget: contract.decisionBudget,
+        source: "scope",
+      });
+    }
+  }
+
+  for (const commit of commits) {
+    if (commit.parents.length <= 1) {
+      if (
+        commit.authors.length !== 1 ||
+        isInvalidPlaceholderIdentity(commit.authors[0]) ||
+        parseIdentity(commit.authors[0] ?? null)?.family === "gemini/unresolved"
+      ) {
+        inv3Details.push(
+          `Commit ${commit.sha.slice(0, 7)} must have exactly 1 valid Authored-by trailer.`,
+        );
+      }
+      if (commit.reviewers.length > 0) {
+        inv3Details.push(
+          `Commit ${commit.sha.slice(0, 7)} carries forbidden Reviewed-by trailer on task commit.`,
+        );
+      }
+      for (const planned of readCommitPlannedByTrailers(ws.worktreeRoot, commit.sha)) {
+        if (isInvalidPlannedByIdentity(planned)) {
+          inv3Details.push(
+            `Commit ${commit.sha.slice(0, 7)} carries invalid Planned-by trailer "${planned}".`,
+          );
+        }
+      }
+    }
+
+    const subjMatch = TASK_SUBJECT_REGEX.exec(commit.subject);
+    let taskKey: string | null = null;
+    if (!subjMatch?.[2]) {
+      inv4Details.push(
+        `Commit ${commit.sha.slice(0, 7)} subject violates convention "<type>(#<id>/T<n>): <summary>": "${commit.subject}".`,
+      );
+    } else {
+      taskKey = subjMatch[2].toUpperCase();
+      commitTaskIds.set(commit.sha, taskKey);
+    }
+
+    const logNote = readCommitNotes<NoteSubtaskPayload>(
+      ws.worktreeRoot,
+      commit.sha,
+      LOGNEXUS_NOTES_REF,
+    );
+    for (const bad of logNote.malformedLines) {
+      inv4Details.push(`Malformed lognexus note on ${commit.sha.slice(0, 7)}: ${bad.slice(0, 40)}`);
+    }
+    const noteSubtask = logNote.records.find((r) => r.subtask?.id)?.subtask;
+    if (noteSubtask?.id && taskKey && noteSubtask.id.toUpperCase() !== taskKey) {
+      inv4Details.push(
+        `Commit ${commit.sha.slice(0, 7)} subject task "${taskKey}" mismatches Git Note subtask "${noteSubtask.id}".`,
+      );
+    }
+    if (taskKey && !taskContracts.has(taskKey) && noteSubtask?.contract) {
+      taskContracts.set(taskKey, {
+        allowedFiles: noteSubtask.contract.allowedFiles ?? [],
+        forbiddenFiles: noteSubtask.contract.forbiddenFiles ?? [],
+        decisionBudget: noteSubtask.contract.decisionBudget ?? "none",
+        source: "unsigned-note",
+      });
+      warnings.push(`Task "${taskKey}" contract loaded from unsigned refs/notes/lognexus note.`);
+    } else if (
+      taskKey &&
+      scopeState &&
+      Object.keys(scopeState.tasks).length > 0 &&
+      !taskContracts.has(taskKey) &&
+      !noteSubtask
+    ) {
+      inv4Details.push(
+        `Commit ${commit.sha.slice(0, 7)} references undeclared task "${taskKey}" in scope "${scopeState.scopeKey}".`,
+      );
+    }
+
+    if (taskKey && taskContracts.has(taskKey)) {
+      const contract = taskContracts.get(taskKey) as ResolvedTaskContract;
+      if (
+        (params.ci || enforceSshsig) &&
+        contract.source === "unsigned-note" &&
+        (contract.allowedFiles.length === 0 || isWildcardAllContract(contract.allowedFiles))
+      ) {
+        inv5Details.push(
+          `Commit ${commit.sha.slice(0, 7)} (${taskKey}) uses empty or wildcard-all allowedFiles from an unsigned note in strict CI/sshsig mode.`,
+        );
+      }
+      const touchedPaths = readCommitDiffPaths(ws.worktreeRoot, commit.sha);
+      for (const p of touchedPaths) {
+        if (
+          contract.forbiddenFiles.length > 0 &&
+          matchesAnyGlob(p, contract.forbiddenFiles, { ignoreCase: true })
+        ) {
+          inv5Details.push(
+            `Commit ${commit.sha.slice(0, 7)} (${taskKey}) touched forbidden file "${p}".`,
+          );
+        } else if (contract.allowedFiles.length > 0 && !matchesAnyGlob(p, contract.allowedFiles)) {
+          inv5Details.push(
+            `Commit ${commit.sha.slice(0, 7)} (${taskKey}) touched out-of-contract file "${p}".`,
+          );
+        }
+      }
+    }
+
+    for (const entry of ignoredPrefixEntries) {
+      if (
+        entry.objects.has(commit.sha) ||
+        containsRefPrefixToken(commit.subject, entry.prefix) ||
+        commit.authors.some((a) => containsRefPrefixToken(a, entry.prefix))
+      ) {
+        inv7Details.push(
+          `Commit ${commit.sha.slice(0, 7)} is contaminated by ignored checkpoint ref prefix (${entry.prefix}).`,
+        );
+      }
+    }
+
+    const revNote = readCommitNotes<ReviewAttestationV1>(
+      ws.worktreeRoot,
+      commit.sha,
+      REVIEWS_NOTES_REF,
+    );
+    for (const bad of revNote.malformedLines) {
+      inv6Details.push(`Malformed review note on ${commit.sha.slice(0, 7)}: ${bad.slice(0, 40)}`);
+    }
+  }
+
+  let ratifiedBlobs: Record<string, string> = {};
+  if (mergeBase && commits.length > 0) {
+    if (enforceSshsig || hasSignersAnchor) {
+      const reviewCheck = await verifyBranchReviews({
+        cwd: ws.worktreeRoot,
+        baseRefOrSha: baseRef,
+        headRefOrSha: headSha,
+        signersFromRef: params.signersFromRef,
+        allowedSignersContent: params.allowedSignersContent,
+        env: params.env,
+      });
+      ratifiedBlobs = reviewCheck.ratifiedBlobs;
+      if (enforceSshsig && !reviewCheck.valid) {
+        inv6Details.push(...reviewCheck.errors);
+      } else if (!enforceSshsig && !reviewCheck.valid) {
+        warnings.push(
+          "sshsig review gate not yet enforced (pass --require-sshsig or configure allowed_signers before merge).",
+        );
+      }
+    } else {
+      warnings.push(
+        "Standard trailer review gate active (opt-in sshsig not configured on base ref).",
+      );
+    }
+
+    const rangeProtected = detectBranchRangeDrift(
+      ws,
+      effectiveStart,
+      headSha,
+      { allowedFiles: ["**/*"], forbiddenFiles: [] },
+      { ratifiedBlobs, protectedPatterns: effectiveProtectedPatterns },
+    );
+    for (const f of rangeProtected.forbiddenTouched) {
+      if (matchesAnyGlob(f, effectiveProtectedPatterns, { ignoreCase: true })) {
+        inv5Details.push(`Unratified system-protected file modified in branch range: "${f}".`);
+      }
+    }
+  }
+
+  const maxFilesDefault = params.maxFiles ?? CONTEXT_MAX_FILES;
+  const maxLocDefault = params.maxLoc ?? CONTEXT_MAX_LOC;
+  const statsByGroup = new Map<
+    string,
+    {
+      files: Set<string>;
+      loc: number;
+      sourceFiles: Set<string>;
+      sourceLoc: number;
+      taskKey: string | null;
+    }
+  >();
+
+  for (const commit of commits) {
+    const taskKey = commitTaskIds.get(commit.sha) ?? null;
+    const groupId = taskKey ?? `commit:${commit.sha.slice(0, 7)}`;
+    const group = statsByGroup.get(groupId) ?? {
+      files: new Set<string>(),
+      loc: 0,
+      sourceFiles: new Set<string>(),
+      sourceLoc: 0,
+      taskKey,
+    };
+    const stat = readCommitNumstat(
+      ws.worktreeRoot,
+      commit.sha,
+      ratifiedBlobs,
+      effectiveProtectedPatterns,
+    );
+    for (const f of stat.files) group.files.add(f);
+    for (const sf of stat.sourceFiles) group.sourceFiles.add(sf);
+    group.loc += stat.loc;
+    group.sourceLoc += stat.sourceLoc;
+    statsByGroup.set(groupId, group);
+  }
+
+  // MINOR-1 fix: unsigned Git Notes can NEVER relax INV-8 context budgets.
+  for (const [groupId, group] of statsByGroup.entries()) {
+    const contract = group.taskKey ? taskContracts.get(group.taskKey) : undefined;
+    const trustedScopeContract = contract?.source === "scope" ? contract : undefined;
+    const isFullBudget = trustedScopeContract?.decisionBudget === "full";
+    const explicitLiteralCount =
+      !isFullBudget &&
+      trustedScopeContract &&
+      trustedScopeContract.allowedFiles.length > 0 &&
+      trustedScopeContract.allowedFiles.every(
+        (p) => !p.includes("*") && !p.includes("?") && !p.includes("{") && !p.endsWith("/"),
+      )
+        ? trustedScopeContract.allowedFiles.length
+        : 0;
+    const effectiveMaxFiles = Math.max(maxFilesDefault, explicitLiteralCount);
+    const filesExceeded = !isFullBudget && group.files.size > effectiveMaxFiles;
+    const locExceeded = !isFullBudget && group.loc > maxLocDefault;
+
+    if (filesExceeded) {
+      inv8Details.push(
+        `Task "${groupId}" touched ${group.files.size} files (budget <= ${effectiveMaxFiles}).`,
+      );
+    }
+    if (locExceeded) {
+      inv8Details.push(`Task "${groupId}" changed ${group.loc} LOC (budget <= ${maxLocDefault}).`);
+    }
+
+    if (
+      !filesExceeded &&
+      !locExceeded &&
+      group.sourceFiles.size > 0 &&
+      (group.sourceFiles.size > CONTEXT_MAX_FILES || group.sourceLoc > CONTEXT_MAX_LOC)
+    ) {
+      const relaxReason = isFullBudget
+        ? "--budget full"
+        : explicitLiteralCount > CONTEXT_MAX_FILES
+          ? `allowedFiles=${explicitLiteralCount}`
+          : "local override";
+      warnings.push(
+        `Task "${groupId}" exceeds GitHub Actions CI unsigned-note limit (${group.sourceFiles.size} source file(s), ${group.sourceLoc} source LOC; CI enforces <= ${CONTEXT_MAX_FILES} files and <= ${CONTEXT_MAX_LOC} LOC regardless of local ${relaxReason}).`,
+      );
+    }
+  }
+
+  const checks: AuditInvariantCheck[] = [
+    { id: "INV-1", name: "Base ancestry", passed: inv1Details.length === 0, details: inv1Details },
+    {
+      id: "INV-2",
+      name: "Linear branch topology",
+      passed: inv2Details.length === 0,
+      details: inv2Details,
+    },
+    {
+      id: "INV-3",
+      name: "Clean commit trailers",
+      passed: inv3Details.length === 0,
+      details: inv3Details,
+    },
+    {
+      id: "INV-4",
+      name: "Task subject & contract traceability",
+      passed: inv4Details.length === 0,
+      details: inv4Details,
+    },
+    {
+      id: "INV-5",
+      name: "Rename-safe file & protected-surface boundary",
+      passed: inv5Details.length === 0,
+      details: inv5Details,
+    },
+    {
+      id: "INV-6",
+      name: "Opt-in cryptographic sshsig coverage",
+      passed: inv6Details.length === 0,
+      details: inv6Details,
+    },
+    {
+      id: "INV-7",
+      name: "Ignored checkpoint ref immunity",
+      passed: inv7Details.length === 0,
+      details: inv7Details,
+    },
+    {
+      id: "INV-8",
+      name: "Context budget (files & LOC)",
+      passed: inv8Details.length === 0,
+      details: inv8Details,
+    },
+  ];
+  const errors = checks.flatMap((c) => c.details.map((d) => `[${c.id}] ${d}`));
+
+  return {
+    valid: errors.length === 0,
+    baseSha,
+    headSha,
+    mergeBase,
+    commitCount: commits.length,
+    checks,
+    errors,
+    warnings,
+  };
+}
