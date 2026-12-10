@@ -484,8 +484,15 @@ export function extractModelFamilyCategory(identityStr: string | null | undefine
   }
 
   // Well-known model family heuristics
+  if (trimmed.includes("gemini") && hasDelimitedMarker(trimmed, "ultra")) return "gemini/ultra";
   if (trimmed.includes("gemini") && trimmed.includes("pro")) return "gemini/pro";
-  if (trimmed.includes("gemini") && (trimmed.includes("flash-high") || trimmed.includes("high"))) {
+  if (trimmed.includes("gemini") && hasDelimitedMarker(trimmed, "flash-lite")) {
+    return "gemini/flash";
+  }
+  if (
+    trimmed.includes("gemini") &&
+    (trimmed.includes("flash-high") || hasDelimitedMarker(headBeforeParens, "high"))
+  ) {
     return "gemini/flash-high";
   }
   if (trimmed.includes("gemini") && trimmed.includes("flash")) return "gemini/flash";
@@ -632,6 +639,7 @@ function normalizeIdentity(identityStr: string): string {
 
 const TIER_1_MARKERS = [
   "gemini/pro",
+  "gemini/ultra",
   "gemini/argon",
   "gemini/carbon",
   "gemini/neon",
@@ -708,7 +716,7 @@ function shouldSkipEffortSuffix(head: string, suffix: string): boolean {
     head.startsWith("qwen/") ||
     head.startsWith("qwen-") ||
     head.includes("/qwen-") ||
-    /(?:^|\/)qwen[0-9.]*-max$/.test(head) ||
+    /(?:^|[/-])qwen(?:-[0-9.]+|[0-9.]*)-max$/.test(head) ||
     head.endsWith("-codex-max")
   );
 }
@@ -808,6 +816,11 @@ export function inferTierFromAuthor(identityStr?: string | null): AuthorTier | n
     hasDelimitedMarker(head, "codex-mini") ||
     hasDelimitedMarker(head, "o4-mini") ||
     hasDelimitedMarker(head, "flash-lite") ||
+    (head.includes("qwen") &&
+      (hasDelimitedMarker(head, "flash") ||
+        hasDelimitedMarker(head, "coder") ||
+        hasDelimitedMarker(head, "plus") ||
+        hasDelimitedMarker(head, "lite"))) ||
     hasDelimitedMarker(head, "luna") ||
     hasDelimitedMarker(head, "haiku")
   ) {
@@ -822,6 +835,7 @@ export function inferTierFromAuthor(identityStr?: string | null): AuthorTier | n
     hasDelimitedMarker(head, "mythos") ||
     hasDelimitedMarker(head, "astra") ||
     hasDelimitedMarker(head, "cyber") ||
+    (head.includes("gemini") && hasDelimitedMarker(head, "ultra")) ||
     (!hasO1Mini && hasDelimitedMarker(head, "o1")) ||
     (!hasO3Mini && hasDelimitedMarker(head, "o3")) ||
     hasDelimitedMarker(head, "o4") ||
@@ -843,7 +857,9 @@ export function inferTierFromAuthor(identityStr?: string | null): AuthorTier | n
     hasDelimitedMarker(head, "sol") ||
     hasDelimitedMarker(head, "terra") ||
     hasDelimitedMarker(head, "gpt-oss") ||
-    hasDelimitedMarker(head, "codex")
+    hasDelimitedMarker(head, "codex") ||
+    (head.includes("qwen") &&
+      (hasDelimitedMarker(head, "35b") || hasDelimitedMarker(head, "qwen4-35b-a3b")))
   ) {
     return "tier-2";
   }

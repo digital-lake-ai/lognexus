@@ -19,7 +19,7 @@ export interface GitWorkspacePaths {
   currentBranch: string | null;
 }
 
-const HEX_SHA_REGEX = /^[0-9a-f]{40}$/;
+const HEX_SHA_REGEX = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 let cachedEmptyHooksDir: string | null = null;
 
 function assertSafeEmptyHooksDir(dirPath: string): void {

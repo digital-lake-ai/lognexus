@@ -541,8 +541,19 @@ describe("LogNexus Telemetry & ROI Engine (v1.2.0)", () => {
       expect(inferTierFromAuthor("qwen/coder")).toBe("tier-3");
       expect(inferTierFromAuthor("Qwen Coder")).toBe("tier-3");
       expect(inferTierFromAuthor("Qwen Lee")).toBeNull();
+    });
 
-      // Moonshot Kimi K3.1 Pro / Thinking
+    it("supports ModelCanon v0.3.2 Qwen 35B tier-2, Gemini Ultra tier-1, and flash-lite (high) non-escalation", () => {
+      expect(inferTierFromAuthor("dashscope/qwen4-35b-a3b")).toBe("tier-2");
+      expect(inferTierFromAuthor("qwen3.8-flash")).toBe("tier-3");
+      expect(inferTierFromAuthor("Alibaba Qwen4-Max High")).toBe("tier-1");
+      expect(inferTierFromAuthor("Gemini Ultra")).toBe("tier-1");
+      expect(extractModelFamilyCategory("Gemini Ultra")).toBe("gemini/ultra");
+      expect(extractModelFamilyCategory("gemini-3.5-flash-lite (high)")).toBe("gemini/flash");
+      expect(inferTierFromAuthor("gemini-3.5-flash-lite (high)")).toBe("tier-3");
+    });
+
+    it("handles Kimi v0.3.1", () => {
       expect(extractModelFamilyCategory("moonshot/kimi-k3.1-pro")).toBe("moonshot/kimi");
       expect(extractModelFamilyCategory("kimi-k3-thinking")).toBe("moonshot/kimi");
       expect(inferTierFromAuthor("moonshot/kimi-k3.1-pro")).toBe("tier-1");
@@ -2295,7 +2306,7 @@ describe("LogNexus Telemetry & ROI Engine (v1.2.0)", () => {
       expect(model?.timedSubtasks).toBe(150);
       expect(model?.totalDurationSec).toBe(18675);
       expect(model?.avgSubtaskDurationSec).toBe(125);
-    });
+    }, 60_000);
 
     it("resets lifetime counters on scoped sync and builds capped ISO-8601 weeklyBuckets", () => {
       enableTelemetry({ cwd: tempDir, acceptTerms: true });

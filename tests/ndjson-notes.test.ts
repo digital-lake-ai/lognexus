@@ -4,12 +4,14 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  appendCanonicalNote,
   assertReviewsNotRewritable,
   canonicalizeJson,
   LOGNEXUS_NOTES_REF,
   parseNoteRecords,
   REVIEWS_NOTES_REF,
   readCommitNotes,
+  syncNotes,
 } from "../src/notes/ndjson-notes.js";
 import { attachNote, exportNotesJsonl, getNote, searchNotesMemory } from "../src/notes/notes.js";
 import { SplitScopeError } from "../src/utils/ntfs-io.js";
@@ -177,11 +179,72 @@ describe("Canonical NDJSON codec and dual reader (src/notes/ndjson-notes.ts)", (
     expect(searched[0]?.subtaskTitle).toBe("Second NDJSON");
 
     const exported = exportNotesJsonl(repo, { issue: "120" });
-    expect(exported.count).toBe(1);
-    const exportedRecord = JSON.parse(exported.jsonl.trim()) as {
-      note: { subtask?: { id?: string } };
-    };
-    expect(exportedRecord.note.subtask?.id).toBe("T2");
+    expect(exported.count).toBe(2);
+    const exportedRecords = exported.jsonl
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { note: { subtask?: { id?: string } } });
+    expect(exportedRecords.map((r) => r.note.subtask?.id)).toEqual(["T1", "T2"]);
+  });
+
+  it("appendCanonicalNote writes deduplicated NDJSON and syncNotes enforces R2-m1 NOTES_LEGACY_MULTILINE before cat_sort_uniq", async () => {
+    const bareRemote = await fsp.mkdtemp(path.join(os.tmpdir(), "lognexus-ndjson-remote-"));
+    tempDirs.push(bareRemote);
+    execFileSync("git", ["init", "--bare", bareRemote], { stdio: "ignore", shell: false });
+
+    const repo = await makeTempGitRepo("lognexus-sync-r2m1-");
+    execFileSync("git", ["remote", "add", "origin", bareRemote], {
+      cwd: repo,
+      stdio: "ignore",
+      shell: false,
+    });
+    await fsp.writeFile(path.join(repo, "init.txt"), "hello\n", "utf8");
+    execFileSync("git", ["add", "init.txt"], { cwd: repo, stdio: "ignore", shell: false });
+    execFileSync("git", ["commit", "-m", "feat(#125/T1): seed repo"], {
+      cwd: repo,
+      stdio: "ignore",
+      shell: false,
+    });
+    execFileSync("git", ["push", "-u", "origin", "main"], {
+      cwd: repo,
+      stdio: "ignore",
+      shell: false,
+    });
+
+    await appendCanonicalNote(repo, "HEAD", {
+      issue: { id: 125 },
+      subtask: { id: "T1", title: "NDJSON" },
+    });
+    await appendCanonicalNote(repo, "HEAD", {
+      issue: { id: 125 },
+      subtask: { id: "T1", title: "NDJSON" },
+    });
+    const dedupRead = readCommitNotes(repo, "HEAD", LOGNEXUS_NOTES_REF);
+    expect(dedupRead.records).toHaveLength(1);
+
+    // Attach legacy multiline JSON note and push raw ref before calling syncNotes without normalize
+    const legacy = JSON.stringify(
+      { issue: { id: 125 }, subtask: { id: "T1", title: "Legacy" } },
+      null,
+      2,
+    );
+    attachNote(legacy, "HEAD", { cwd: repo });
+
+    expect(() => syncNotes({ cwd: repo, remote: "origin", push: false })).toThrowError(
+      SplitScopeError,
+    );
+    try {
+      syncNotes({ cwd: repo, remote: "origin", push: false });
+    } catch (err) {
+      expect((err as SplitScopeError).code).toBe("NOTES_LEGACY_MULTILINE");
+    }
+
+    const synced = syncNotes({ cwd: repo, remote: "origin", push: true, normalize: true });
+    expect(synced.remoteExists).toBe(true);
+    expect(synced.normalizedCount).toBeGreaterThanOrEqual(1);
+    const afterNorm = readCommitNotes(repo, "HEAD", LOGNEXUS_NOTES_REF);
+    expect(afterNorm.isLegacyMultiline).toBe(false);
+    expect(afterNorm.records).toHaveLength(1);
   });
 
   it("blocks exact and wildmatch notes.rewriteRef / GIT_NOTES_REWRITE_REF patterns covering reviews ref", async () => {

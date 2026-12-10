@@ -367,14 +367,13 @@ function hasDelimitedToken(haystack: string, token: string): boolean {
   return false;
 }
 
-function parseNoteExportContent(rawNote: string): Record<string, unknown> | string {
+function parseNoteExportRecords(rawNote: string): Array<Record<string, unknown> | string> {
   const trimmed = rawNote.trim();
   const parsed = parseNoteRecords(rawNote);
-  if (parsed.malformedLines.length === 0) {
-    const latest = parsed.records[parsed.records.length - 1];
-    if (latest) return latest;
+  if (parsed.malformedLines.length === 0 && parsed.records.length > 0) {
+    return parsed.records;
   }
-  return trimmed;
+  return [trimmed];
 }
 
 function matchesExportIssue(
@@ -474,18 +473,20 @@ export function exportNotesJsonl(
     const rawNote = getNote(sha, { cwd: targetDir, ref });
     if (rawNote === null) continue;
 
-    const note = parseNoteExportContent(rawNote);
+    const parsedNotes = parseNoteExportRecords(rawNote);
     const body = bodyParts.join("\u0000");
-    if (normalizedIssue !== null && !matchesExportIssue(normalizedIssue, subject, body, note)) {
-      continue;
-    }
+    for (const note of parsedNotes) {
+      if (normalizedIssue !== null && !matchesExportIssue(normalizedIssue, subject, body, note)) {
+        continue;
+      }
 
-    records.push({
-      sha,
-      timestamp: timestamp.trim(),
-      subject: subject.trim(),
-      note,
-    });
+      records.push({
+        sha,
+        timestamp: timestamp.trim(),
+        subject: subject.trim(),
+        note,
+      });
+    }
   }
 
   const jsonl =

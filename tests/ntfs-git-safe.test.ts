@@ -245,4 +245,22 @@ describe("Hermetic Git execution and worktree path resolution (src/git/git-safe.
 
     execGitSafe(["worktree", "remove", "--force", wtDir], { cwd: repo });
   });
+
+  it("NB6: accepts 64-hex sha256 commit OIDs in resolveGitWorkspace when git supports --object-format=sha256", async () => {
+    const sha256Repo = await makeTempDir("lognexus-sha256-");
+    const initRes = execGitSafe(["init", "--object-format=sha256", "-b", "main"], {
+      cwd: sha256Repo,
+      allowNonZero: true,
+    });
+    if (initRes.exitCode !== 0) return;
+
+    execGitSafe(["config", "user.name", "Test Bot"], { cwd: sha256Repo });
+    execGitSafe(["config", "user.email", "test@example.com"], { cwd: sha256Repo });
+    await fsp.writeFile(path.join(sha256Repo, "a.txt"), "sha256\n", "utf8");
+    execGitSafe(["add", "a.txt"], { cwd: sha256Repo });
+    execGitSafe(["commit", "-m", "feat: sha256 root"], { cwd: sha256Repo });
+
+    const ws = resolveGitWorkspace(sha256Repo);
+    expect(ws.headSha).toMatch(/^[0-9a-f]{64}$/);
+  });
 });

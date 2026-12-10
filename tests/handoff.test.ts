@@ -472,6 +472,14 @@ describe("Context Handoff Generator", () => {
     expect(CO_ARCHITECT_IDENTITY).toBe("Gemini 4 Carbon");
     expect(typeof IMPLEMENTER_IDENTITY).toBe("string");
     expect(typeof AUDITOR_IDENTITY).toBe("string");
+
+    seedState();
+    const prompt64 = renderReviewDispatchPrompt(generateContextHandoff(tempDir), {
+      prNumber: 125,
+      reviewer: "google/gemini-4-neon-high (antigravity)",
+      headSha: "b".repeat(64),
+    });
+    expect(prompt64).toContain(`--match-head-commit ${"b".repeat(64)}`);
   });
 
   it("resolves contract assignee, isolation, forbiddenFiles and routing.md reviewer guidance", () => {

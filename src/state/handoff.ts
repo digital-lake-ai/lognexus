@@ -4,6 +4,7 @@ import { basename, join, relative, resolve } from "node:path";
 import { extractTrailers } from "../audit/audit.js";
 import { getCliVersion } from "../cli.js";
 import { execGitSafe } from "../git/git-safe.js";
+import { parseNoteRecords } from "../notes/ndjson-notes.js";
 import { getNote } from "../notes/notes.js";
 import {
   type EffectiveReviewGateMode,
@@ -32,8 +33,8 @@ import {
 export const IMPLEMENTER_IDENTITY = "deepseek/VS Code (kimi-code)";
 /** @deprecated Use `.lognexus/routing.md` (`reviewer`) instead. */
 export const AUDITOR_IDENTITY = "google/gemini-3.8-flash-high (antigravity)";
-/** @deprecated Tier-1 flagship default (`Gemini 4 Carbon`, `Gemini 4 Argon`, `Gemini 4 Neon`); use `.lognexus/routing.md` (`reviewer`) instead. */
-export const ARCHITECT_IDENTITY = "Gemini 4 Argon";
+/** @deprecated Tier-1 flagship default (`Gemini 4 Carbon`, `Gemini 4 Neon`); use `.lognexus/routing.md` (`reviewer`) instead. */
+export const ARCHITECT_IDENTITY = "Gemini 4 Carbon";
 /** @deprecated Use `.lognexus/routing.md` (`reviewer`) instead. */
 export const CO_ARCHITECT_IDENTITY = "Gemini 4 Carbon";
 /** @deprecated Use `.lognexus/routing.md` (`reviewer`) instead. */
@@ -179,19 +180,17 @@ export function discoverPlanFile(
 
 function firstLine(noteBlob: string | null): string | null {
   if (!noteBlob) return null;
-  try {
-    const parsed: unknown = JSON.parse(noteBlob);
-    if (parsed !== null && typeof parsed === "object") {
-      if ("subtask" in parsed) {
-        const subtask = (parsed as { subtask?: { title?: unknown } | null }).subtask;
-        if (subtask && typeof subtask.title === "string" && subtask.title.trim() !== "") {
-          return subtask.title.trim();
-        }
+  const parsedNotes = parseNoteRecords<{ subtask?: { title?: unknown } | null }>(noteBlob);
+  if (parsedNotes.malformedLines.length === 0 && parsedNotes.records.length > 0) {
+    for (let i = parsedNotes.records.length - 1; i >= 0; i -= 1) {
+      const record = parsedNotes.records[i];
+      if (!record || !("subtask" in record)) continue;
+      const title = record.subtask?.title;
+      if (typeof title === "string" && title.trim() !== "") {
+        return title.trim();
       }
-      return null;
     }
-  } catch {
-    // notes written outside LogNexus carry free-form text
+    return null;
   }
   const line = noteBlob.split("\n")[0].trim();
   return line === "" ? null : line;
@@ -433,7 +432,8 @@ export function generateContextHandoff(
   });
 
   const rawHeadSha = runGit(["rev-parse", "HEAD"], targetDir);
-  const headSha = rawHeadSha && /^[0-9a-f]{7,40}$/i.test(rawHeadSha) ? rawHeadSha : null;
+  const headSha =
+    rawHeadSha && /^(?:[0-9a-f]{7,40}|[0-9a-f]{64})$/i.test(rawHeadSha) ? rawHeadSha : null;
   const forbiddenFiles = contract?.forbiddenFiles ?? [];
   const trimmedFocus = options?.focus?.trim();
   return {
@@ -631,7 +631,7 @@ export interface ReviewDispatchOptions {
   headSha?: string;
 }
 
-const HEAD_SHA_PATTERN = /^[0-9a-f]{40}$/i;
+const HEAD_SHA_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 
 /** Strips newlines and backticks so untrusted metadata cannot break single-line Markdown or inline code spans. */
 function sanitizeInlineText(value: string): string {

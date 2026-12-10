@@ -1939,5 +1939,37 @@ describe("Canonical family normalization for the flagship Gemini 4 identities", 
         }
       }
     });
+
+    it("normalizes Issue #8 MAJOR-1 duplicate prefixes, R1-M1 qwen-max, R1-M2 hosted non-qwen models, and ModelCanon v0.3.2 identities", () => {
+      // Issue #8 MAJOR-1 duplicate prefixes
+      expect(parseIdentity("gemini/gemini-4-hydrogen-high")?.family).toBe("gemini/hydrogen");
+      expect(parseIdentity("antigravity/gemini-4-hydrogen-high")?.family).toBe("gemini/hydrogen");
+      expect(parseIdentity("agy/gemini-4-carbon-high")?.family).toBe("gemini/carbon");
+      expect(parseIdentity("claude/claude-opus-5-5-high")?.family).toBe("claude/opus-5.5");
+      expect(parseIdentity("openai/openai-gpt-6-2-astra")?.family).toBe("openai/gpt-6.2-astra");
+      expect(parseIdentity("deepseek/deepseek-v4-pro")?.family).toBe("deepseek/v4-pro");
+
+      // R1-M1: preserve -max on Qwen and dashed Qwen variants
+      expect(parseIdentity("Alibaba Qwen4-Max High")?.family).toBe("qwen/qwen4-max");
+      expect(parseIdentity("dashscope/qwen4-max-high")?.family).toBe("qwen/qwen4-max");
+      expect(parseIdentity("dashscope-qwen-2.5-max-high")?.family).toBe("qwen/qwen-2.5-max");
+
+      // R1-M2: unwrap third-party models hosted on Alibaba/DashScope
+      expect(parseIdentity("dashscope/deepseek-v4-pro")?.family).toBe("deepseek/v4-pro");
+      expect(parseIdentity("alibaba/deepseek-r1-high")?.family).toBe("deepseek/r1");
+      expect(parseIdentity("dashscope/glm-5.4")?.family).toBe("zai/glm-5.4");
+      expect(parseIdentity("dashscope/kimi-k2")?.family).toBe("kimi/k2");
+
+      // ModelCanon v0.3.2 additions & unresolved Gemini 3/client combinations
+      expect(parseIdentity("google/gemini-4-live")?.family).toBe("gemini/4-live");
+      expect(parseIdentity("Gemini Ultra")?.family).toBe("gemini/ultra");
+      expect(parseIdentity("moonshot/kimi-k3-pro")?.family).toBe("kimi/k3-pro");
+      expect(parseIdentity("Gemini 3 (antigravity)")?.family).toBe("gemini/unresolved");
+      expect(parseIdentity("antigravity (cursor)")?.family).toBe("gemini/unresolved");
+      expect(
+        checkReviewGate("Gemini 3 (antigravity)", "google/gemini-3.8-flash-high", "intra-fleet")
+          .violated,
+      ).toBe(true);
+    });
   });
 });
