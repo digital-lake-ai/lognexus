@@ -1,0 +1,45 @@
+{
+  "$schema": "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
+  "generator": "LogNexus",
+  "version": "1.6.5",
+  "timestamp": "2026-12-10T16:29:44.984Z",
+  "issue": {
+    "id": 125,
+    "title": "feat(audit,review,seal): add ModelCanon v0.3.2, opt-in sshsig review gate, audit-v2, native seal pipeline, and 2-job CI template",
+    "tier": "tier-2"
+  },
+  "subtask": {
+    "id": "T6",
+    "title": "Harden git/gh option injection guards, base-anchored sshsig policy, and notes locking",
+    "status": "completed",
+    "contract": {
+      "allowedFiles": [
+        "src/utils/ntfs-io.ts",
+        "src/notes/ndjson-notes.ts",
+        "src/audit/audit.ts",
+        "src/audit/sshsig-review.ts",
+        "src/audit/audit-v2.ts",
+        "src/pr/merge.ts",
+        "tests/ndjson-notes.test.ts",
+        "tests/audit.test.ts",
+        "tests/sshsig-review.test.ts",
+        "tests/audit-v2.test.ts"
+      ],
+      "forbiddenFiles": [
+        "src/mcp/tools.ts",
+        "src/cli.ts",
+        "src/index.ts",
+        "src/scaffold.ts",
+        "package.json",
+        "package-lock.json"
+      ],
+      "decisionBudget": "none",
+      "verificationCmd": "npm run lint && npm run build",
+      "assignee": "google/gemini-4-hydrogen-high (antigravity)"
+    },
+    "durationSec": 379
+  },
+  "tier": "tier-2",
+  "tierExplicit": false,
+  "author": "google/gemini-4-hydrogen-high (antigravity)"
+}
