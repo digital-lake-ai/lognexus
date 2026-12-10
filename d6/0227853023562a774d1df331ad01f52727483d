@@ -1,0 +1,41 @@
+{
+  "$schema": "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
+  "generator": "LogNexus",
+  "version": "1.6.5",
+  "timestamp": "2026-12-10T15:47:38.758Z",
+  "issue": {
+    "id": 123,
+    "title": "feat(state,policy,commit): add multi-worktree Split-Scope engine, base-anchored AuditPolicySchema, and fail-closed MCP scope boundary",
+    "tier": "tier-2"
+  },
+  "subtask": {
+    "id": "T4",
+    "title": "Add native ANSI seal HUD banner, isolated 2-job CI template, and NDJSON note readers",
+    "status": "completed",
+    "contract": {
+      "allowedFiles": [
+        "src/ui/banner.ts",
+        "src/ci/workflow-template.ts",
+        "src/status.ts",
+        "src/timeline/timeline.ts",
+        "src/telemetry/collector.ts",
+        "tests/banner-ci-template.test.ts"
+      ],
+      "forbiddenFiles": [
+        "src/mcp/tools.ts",
+        "src/cli.ts",
+        "src/index.ts",
+        "src/scaffold.ts",
+        "package.json",
+        "package-lock.json"
+      ],
+      "decisionBudget": "narrow",
+      "verificationCmd": "npm run lint && npm run build && npx vitest run tests/banner-ci-template.test.ts tests/status.test.ts tests/timeline.test.ts",
+      "assignee": "google/gemini-4-hydrogen-high (antigravity)"
+    },
+    "durationSec": 3
+  },
+  "tier": "tier-2",
+  "tierExplicit": false,
+  "author": "google/gemini-4-hydrogen-high (antigravity)"
+}
