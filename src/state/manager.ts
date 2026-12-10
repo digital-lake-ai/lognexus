@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { recordTaskFinish, recordTaskStart } from "../telemetry/collector.js";
 import { SplitScopeError } from "../utils/ntfs-io.js";
 import { refreshContextHandoff } from "./handoff.js";
@@ -15,9 +15,11 @@ import {
 } from "./schema.js";
 import {
   advanceActiveTaskAfterFinish,
+  atomicWriteJsonSync,
   computeLocalGuardHashes,
   findTamperedLocalGuardFiles,
   hasActiveSplitScopeLayout,
+  isInvalidPlannedByIdentity,
   mutateScopeStateSync,
   resolveBaseCommitRef,
   resolveForkPointBaseSha,
@@ -113,6 +115,44 @@ function resolveFailClosedScope(
   }
 
   return resolution;
+}
+
+/**
+ * Enforces fail-closed Split-Scope write boundaries for mutating operations (`B2`),
+ * rejecting unscoped directories, stale scopes, tampered guards, and cross-worktree branches.
+ */
+export function assertWritableSplitScope(
+  targetDir: string = process.cwd(),
+  options?: { scope?: string },
+): ScopedResolution {
+  const resolved = resolveFailClosedScope(targetDir, {
+    scope: options?.scope,
+    mutating: true,
+    allowUninitialized: true,
+  });
+  if (resolved.workspace.currentBranch !== resolved.branch) {
+    throw new SplitScopeError(
+      "SCOPE_UNSCOPED",
+      `[SCOPE_UNSCOPED] Active branch "${resolved.workspace.currentBranch ?? "(detached)"}" does not match scope "${resolved.branch}".`,
+    );
+  }
+  return resolved;
+}
+
+/**
+ * Reads recorded `durationSec` for a task inside Split-Scope state without failing on `currentSubtask`
+ * after `advanceActiveTaskAfterFinish` has moved the cursor (`B1`).
+ */
+export function getScopedTaskDurationSec(
+  taskId: string,
+  targetDir: string = process.cwd(),
+  options?: { scope?: string },
+): number | undefined {
+  if (!hasActiveSplitScopeLayout(targetDir, process.env, options?.scope)) {
+    return undefined;
+  }
+  const res = resolveScopeSync({ cwd: targetDir, explicitScope: options?.scope });
+  return res.kind === "SCOPED" ? res.state?.tasks[taskId]?.durationSec : undefined;
 }
 
 export function loadState(
@@ -317,6 +357,13 @@ export function setSubtask(
     plannedBy?: string;
   },
 ): LognexusState {
+  if (options?.plannedBy !== undefined && isInvalidPlannedByIdentity(options.plannedBy.trim())) {
+    throw new SplitScopeError(
+      "REVIEW_GATE_VIOLATION",
+      `Invalid Planned-by identity "${options.plannedBy}".`,
+    );
+  }
+
   if (hasActiveSplitScopeLayout(targetDir, process.env, options?.scope)) {
     const resolved = resolveFailClosedScope(targetDir, {
       scope: options?.scope,
@@ -335,7 +382,6 @@ export function setSubtask(
       const now = new Date().toISOString();
       withScopeLockSync(resolved.lockFilePath, resolved.scopeKey, "init-scope", () => {
         if (!existsSync(resolved.stateFilePath)) {
-          mkdirSync(dirname(resolved.stateFilePath), { recursive: true });
           const initialState = {
             schemaVersion: 2 as const,
             scopeKey: resolved.scopeKey,
@@ -350,7 +396,7 @@ export function setSubtask(
             createdAt: now,
             updatedAt: now,
           };
-          writeFileSync(resolved.stateFilePath, JSON.stringify(initialState, null, 2), "utf8");
+          atomicWriteJsonSync(resolved.stateFilePath, initialState);
         }
       });
     }

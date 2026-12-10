@@ -4,6 +4,7 @@ import { getCliVersion } from "../cli.js";
 import { validateGitReference } from "../git/safe.js";
 import { resolveRoutingProfile } from "../routing/profile.js";
 import { loadState } from "../state/manager.js";
+import type { LognexusState } from "../state/schema.js";
 import { attachNote, type NoteOptions } from "./notes.js";
 
 export interface GitNotePayload {
@@ -41,6 +42,10 @@ export interface NoteAttachOptions extends NoteOptions {
   swarmWorkers?: number;
   /** Number of swarm board posts emitted during this subtask. */
   swarmPosts?: number;
+  /** Optional explicit Split-Scope key or branch when attaching outside cwd inference. */
+  scope?: string;
+  /** Pre-finish state snapshot so finished subtasks retain contract and duration in Git Notes (`B1`). */
+  stateSnapshot?: LognexusState;
 }
 
 interface InferredSubjectMeta {
@@ -98,9 +103,13 @@ export function buildStateNotePayload(
     commitSha?: string;
     swarmWorkers?: number;
     swarmPosts?: number;
+    scope?: string;
+    stateSnapshot?: LognexusState;
   } = {},
 ): GitNotePayload {
-  const state = loadState(targetDir);
+  const state =
+    options.stateSnapshot ??
+    loadState(targetDir, options.scope ? { scope: options.scope } : undefined);
   const meta =
     options.commitSha !== undefined ? inferCommitSubjectMeta(options.commitSha, targetDir) : null;
 
@@ -215,6 +224,8 @@ export function attachCurrentStateToCommit(
     commitSha: safeSha,
     swarmWorkers: options.swarmWorkers,
     swarmPosts: options.swarmPosts,
+    scope: options.scope,
+    stateSnapshot: options.stateSnapshot,
   });
   const serialized = JSON.stringify(payload, null, 2);
   attachNote(serialized, safeSha, options);

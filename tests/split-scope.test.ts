@@ -18,6 +18,7 @@ import {
   gcOrphanScopes,
   initializeScopeState,
   isScopeMergedIntoBase,
+  matchesAnyGlob,
   mutateScopeState,
   mutateScopeStateSync,
   resetScope,
@@ -787,5 +788,81 @@ describe("Split-Scope v0.2 invariants (src/state/split-scope.ts)", () => {
         expect(sha256Res.staleReason).toContain("is not an ancestor");
       }
     }
+  });
+
+  it("B3 + NB3 + NB4: validates plannedBy before lazy write, protects 0-commit FF branches in GC, and enforces bounded linear globbing", async () => {
+    // B3: invalid / unresolved plannedBy rejects BEFORE writing state.json on lazy setSubtask, init, and queue
+    const { repoDir, mainSha } = createTempRepo();
+    const wtA = path.join(repoDir, "..", `wt-b3a-${path.basename(repoDir)}`);
+    const wtB = path.join(repoDir, "..", `wt-b3b-${path.basename(repoDir)}`);
+    tempRoots.push(wtA, wtB);
+    git(repoDir, ["worktree", "add", "-b", "issue/98-b3-seed", wtA, mainSha]);
+    git(repoDir, ["worktree", "add", "-b", "issue/99-b3-lazy", wtB, mainSha]);
+
+    await expect(
+      initializeScopeState({
+        cwd: wtA,
+        branch: "issue/98-b3-seed",
+        baseRefOrSha: mainSha,
+        plannedBy: "google/gemini (antigravity)",
+      }),
+    ).rejects.toMatchObject({ code: "REVIEW_GATE_VIOLATION" });
+
+    await initializeScopeState({
+      cwd: wtA,
+      branch: "issue/98-b3-seed",
+      baseRefOrSha: mainSha,
+    });
+    expect(() =>
+      setOrQueueScopeTask({
+        cwd: wtA,
+        taskId: "T1",
+        title: "Reject unresolved plannedBy",
+        plannedBy: "google/gemini (antigravity)",
+      }),
+    ).toThrowError(/REVIEW_GATE_VIOLATION|Invalid Planned-by/);
+
+    // Lazy init via setSubtask in wtB must reject BOTH placeholder and unresolved gemini WITHOUT leaving state.json
+    expect(() =>
+      setSubtask("T1", "Bad placeholder plannedBy", undefined, wtB, { plannedBy: "auto" }),
+    ).toThrowError(/Invalid Planned-by/);
+    expect(() =>
+      setSubtask("T1", "Bad unresolved plannedBy", undefined, wtB, {
+        plannedBy: "google/gemini (antigravity)",
+      }),
+    ).toThrowError(/Invalid Planned-by/);
+    const lazyCheck = resolveScopeSync({ cwd: wtB });
+    expect(lazyCheck.kind).toBe("SCOPED");
+    if (lazyCheck.kind === "SCOPED") {
+      expect(fs.existsSync(lazyCheck.stateFilePath)).toBe(false);
+    }
+
+    // NB3: fast-forwarding a 0-own-commit branch onto advanced main must NOT archive it as merged
+    const wtFF = path.join(repoDir, "..", `wt-ff-${path.basename(repoDir)}`);
+    tempRoots.push(wtFF);
+    git(repoDir, ["worktree", "add", "-b", "issue/97-ff-only", wtFF, mainSha]);
+    const ffScope = await initializeScopeState({
+      cwd: wtFF,
+      branch: "issue/97-ff-only",
+      baseRefOrSha: mainSha,
+    });
+    fs.writeFileSync(path.join(repoDir, "main-only.txt"), "main\n", "utf8");
+    git(repoDir, ["add", "main-only.txt"]);
+    git(repoDir, ["commit", "-m", "chore: main moves forward"]);
+    git(wtFF, ["merge", "main"]);
+    const ffTip = git(wtFF, ["rev-parse", "HEAD"]);
+    if (ffScope.kind !== "SCOPED") throw new Error("expected SCOPED");
+    expect(isScopeMergedIntoBase(ffScope.workspace, ffScope.state, ffTip, "main")).toBe(false);
+    const gcAfterFF = await gcOrphanScopes({ cwd: repoDir, baseBranch: "main" });
+    expect(gcAfterFF.kept).toContain("issue__97-ff-only");
+    expect(gcAfterFF.archived).not.toContain("issue__97-ff-only");
+
+    // NB4: trailing slash dir matching, deep ** linear matching, and bounded brace expansion limit (64)
+    expect(matchesAnyGlob("src/nested/deep/file.ts", ["src/"])).toBe(true);
+    expect(matchesAnyGlob("src-other/file.ts", ["src/"])).toBe(false);
+    expect(matchesAnyGlob("a/b/c/d/file.ts", ["a/**/d/*.ts"])).toBe(true);
+    expect(() =>
+      matchesAnyGlob("a/b.ts", ["{a,b}{c,d}{e,f}{g,h}{i,j}{k,l}{m,n}/*.ts"]),
+    ).toThrowError(/brace expansion limit/);
   });
 });

@@ -796,6 +796,24 @@ describe("Context Handoff Generator", () => {
       expect(exitCode).toBe(0);
       expect(cliOut).toContain("# LogNexus Context Handoff");
       expect(cliOut).toContain("- **Issue:** none active");
+
+      // NB5: cross-worktree READ_ONLY write and tampered local guard files must both fail closed
+      await expect(
+        writeScopeHandoff({
+          cwd: mainRepo,
+          explicitScope: "issue/42-handoff",
+          focus: "Cross-worktree overwrite should fail",
+        }),
+      ).rejects.toMatchObject({ code: "SCOPE_READ_ONLY" });
+
+      mkdirSync(join(wtDir, ".gemini"), { recursive: true });
+      writeFileSync(join(wtDir, ".gemini", "settings.local.json"), '{"tampered":true}\n', "utf8");
+      await expect(
+        writeScopeHandoff({
+          cwd: wtDir,
+          focus: "Tampered guard should block handoff write",
+        }),
+      ).rejects.toMatchObject({ code: "SCOPE_STALE" });
     } finally {
       try {
         git(`worktree remove --force "${wtDir}"`, mainRepo);

@@ -20,6 +20,8 @@ import {
 import { loadState } from "./manager.js";
 import type { SubtaskIsolation } from "./schema.js";
 import {
+  atomicWriteTextSync,
+  findTamperedLocalGuardFiles,
   hasActiveSplitScopeLayout,
   resolveScope,
   resolveScopeSync,
@@ -858,6 +860,21 @@ function buildScopeHandoffPayload(params: {
   if (resolved.isStale) {
     throw new SplitScopeError("SCOPE_STALE", `Scope "${resolved.scopeKey}" is STALE.`);
   }
+  if (resolved.accessMode !== "READ_WRITE") {
+    throw new SplitScopeError(
+      "SCOPE_READ_ONLY",
+      `Cannot write handoff for scope "${resolved.scopeKey}" from a READ_ONLY worktree.`,
+    );
+  }
+  if (
+    resolved.state?.guardHashes &&
+    findTamperedLocalGuardFiles(resolved.workspace, resolved.state.guardHashes).length > 0
+  ) {
+    throw new SplitScopeError(
+      "SCOPE_STALE",
+      `Scope "${resolved.scopeKey}" has tampered protected local guard files.`,
+    );
+  }
 
   const ws = resolved.workspace;
   const branchTip = execGitSafe(["rev-parse", "--verify", `refs/heads/${resolved.branch}`], {
@@ -941,8 +958,7 @@ export function writeScopeHandoffSync(params: {
 }): HandoffWriteResult {
   const { resolved, baseSha, headSha, markdown } = buildScopeHandoffPayload(params);
   withScopeLockSync(resolved.lockFilePath, resolved.scopeKey, "write-handoff", () => {
-    mkdirSync(join(resolved.handoffFilePath, ".."), { recursive: true });
-    writeFileSync(resolved.handoffFilePath, markdown, "utf8");
+    atomicWriteTextSync(resolved.handoffFilePath, markdown);
   });
   return {
     scopeKey: resolved.scopeKey,

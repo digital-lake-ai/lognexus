@@ -17,11 +17,18 @@ import { attachCurrentStateToCommit } from "./notes/attach.js";
 import { attachNote } from "./notes/notes.js";
 import { resolveRoutingProfile } from "./routing/profile.js";
 import { refreshContextHandoff } from "./state/handoff.js";
-import { finishSubtask, loadState } from "./state/manager.js";
+import {
+  assertWritableSplitScope,
+  finishSubtask,
+  getScopedTaskDurationSec,
+  loadState,
+} from "./state/manager.js";
+import type { LognexusState } from "./state/schema.js";
 import {
   advanceActiveTaskAfterFinish,
   assertCanCommitCode,
   detectWorkingTreeDrift,
+  hasActiveSplitScopeLayout,
   isInvalidPlaceholderIdentity as isInvalidScopePlaceholder,
   matchesAnyGlob,
   mutateScopeState,
@@ -396,7 +403,11 @@ export function executeAtomicCommit(options: CommitOptions): CommitResult {
   }
 
   const reviewer = options.reviewer?.trim() || null;
-  if (reviewer && isInvalidPlaceholderIdentity(reviewer)) {
+  if (
+    reviewer &&
+    (isInvalidPlaceholderIdentity(reviewer) ||
+      parseIdentity(reviewer)?.family === "gemini/unresolved")
+  ) {
     recordReviewGateBlock(cwd);
     throw new Error(
       `Invalid placeholder identity for reviewer: '${reviewer}'. Specify your exact runtime model identity (e.g. 'anthropic/claude-opus-5-5 (claude-code)').`,
@@ -418,7 +429,21 @@ export function executeAtomicCommit(options: CommitOptions): CommitResult {
 
   // 3. Pre-flight check: subtask contract file constraints against staged changes
   const scopeOpts = options.scope ? { scope: options.scope } : undefined;
-  const state = loadState(cwd, scopeOpts);
+  if (
+    hasActiveSplitScopeLayout(cwd, process.env, options.scope) &&
+    !options._internalTestAllowMain
+  ) {
+    try {
+      assertWritableSplitScope(cwd, scopeOpts);
+    } catch (err) {
+      recordReviewGateBlock(cwd);
+      throw err;
+    }
+  }
+  const state = loadState(cwd, {
+    ...scopeOpts,
+    allowUnscoped: Boolean(options._internalTestAllowMain),
+  });
   if (state.activeIssue === null) {
     state.activeIssue = inferActiveIssueFromBranch(cwd);
   }
@@ -544,17 +569,37 @@ export function executeAtomicCommit(options: CommitOptions): CommitResult {
   const shortSha = runGit(["rev-parse", "--short", "HEAD"], cwd);
   const subject = runGit(["log", "-1", "--format=%s", "HEAD"], cwd);
 
-  // 7. If finishTask requested, mark subtask completed
+  // 7. If finishTask requested, capture pre-finish snapshot (B1) and mark subtask completed
+  const preFinishSubtask = state.currentSubtask ? { ...state.currentSubtask } : null;
   let subtaskCompleted: string | null = null;
   let finishedDurationSec: number | undefined;
-  if (options.finishTask && state.currentSubtask) {
-    subtaskCompleted = state.currentSubtask.id;
+  if (options.finishTask && preFinishSubtask) {
+    subtaskCompleted = preFinishSubtask.id;
     const finishedState = finishSubtask(subtaskCompleted, cwd, scopeOpts);
-    finishedDurationSec = finishedState.currentSubtask?.durationSec;
+    finishedDurationSec =
+      finishedState.currentSubtask?.id === subtaskCompleted
+        ? finishedState.currentSubtask.durationSec
+        : getScopedTaskDurationSec(subtaskCompleted, cwd, scopeOpts);
   }
 
-  // 8. Attach current state Git Note (with completed status preserved)
+  // 8. Attach current state Git Note using pre-finish completed snapshot so advancing activeTask preserves contract & duration
   const tierExplicit = options.tier !== undefined;
+  const noteStateSnapshot: LognexusState = {
+    ...state,
+    currentSubtask: preFinishSubtask
+      ? {
+          ...preFinishSubtask,
+          status: options.finishTask ? "completed" : preFinishSubtask.status,
+          ...(finishedDurationSec !== undefined ? { durationSec: finishedDurationSec } : {}),
+        }
+      : null,
+    completedSubtasks:
+      options.finishTask &&
+      preFinishSubtask &&
+      !state.completedSubtasks.includes(preFinishSubtask.id)
+        ? [...state.completedSubtasks, preFinishSubtask.id]
+        : state.completedSubtasks,
+  };
   attachCurrentStateToCommit("HEAD", {
     cwd,
     tier: effectiveTier,
@@ -564,6 +609,8 @@ export function executeAtomicCommit(options: CommitOptions): CommitResult {
     escalated: Boolean(options.escalated),
     swarmWorkers: options.swarmWorkers,
     swarmPosts: options.swarmPosts,
+    scope: options.scope,
+    stateSnapshot: noteStateSnapshot,
   });
 
   // 9. Regenerate the context handoff so the next session starts from disk
@@ -605,6 +652,8 @@ export interface ScopedCommitParams {
   stageAllowed?: boolean;
   finishTask?: boolean;
   allowEmpty?: boolean;
+  swarmWorkers?: number;
+  swarmPosts?: number;
   cliVersion?: string;
   baseRef?: string;
   protectedPatterns?: readonly string[];
@@ -621,7 +670,7 @@ export interface ScopedCommitResult {
 }
 
 const COMMIT_SUBJECT_REGEX =
-  /^(feat|fix|docs|refactor|test|chore|style|perf|ci|build|sec)\((?:#(\d+)|([A-Z][A-Z0-9]*-\d+))\/(T\d+(?:-[A-Za-z0-9]+)?)\):\s+\S+/;
+  /^(feat|fix|docs|refactor|test|chore|style|perf|ci|build)\((?:#(\d+)|([A-Z][A-Z0-9]*-\d+))\/(T\d+(?:-[A-Za-z0-9]+)?)\):\s+\S+/;
 const AUTHOR_HEAD_REGEX = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_. -]+$/;
 
 function hasValidAuthorFormat(raw: string): boolean {
@@ -974,6 +1023,9 @@ export async function executeScopedCommit(params: ScopedCommitParams): Promise<S
   const issueIdNum =
     state.linkedIssueId ?? (Number.isSafeInteger(issueIdFromSubject) ? issueIdFromSubject : 0);
 
+  const isSwarm = task.isolation === "swarm";
+  const effectiveSwarmWorkers = params.swarmWorkers ?? task.swarmWorkers;
+  const effectiveSwarmPosts = params.swarmPosts ?? task.swarmPosts;
   const notePayload = {
     $schema: "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
     generator: "LogNexus",
@@ -994,12 +1046,32 @@ export async function executeScopedCommit(params: ScopedCommitParams): Promise<S
         forbiddenFiles: task.forbiddenFiles,
         decisionBudget: task.decisionBudget,
         ...(task.verificationCmd ? { verificationCmd: task.verificationCmd } : {}),
+        ...(task.assignee ? { assignee: task.assignee } : {}),
+        ...(task.isolation ? { isolation: task.isolation } : {}),
+        ...(task.swarmWorkers !== undefined ? { swarmWorkers: task.swarmWorkers } : {}),
+        ...(task.swarmPosts !== undefined ? { swarmPosts: task.swarmPosts } : {}),
       },
     },
     tier: effectiveTier,
     tierExplicit: Boolean(params.tier),
     author: trimmedAuthor,
     ...(params.escalated ? { escalated: true } : {}),
+    ...(isSwarm || effectiveSwarmWorkers !== undefined || effectiveSwarmPosts !== undefined
+      ? {
+          swarm: {
+            ...(effectiveSwarmWorkers !== undefined
+              ? { workers: effectiveSwarmWorkers }
+              : isSwarm
+                ? { workers: 0 }
+                : {}),
+            ...(effectiveSwarmPosts !== undefined
+              ? { posts: effectiveSwarmPosts }
+              : isSwarm
+                ? { posts: 0 }
+                : {}),
+          },
+        }
+      : {}),
   };
 
   attachNote(`${JSON.stringify(notePayload, null, 2)}\n`, commitSha, { cwd: ws.worktreeRoot });
@@ -1017,6 +1089,10 @@ export async function executeScopedCommit(params: ScopedCommitParams): Promise<S
       return s;
     });
     nextActiveTask = updatedState.activeTask;
+    refreshContextHandoff(ws.worktreeRoot, {
+      scope: scoped.scopeKey,
+      focus: `Completed ${task.id}: ${task.title}`,
+    });
   }
 
   recordCommitTelemetry({

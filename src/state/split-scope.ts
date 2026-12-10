@@ -3,7 +3,10 @@ import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { isInvalidPlaceholderIdentity as isAuditPlaceholderIdentity } from "../audit/audit.js";
+import {
+  isInvalidPlaceholderIdentity as isAuditPlaceholderIdentity,
+  parseIdentity,
+} from "../audit/audit.js";
 import {
   IMMUTABLE_PROTECTED_FLOOR,
   loadAuditPolicyFromGitRef,
@@ -355,6 +358,12 @@ export function isInvalidPlaceholderIdentity(raw: string | null | undefined): bo
   return isAuditPlaceholderIdentity(raw);
 }
 
+/** Rejects blank, placeholder, role-only, or unresolved Gemini identities (`#115` + `B3`). */
+export function isInvalidPlannedByIdentity(raw: string | null | undefined): boolean {
+  if (isInvalidPlaceholderIdentity(raw)) return true;
+  return parseIdentity(raw ?? null)?.family === "gemini/unresolved";
+}
+
 /** Auto-advances `state.activeTask` in natural order after finishing the active task (`F-3`). */
 export function advanceActiveTaskAfterFinish(
   state: ScopeStateV2,
@@ -418,7 +427,7 @@ function renameResilientSync(srcPath: string, destPath: string, timeoutMs = 2_00
   }
 }
 
-function atomicWriteTextSync(targetPath: string, content: string): void {
+export function atomicWriteTextSync(targetPath: string, content: string): void {
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });
   const tmpPath = `${targetPath}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
   let fd: number | null = null;
@@ -445,7 +454,7 @@ function atomicWriteTextSync(targetPath: string, content: string): void {
   }
 }
 
-function atomicWriteJsonSync<T>(targetPath: string, data: T): void {
+export function atomicWriteJsonSync<T>(targetPath: string, data: T): void {
   atomicWriteTextSync(targetPath, `${JSON.stringify(data, null, 2)}\n`);
 }
 
@@ -764,15 +773,36 @@ export function isScopeMergedIntoBase(
   precomputed?: { resolvedBase?: string | null; mergedBranches?: ReadonlySet<string> },
 ): boolean {
   if (!state?.baseSha || !tipSha || tipSha === state.baseSha) return false;
-  if (precomputed?.mergedBranches && state.branch) {
-    return precomputed.mergedBranches.has(state.branch);
-  }
   const resolvedBase =
     precomputed?.resolvedBase !== undefined
       ? precomputed.resolvedBase
       : resolveBaseCommitRef(ws.worktreeRoot, baseRefOrSha);
-  if (!resolvedBase) return false;
-  return isAncestor(ws.worktreeRoot, tipSha, resolvedBase);
+  if (!resolvedBase || tipSha === resolvedBase) return false;
+  const isMerged =
+    precomputed?.mergedBranches && state.branch
+      ? precomputed.mergedBranches.has(state.branch)
+      : isAncestor(ws.worktreeRoot, tipSha, resolvedBase);
+  if (!isMerged) return false;
+
+  // Guard against false positives when a 0-own-commit branch merely fast-forwards `main` via `git merge main` (NB3).
+  if (HEX_COMMIT_SHA_REGEX.test(state.baseSha)) {
+    const firstParent = execGitSafe(
+      ["rev-list", "--first-parent", `${state.baseSha}..${resolvedBase}`],
+      { cwd: ws.worktreeRoot, allowNonZero: true },
+    );
+    if (firstParent.exitCode === 0 && firstParent.stdout) {
+      const mainChain = new Set(
+        firstParent.stdout
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean),
+      );
+      if (mainChain.has(tipSha)) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 function evaluateStaleness(
@@ -976,7 +1006,7 @@ export async function initializeScopeState(params: {
   baseRef?: string;
 }): Promise<ScopedResolution> {
   const rawPlannedBy = params.plannedBy !== undefined ? params.plannedBy.trim() : undefined;
-  if (params.plannedBy !== undefined && isInvalidPlaceholderIdentity(rawPlannedBy)) {
+  if (params.plannedBy !== undefined && isInvalidPlannedByIdentity(rawPlannedBy)) {
     throw new SplitScopeError(
       "REVIEW_GATE_VIOLATION",
       `Invalid Planned-by identity "${params.plannedBy}".`,
@@ -1119,7 +1149,7 @@ export interface SetOrQueueTaskParams {
 
 /** Registers or updates a task contract inside `scope` (`F-3` queue preserves activeTask/startedAt). */
 export function setOrQueueScopeTask(params: SetOrQueueTaskParams): ScopeStateV2 {
-  if (params.plannedBy !== undefined && isInvalidPlaceholderIdentity(params.plannedBy.trim())) {
+  if (params.plannedBy !== undefined && isInvalidPlannedByIdentity(params.plannedBy.trim())) {
     throw new SplitScopeError(
       "REVIEW_GATE_VIOLATION",
       `Invalid Planned-by identity "${params.plannedBy}".`,
@@ -1390,37 +1420,96 @@ export function assertCanCommitCode(resolution: ScopeResolution): {
   return { scoped: resolution, state: resolution.state, task };
 }
 
-function expandBraces(pattern: string): string[] {
+const MAX_BRACE_EXPANSIONS = 64;
+
+function expandBraces(pattern: string, budget = { count: 0 }): string[] {
   const m = /\{([^{}]+)\}/.exec(pattern);
-  if (!m) return [pattern];
+  if (!m) {
+    budget.count += 1;
+    if (budget.count > MAX_BRACE_EXPANSIONS) {
+      throw new SplitScopeError(
+        "REVIEW_INVALID_STATE",
+        `Glob pattern exceeds maximum brace expansion limit (${MAX_BRACE_EXPANSIONS}).`,
+      );
+    }
+    return [pattern];
+  }
   const prefix = pattern.slice(0, m.index);
   const suffix = pattern.slice(m.index + m[0].length);
   const body = m[1] ?? "";
-  return body.split(",").flatMap((alt) => expandBraces(`${prefix}${alt}${suffix}`));
+  return body.split(",").flatMap((alt) => expandBraces(`${prefix}${alt}${suffix}`, budget));
 }
 
-function singleGlobToRegExp(glob: string, ignoreCase = false): RegExp {
-  const n = glob.replace(/\\/g, "/").replace(/^\.\//, "");
-  let re = "^";
-  for (let i = 0; i < n.length; i += 1) {
-    const ch = n.charAt(i);
-    if (ch === "*") {
-      if (n.charAt(i + 1) === "*") {
-        re += n.charAt(i + 2) === "/" ? "(?:.+/)?" : ".*";
-        i += n.charAt(i + 2) === "/" ? 2 : 1;
-      } else {
-        re += "[^/]*";
-      }
-    } else if (ch === "?") {
-      re += "[^/]";
+function matchSegmentWildcard(segment: string, pattern: string): boolean {
+  let si = 0;
+  let pi = 0;
+  let starIdx = -1;
+  let matchIdx = 0;
+
+  while (si < segment.length) {
+    const pc = pattern.charAt(pi);
+    if (pi < pattern.length && (pc === "?" || pc === segment.charAt(si))) {
+      si += 1;
+      pi += 1;
+    } else if (pi < pattern.length && pc === "*") {
+      starIdx = pi;
+      matchIdx = si;
+      pi += 1;
+    } else if (starIdx !== -1) {
+      pi = starIdx + 1;
+      matchIdx += 1;
+      si = matchIdx;
     } else {
-      re += "+^$()|[]{}!.".includes(ch) ? `\\${ch}` : ch;
+      return false;
     }
   }
-  return new RegExp(`${re}$`, ignoreCase ? "i" : "");
+  while (pi < pattern.length && pattern.charAt(pi) === "*") {
+    pi += 1;
+  }
+  return pi === pattern.length;
 }
 
-/** Matches a repo-relative path against glob patterns with brace expansion. */
+function matchesSingleGlob(repoRelPath: string, rawGlob: string, ignoreCase = false): boolean {
+  const normPathRaw = repoRelPath.replace(/\\/g, "/").replace(/^\.\//, "");
+  const normGlobRaw = rawGlob.replace(/\\/g, "/").replace(/^\.\//, "");
+  const normPath = ignoreCase ? normPathRaw.toLowerCase() : normPathRaw;
+  const normGlob = ignoreCase ? normGlobRaw.toLowerCase() : normGlobRaw;
+
+  if (normGlob === "") return false;
+  if (normGlob.endsWith("/") && !normGlob.includes("*") && !normGlob.includes("?")) {
+    return normPath.startsWith(normGlob);
+  }
+
+  const pathSegs = normPath.split("/").filter(Boolean);
+  const globSegs = normGlob.split("/").filter(Boolean);
+  const pLen = pathSegs.length;
+  const gLen = globSegs.length;
+
+  let prev = new Array<boolean>(pLen + 1).fill(false);
+  prev[0] = true;
+
+  for (let gi = 1; gi <= gLen; gi += 1) {
+    const g = globSegs[gi - 1] ?? "";
+    const curr = new Array<boolean>(pLen + 1).fill(false);
+    if (g === "**") {
+      curr[0] = prev[0] ?? false;
+      for (let pi = 1; pi <= pLen; pi += 1) {
+        curr[pi] = Boolean(curr[pi - 1] || prev[pi]);
+      }
+    } else {
+      for (let pi = 1; pi <= pLen; pi += 1) {
+        if (prev[pi - 1] && matchSegmentWildcard(pathSegs[pi - 1] ?? "", g)) {
+          curr[pi] = true;
+        }
+      }
+    }
+    prev = curr;
+  }
+
+  return Boolean(prev[pLen]);
+}
+
+/** Matches a repo-relative path against glob patterns with bounded brace expansion and linear matching. */
 export function matchesAnyGlob(
   repoRelPath: string,
   patterns: readonly string[],
@@ -1428,9 +1517,7 @@ export function matchesAnyGlob(
 ): boolean {
   const posixPath = repoRelPath.replace(/\\/g, "/");
   const ic = Boolean(options.ignoreCase);
-  return patterns.some((p) =>
-    expandBraces(p).some((e) => singleGlobToRegExp(e, ic).test(posixPath)),
-  );
+  return patterns.some((p) => expandBraces(p).some((e) => matchesSingleGlob(posixPath, e, ic)));
 }
 
 /** Validates a full Git object ID (40-hex SHA-1 or 64-hex SHA-256) to prevent prefix brute-forcing. */
