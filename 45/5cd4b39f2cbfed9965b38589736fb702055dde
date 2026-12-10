@@ -1,0 +1,48 @@
+{
+  "$schema": "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
+  "generator": "LogNexus",
+  "version": "1.6.5",
+  "timestamp": "2026-12-10T13:33:02.668Z",
+  "issue": {
+    "id": 123,
+    "title": "feat(state,policy,commit): add multi-worktree Split-Scope engine, base-anchored AuditPolicySchema, and fail-closed MCP scope boundary",
+    "tier": "tier-2"
+  },
+  "subtask": {
+    "id": "T4",
+    "title": "Fix B1 merge-base baseSha, B2 unscoped handoff/resource reads, baseSha hex guard, and commit-cli cycle",
+    "status": "completed",
+    "contract": {
+      "allowedFiles": [
+        "src/state/manager.ts",
+        "src/state/split-scope.ts",
+        "src/state/handoff.ts",
+        "src/state/sync.ts",
+        "src/mcp/resources.ts",
+        "src/commit.ts",
+        "tests/split-scope.test.ts",
+        "tests/handoff.test.ts",
+        "tests/mcp.test.ts"
+      ],
+      "forbiddenFiles": [
+        "src/mcp/tools.ts",
+        "src/cli.ts",
+        "src/index.ts",
+        "tests/packaging.test.ts",
+        "package.json",
+        "package-lock.json",
+        "commands/**",
+        "skills/**",
+        ".claude-plugin/**"
+      ],
+      "decisionBudget": "narrow",
+      "verificationCmd": "npm run lint && npm test && npm run build && npm run version:check",
+      "assignee": "google/gemini-4-hydrogen-high (antigravity)",
+      "isolation": "branch"
+    },
+    "durationSec": 837
+  },
+  "tier": "tier-2",
+  "tierExplicit": false,
+  "author": "google/gemini-4-hydrogen-high (antigravity)"
+}
