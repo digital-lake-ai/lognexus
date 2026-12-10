@@ -1,0 +1,37 @@
+{
+  "$schema": "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
+  "generator": "LogNexus",
+  "version": "1.6.5",
+  "timestamp": "2026-12-10T15:42:21.735Z",
+  "issue": {
+    "id": 123,
+    "title": "feat(state,policy,commit): add multi-worktree Split-Scope engine, base-anchored AuditPolicySchema, and fail-closed MCP scope boundary",
+    "tier": "tier-2"
+  },
+  "subtask": {
+    "id": "T2",
+    "title": "Port opt-in sshsig review attestation engine and ratified blob verification",
+    "status": "completed",
+    "contract": {
+      "allowedFiles": [
+        "src/audit/sshsig-review.ts",
+        "tests/sshsig-review.test.ts"
+      ],
+      "forbiddenFiles": [
+        "src/mcp/tools.ts",
+        "src/cli.ts",
+        "src/index.ts",
+        "src/scaffold.ts",
+        "package.json",
+        "package-lock.json"
+      ],
+      "decisionBudget": "narrow",
+      "verificationCmd": "npm run lint && npm run build && npx vitest run tests/sshsig-review.test.ts",
+      "assignee": "google/gemini-4-hydrogen-high (antigravity)"
+    },
+    "durationSec": 3
+  },
+  "tier": "tier-2",
+  "tierExplicit": false,
+  "author": "google/gemini-4-hydrogen-high (antigravity)"
+}
