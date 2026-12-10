@@ -2,12 +2,14 @@ import { execSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { main as runCliMain } from "../src/cli.js";
 import type { listMcpPrompts, PromptResult } from "../src/mcp/prompts.js";
 import type { listMcpResources, ResourceReadResult } from "../src/mcp/resources.js";
 import { MCP_PROTOCOL_VERSION, MCP_SERVER_VERSION, processMcpMessage } from "../src/mcp/server.js";
 import { listMcpTools, type ToolCallResult } from "../src/mcp/tools.js";
 import { saveState } from "../src/state/manager.js";
+import { initializeScopeState, resolveScopeSync } from "../src/state/split-scope.js";
 
 interface JsonRpcResponse<T = unknown> {
   jsonrpc: string;
@@ -811,6 +813,293 @@ describe("MCP Server (JSON-RPC 2.0 over stdio)", () => {
       );
       expect(response).not.toBeNull();
       expect((response as string).includes("\n")).toBe(false);
+    });
+  });
+
+  describe("Split-Scope Isolation and Fail-Closed Guards", () => {
+    let splitRoot: string;
+    let mainDir: string;
+    let alphaDir: string;
+    let betaDir: string;
+
+    beforeEach(async () => {
+      splitRoot = mkdtempSync(join(tmpdir(), "lognexus-mcp-split-"));
+      mainDir = join(splitRoot, "repo");
+      alphaDir = join(splitRoot, "wt-alpha");
+      betaDir = join(splitRoot, "wt-beta");
+      mkdirSync(mainDir, { recursive: true });
+
+      execSync("git init -b main", { cwd: mainDir, stdio: "ignore" });
+      execSync('git config user.name "Test Runner"', { cwd: mainDir, stdio: "ignore" });
+      execSync('git config user.email "test@example.com"', { cwd: mainDir, stdio: "ignore" });
+      writeFileSync(join(mainDir, "base.txt"), "base\n", "utf8");
+      execSync("git add base.txt", { cwd: mainDir, stdio: "ignore" });
+      execSync('git commit -m "chore: base"', { cwd: mainDir, stdio: "ignore" });
+
+      execSync(`git worktree add -b issue/42-alpha "${alphaDir}" main`, {
+        cwd: mainDir,
+        stdio: "ignore",
+      });
+      execSync(`git worktree add -b issue/43-beta "${betaDir}" main`, {
+        cwd: mainDir,
+        stdio: "ignore",
+      });
+
+      await initializeScopeState({
+        cwd: alphaDir,
+        branch: "issue/42-alpha",
+        baseRefOrSha: "main",
+      });
+    });
+
+    afterEach(() => {
+      delete process.env.LOGNEXUS_SCOPE;
+      try {
+        execSync(`git worktree remove --force "${alphaDir}"`, { cwd: mainDir, stdio: "ignore" });
+      } catch {
+        // best-effort cleanup
+      }
+      try {
+        execSync(`git worktree remove --force "${betaDir}"`, { cwd: mainDir, stdio: "ignore" });
+      } catch {
+        // best-effort cleanup
+      }
+      rmSync(splitRoot, { recursive: true, force: true });
+    });
+
+    it("isolates subtasks across linked worktrees without writing .lognexus/state.json", async () => {
+      const setAlpha = await rpc(
+        "tools/call",
+        {
+          name: "lognexus_state_set_task",
+          arguments: {
+            taskId: "T1",
+            title: "Alpha work",
+            allowedFiles: ["alpha.ts"],
+            forbiddenFiles: [],
+            decisionBudget: "none",
+          },
+        },
+        alphaDir,
+      );
+      expect((setAlpha.result as ToolCallResult).isError).toBeFalsy();
+
+      const setBeta = await rpc(
+        "tools/call",
+        {
+          name: "lognexus_state_set_task",
+          arguments: {
+            taskId: "T2",
+            title: "Beta work",
+            allowedFiles: ["beta.ts"],
+            forbiddenFiles: [],
+            decisionBudget: "none",
+          },
+        },
+        betaDir,
+      );
+      expect((setBeta.result as ToolCallResult).isError).toBeFalsy();
+
+      expect(existsSync(join(alphaDir, ".lognexus", "state.json"))).toBe(false);
+      expect(existsSync(join(betaDir, ".lognexus", "state.json"))).toBe(false);
+
+      const getAlpha = (await rpc(
+        "tools/call",
+        { name: "lognexus_state_get", arguments: {} },
+        alphaDir,
+      ).then((r) => JSON.parse(toolText(r.result as ToolCallResult)))) as {
+        activeIssue: { id: number } | null;
+        currentSubtask: { id: string; status: string } | null;
+      };
+      const getBeta = (await rpc(
+        "tools/call",
+        { name: "lognexus_state_get", arguments: {} },
+        betaDir,
+      ).then((r) => JSON.parse(toolText(r.result as ToolCallResult)))) as {
+        activeIssue: { id: number } | null;
+        currentSubtask: { id: string; status: string } | null;
+      };
+
+      expect(getAlpha.activeIssue?.id).toBe(42);
+      expect(getAlpha.currentSubtask?.id).toBe("T1");
+      expect(getBeta.activeIssue?.id).toBe(43);
+      expect(getBeta.currentSubtask?.id).toBe("T2");
+
+      const finishAlpha = await rpc(
+        "tools/call",
+        { name: "lognexus_state_finish_task", arguments: { taskId: "T1" } },
+        alphaDir,
+      );
+      expect((finishAlpha.result as ToolCallResult).isError).toBeFalsy();
+
+      const betaAfter = (await rpc(
+        "tools/call",
+        { name: "lognexus_state_get", arguments: {} },
+        betaDir,
+      ).then((r) => JSON.parse(toolText(r.result as ToolCallResult)))) as {
+        currentSubtask: { id: string; status: string } | null;
+      };
+      expect(betaAfter.currentSubtask?.id).toBe("T2");
+      expect(betaAfter.currentSubtask?.status).toBe("in-progress");
+    });
+
+    it("fails closed with SCOPE_UNSCOPED on mutating or mismatched-scope calls and leaves foreign scopes untouched", async () => {
+      await rpc(
+        "tools/call",
+        {
+          name: "lognexus_state_set_task",
+          arguments: { taskId: "T1", title: "Alpha task", allowedFiles: ["alpha.ts"] },
+        },
+        alphaDir,
+      );
+
+      const unscopedSet = await rpc(
+        "tools/call",
+        {
+          name: "lognexus_state_set_task",
+          arguments: { taskId: "T9", title: "Should fail", allowedFiles: ["x.ts"] },
+        },
+        mainDir,
+      );
+      const setRes = unscopedSet.result as ToolCallResult;
+      expect(setRes.isError).toBe(true);
+      expect(toolText(setRes)).toContain("SCOPE_UNSCOPED");
+
+      const unscopedFinish = await rpc(
+        "tools/call",
+        { name: "lognexus_state_finish_task", arguments: { taskId: "T1" } },
+        mainDir,
+      );
+      expect((unscopedFinish.result as ToolCallResult).isError).toBe(true);
+      expect(toolText(unscopedFinish.result as ToolCallResult)).toContain("SCOPE_UNSCOPED");
+
+      const unscopedClear = await rpc(
+        "tools/call",
+        { name: "lognexus_state_clear", arguments: {} },
+        mainDir,
+      );
+      expect((unscopedClear.result as ToolCallResult).isError).toBe(true);
+      expect(toolText(unscopedClear.result as ToolCallResult)).toContain("SCOPE_UNSCOPED");
+
+      process.env.LOGNEXUS_SCOPE = "issue__42-alpha";
+      const mismatchGet = await rpc(
+        "tools/call",
+        { name: "lognexus_state_get", arguments: {} },
+        betaDir,
+      );
+      expect((mismatchGet.result as ToolCallResult).isError).toBe(true);
+      expect(toolText(mismatchGet.result as ToolCallResult)).toContain("SCOPE_UNSCOPED");
+
+      const mismatchSet = await rpc(
+        "tools/call",
+        {
+          name: "lognexus_state_set_task",
+          arguments: { taskId: "T9", title: "Hijack attempt", allowedFiles: ["x.ts"] },
+        },
+        betaDir,
+      );
+      expect((mismatchSet.result as ToolCallResult).isError).toBe(true);
+      expect(toolText(mismatchSet.result as ToolCallResult)).toContain("SCOPE_UNSCOPED");
+      delete process.env.LOGNEXUS_SCOPE;
+
+      const alphaResolved = resolveScopeSync({ cwd: alphaDir });
+      expect(alphaResolved.kind).toBe("SCOPED");
+      if (alphaResolved.kind === "SCOPED") {
+        expect(alphaResolved.state?.activeTask).toBe("T1");
+        expect(alphaResolved.state?.tasks.T9).toBeUndefined();
+      }
+    });
+
+    it("fails closed with SCOPE_STALE when protected local guard files are tampered", async () => {
+      await rpc(
+        "tools/call",
+        {
+          name: "lognexus_state_set_task",
+          arguments: { taskId: "T1", title: "Alpha guarded task", allowedFiles: ["alpha.ts"] },
+        },
+        alphaDir,
+      );
+
+      mkdirSync(join(alphaDir, ".gemini"), { recursive: true });
+      writeFileSync(join(alphaDir, ".gemini", "settings.local.json"), "{}\n", "utf8");
+
+      const staleGet = await rpc(
+        "tools/call",
+        { name: "lognexus_state_get", arguments: {} },
+        alphaDir,
+      );
+      expect((staleGet.result as ToolCallResult).isError).toBe(true);
+      expect(toolText(staleGet.result as ToolCallResult)).toContain("SCOPE_STALE");
+
+      const staleSet = await rpc(
+        "tools/call",
+        {
+          name: "lognexus_state_set_task",
+          arguments: { taskId: "T2", title: "Blocked by stale", allowedFiles: ["alpha.ts"] },
+        },
+        alphaDir,
+      );
+      expect((staleSet.result as ToolCallResult).isError).toBe(true);
+      expect(toolText(staleSet.result as ToolCallResult)).toContain("SCOPE_STALE");
+    });
+
+    it("B2 + B2b: keeps state show, lognexus_state_get, resources/read, and lognexus_state_sync working on main while mutating tools fail closed", async () => {
+      await rpc(
+        "tools/call",
+        {
+          name: "lognexus_state_set_task",
+          arguments: { taskId: "T1", title: "Alpha active task", allowedFiles: ["alpha.ts"] },
+        },
+        alphaDir,
+      );
+
+      const getOnMain = await rpc(
+        "tools/call",
+        { name: "lognexus_state_get", arguments: {} },
+        mainDir,
+      );
+      const getMainRes = getOnMain.result as ToolCallResult;
+      expect(getMainRes.isError).toBeFalsy();
+      expect(JSON.parse(toolText(getMainRes))).toMatchObject({
+        activeIssue: null,
+        currentSubtask: null,
+        completedSubtasks: [],
+      });
+
+      const prevCwd = process.cwd();
+      const showLogs: string[] = [];
+      const logSpy = vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+        showLogs.push(args.map((a) => String(a)).join(" "));
+      });
+      let stateShowExit = -1;
+      try {
+        process.chdir(mainDir);
+        stateShowExit = await runCliMain(["state", "show"]);
+      } finally {
+        logSpy.mockRestore();
+        process.chdir(prevCwd);
+      }
+      expect(stateShowExit).toBe(0);
+      expect(showLogs.join("\n")).toContain("Active Issue:      (none)");
+
+      const stateRes = await rpc("resources/read", { uri: "lognexus://state" }, mainDir);
+      expect(stateRes.error).toBeUndefined();
+      const stateContents = (stateRes.result as ResourceReadResult).contents;
+      expect(JSON.parse(stateContents[0].text)).toMatchObject({ activeIssue: null });
+
+      const handoffRes = await rpc("resources/read", { uri: "lognexus://handoff" }, mainDir);
+      expect(handoffRes.error).toBeUndefined();
+      expect((handoffRes.result as ResourceReadResult).contents[0].text).toContain(
+        "# LogNexus Context Handoff",
+      );
+
+      const syncRes = await rpc(
+        "tools/call",
+        { name: "lognexus_state_sync", arguments: {} },
+        mainDir,
+      );
+      expect((syncRes.result as ToolCallResult).isError).toBeFalsy();
+      expect(existsSync(join(mainDir, ".lognexus", "state.json"))).toBe(false);
     });
   });
 });

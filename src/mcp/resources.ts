@@ -67,7 +67,7 @@ export function readStateResource(targetDir: string = process.cwd()): ResourceRe
       {
         uri: STATE_RESOURCE_URI,
         mimeType: "application/json",
-        text: JSON.stringify(loadState(targetDir), null, 2),
+        text: JSON.stringify(loadState(targetDir, { allowUnscoped: true }), null, 2),
       },
     ],
   };

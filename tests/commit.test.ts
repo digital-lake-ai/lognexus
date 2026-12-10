@@ -1,11 +1,23 @@
 import { execSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { executeAtomicCommit, parseCommitArgs } from "../src/commit.js";
+import {
+  executeAtomicCommit,
+  executeScopedCommit,
+  inferDefaultTier,
+  parseCommitArgs,
+} from "../src/commit.js";
 import { getNote } from "../src/notes/notes.js";
+import { readScopeHandoff } from "../src/state/handoff.js";
 import { loadState, setSubtask } from "../src/state/manager.js";
+import {
+  initializeScopeState,
+  resolveScopeSync,
+  setOrQueueScopeTask,
+} from "../src/state/split-scope.js";
+import { inferTierFromAuthor } from "../src/telemetry/detector.js";
 
 describe("Atomic Commit Engine (lognexus commit)", () => {
   let tempDir: string;
@@ -699,5 +711,441 @@ describe("Commit tier routing (inference, escalation and audit trail)", () => {
     expect(note).not.toBeNull();
     const parsed = JSON.parse(note as string) as { swarm?: { workers?: number; posts?: number } };
     expect(parsed.swarm).toEqual({ workers: 3, posts: 18 });
+  });
+
+  it("blocks reviewer role and ambiguous gemini/unresolved identities in executeAtomicCommit", () => {
+    setSubtask("T1", "Role & identity gate", undefined, tempDir);
+    writeFileSync(join(tempDir, "a.ts"), "export const a = 1;\n", "utf8");
+    execSync("git add a.ts", { cwd: tempDir, stdio: "ignore" });
+
+    process.env.LOGNEXUS_ROLE = "reviewer";
+    try {
+      expect(() =>
+        executeAtomicCommit({
+          message: "feat(#15/T1): blocked reviewer",
+          author: "google/gemini-4-hydrogen-high (antigravity)",
+          targetDir: tempDir,
+        }),
+      ).toThrow(/LOGNEXUS_ROLE=reviewer/);
+    } finally {
+      delete process.env.LOGNEXUS_ROLE;
+    }
+
+    expect(() =>
+      executeAtomicCommit({
+        message: "feat(#15/T1): ambiguous gemini identity",
+        author: "google/gemini (antigravity)",
+        targetDir: tempDir,
+      }),
+    ).toThrow(/Invalid placeholder identity/);
+  });
+
+  it("parses --planned-by and --scope flags in parseCommitArgs", () => {
+    const parsed = parseCommitArgs([
+      "-m",
+      "feat(#15/T1): scoped flags",
+      "--author",
+      "google/gemini-4-hydrogen-high",
+      "(antigravity)",
+      "--planned-by",
+      "google/gemini-4-carbon-high",
+      "(antigravity)",
+      "--scope",
+      "issue__15-test-branch",
+    ]);
+    expect(parsed.author).toBe("google/gemini-4-hydrogen-high (antigravity)");
+    expect(parsed.plannedBy).toBe("google/gemini-4-carbon-high (antigravity)");
+    expect(parsed.scope).toBe("issue__15-test-branch");
+  });
+});
+
+describe("Scoped Commit Engine (executeScopedCommit)", () => {
+  let rootDir: string;
+  let mainDir: string;
+  let alphaDir: string;
+  let betaDir: string;
+
+  beforeEach(() => {
+    rootDir = mkdtempSync(join(tmpdir(), "lognexus-scoped-commit-"));
+    mainDir = join(rootDir, "repo");
+    alphaDir = join(rootDir, "wt-alpha");
+    betaDir = join(rootDir, "wt-beta");
+    mkdirSync(mainDir, { recursive: true });
+
+    execSync("git init -b main", { cwd: mainDir, stdio: "ignore" });
+    execSync('git config user.name "Test Runner"', { cwd: mainDir, stdio: "ignore" });
+    execSync('git config user.email "test@example.com"', { cwd: mainDir, stdio: "ignore" });
+    execSync('git config commit.gpgsign "false"', { cwd: mainDir, stdio: "ignore" });
+    writeFileSync(join(mainDir, "base.txt"), "base\n", "utf8");
+    execSync("git add base.txt", { cwd: mainDir, stdio: "ignore" });
+    execSync('git commit -m "chore: initial base"', { cwd: mainDir, stdio: "ignore" });
+
+    execSync(`git worktree add -b issue/42-alpha "${alphaDir}" main`, {
+      cwd: mainDir,
+      stdio: "ignore",
+    });
+    execSync(`git worktree add -b issue/43-beta "${betaDir}" main`, {
+      cwd: mainDir,
+      stdio: "ignore",
+    });
+  });
+
+  afterEach(() => {
+    delete process.env.LOGNEXUS_ROLE;
+    try {
+      execSync(`git worktree remove --force "${alphaDir}"`, { cwd: mainDir, stdio: "ignore" });
+    } catch {
+      // best-effort cleanup
+    }
+    try {
+      execSync(`git worktree remove --force "${betaDir}"`, { cwd: mainDir, stdio: "ignore" });
+    } catch {
+      // best-effort cleanup
+    }
+    rmSync(rootDir, { recursive: true, force: true });
+  });
+
+  it("commits across linked worktrees, attaches pretty-printed JSON notes, and advances queued tasks", async () => {
+    await initializeScopeState({
+      cwd: alphaDir,
+      branch: "issue/42-alpha",
+      baseRefOrSha: "main",
+    });
+    await initializeScopeState({
+      cwd: betaDir,
+      branch: "issue/43-beta",
+      baseRefOrSha: "main",
+    });
+    setOrQueueScopeTask({
+      cwd: alphaDir,
+      taskId: "T1",
+      title: "Implement alpha part 1",
+      allowedFiles: ["alpha.ts"],
+      forbiddenFiles: ["forbidden.ts"],
+      plannedBy: "google/gemini-4-carbon-high (antigravity)",
+    });
+    setOrQueueScopeTask({
+      cwd: alphaDir,
+      taskId: "T2",
+      title: "Implement alpha part 2",
+      allowedFiles: ["alpha2.ts"],
+      queue: true,
+    });
+    setOrQueueScopeTask({
+      cwd: betaDir,
+      taskId: "T1",
+      title: "Implement beta",
+      allowedFiles: ["beta.ts"],
+    });
+
+    writeFileSync(join(alphaDir, "alpha.ts"), "export const alpha = 1;\n", "utf8");
+    writeFileSync(join(betaDir, "beta.ts"), "export const beta = 2;\n", "utf8");
+
+    const resAlpha = await executeScopedCommit({
+      cwd: alphaDir,
+      message: "feat(#42/T1): add alpha implementation",
+      author: "google/gemini-4-hydrogen-high (antigravity)",
+      stageAllowed: true,
+      finishTask: true,
+    });
+
+    expect(resAlpha.commitSha).toHaveLength(40);
+    expect(resAlpha.stagedFiles).toEqual(["alpha.ts"]);
+    expect(resAlpha.nextActiveTask).toBe("T2");
+
+    const alphaNoteRaw = getNote("HEAD", { cwd: alphaDir });
+    expect(alphaNoteRaw).not.toBeNull();
+    expect(alphaNoteRaw).toContain("\n");
+    const alphaNote = JSON.parse(alphaNoteRaw as string) as {
+      subtask: { id: string; status: string };
+      tier: string;
+    };
+    expect(alphaNote.subtask.id).toBe("T1");
+    expect(alphaNote.subtask.status).toBe("completed");
+    expect(alphaNote.tier).toBe("tier-2");
+
+    const alphaMsg = execSync("git log -1 --format=%B HEAD", { cwd: alphaDir, encoding: "utf8" });
+    expect(alphaMsg).toContain("Planned-by: google/gemini-4-carbon-high (antigravity)");
+    expect(alphaMsg).toContain("Authored-by: google/gemini-4-hydrogen-high (antigravity)");
+
+    const resBeta = await executeScopedCommit({
+      cwd: betaDir,
+      message: "feat(#43/T1): add beta implementation",
+      author: "google/gemini-3.8-flash-high (antigravity)",
+      stageAllowed: true,
+      finishTask: true,
+    });
+    expect(resBeta.stagedFiles).toEqual(["beta.ts"]);
+    expect(resBeta.nextActiveTask).toBeNull();
+  });
+
+  it("enforces F-4 plannedBy cascade, rejects Reviewed-by trailers, blocks reviewer role and #115 gemini/unresolved", async () => {
+    await initializeScopeState({
+      cwd: alphaDir,
+      branch: "issue/42-alpha",
+      baseRefOrSha: "main",
+    });
+    setOrQueueScopeTask({
+      cwd: alphaDir,
+      taskId: "T1",
+      title: "Cascaded plannedBy check",
+      allowedFiles: ["alpha.ts"],
+      plannedBy: "google/gemini-4-carbon-high (antigravity)",
+    });
+    writeFileSync(join(alphaDir, "alpha.ts"), "export const v = 1;\n", "utf8");
+
+    await expect(
+      executeScopedCommit({
+        cwd: alphaDir,
+        message: "feat(#42/T1): reviewer blocked",
+        author: "google/gemini-4-hydrogen-high (antigravity)",
+        stageAllowed: true,
+        env: { ...process.env, LOGNEXUS_ROLE: "reviewer" },
+      }),
+    ).rejects.toThrow(/LOGNEXUS_ROLE=reviewer/);
+
+    await expect(
+      executeScopedCommit({
+        cwd: alphaDir,
+        message: "feat(#42/T1): reject unresolved gemini",
+        author: "google/gemini (antigravity)",
+        stageAllowed: true,
+      }),
+    ).rejects.toThrow(/Invalid Authored-by/);
+
+    await expect(
+      executeScopedCommit({
+        cwd: alphaDir,
+        message: "feat(#42/T1): reject reviewed-by\n\nReviewed-by: anthropic/claude-opus-5-5",
+        author: "google/gemini-4-hydrogen-high (antigravity)",
+        stageAllowed: true,
+      }),
+    ).rejects.toThrow(/Reviewed-by/);
+
+    await executeScopedCommit({
+      cwd: alphaDir,
+      message: "feat(#42/T1): explicit plannedBy overrides task",
+      author: "google/gemini-4-hydrogen-high (antigravity)",
+      plannedBy: "google/gemini-4-neon-high (antigravity)",
+      stageAllowed: true,
+    });
+    const commitBody = execSync("git log -1 --format=%B HEAD", { cwd: alphaDir, encoding: "utf8" });
+    expect(commitBody).toContain("Planned-by: google/gemini-4-neon-high (antigravity)");
+  });
+
+  it("keeps inferDefaultTier aligned with inferTierFromAuthor (R1-m1 parity)", () => {
+    const samples = [
+      "google/gemini-4-carbon-high (antigravity)",
+      "google/gemini-4-neon-high (antigravity)",
+      "anthropic/claude-opus-5-5 (claude-desktop)",
+      "google/gemini-4-hydrogen-high (antigravity)",
+      "google/gemini-3.8-flash-high (antigravity)",
+      "google/gemini-3.8-flash-lite (antigravity)",
+      "deepseek/VS Code (kimi-code)",
+      "custom/unlisted-agent (cli)",
+    ];
+    for (const id of samples) {
+      expect(inferDefaultTier(id)).toBe(inferTierFromAuthor(id) ?? "tier-3");
+    }
+  });
+
+  it("B1 + NB1: preserves completed subtask contract/duration/swarm on Split-Scope executeAtomicCommit --finish-task (queued and unqueued) and rejects unresolved reviewer", async () => {
+    await initializeScopeState({
+      cwd: alphaDir,
+      branch: "issue/42-alpha",
+      baseRefOrSha: "main",
+    });
+
+    setOrQueueScopeTask({
+      cwd: alphaDir,
+      taskId: "T1",
+      title: "Queued step 1",
+      allowedFiles: ["a1.ts"],
+      forbiddenFiles: [],
+      decisionBudget: "none",
+      isolation: "swarm",
+      swarmWorkers: 2,
+      swarmPosts: 5,
+    });
+    setOrQueueScopeTask({
+      cwd: alphaDir,
+      taskId: "T2",
+      title: "Queued step 2",
+      allowedFiles: ["a2.ts"],
+      forbiddenFiles: [],
+      decisionBudget: "none",
+      queue: true,
+    });
+
+    writeFileSync(join(alphaDir, "a1.ts"), "export const a1 = true;\n", "utf8");
+    execSync("git add a1.ts", { cwd: alphaDir, stdio: "ignore" });
+
+    // NB1: reject ambiguous gemini/unresolved reviewer
+    expect(() =>
+      executeAtomicCommit({
+        message: "feat(#42/T1): nb1 unresolved reviewer",
+        author: "google/gemini-4-hydrogen-high (antigravity)",
+        reviewer: "google/gemini (antigravity)",
+        targetDir: alphaDir,
+      }),
+    ).toThrow(/Ambiguous identity for reviewer/);
+
+    // B1 queued case: T1 finishes and advances queue to T2, yet T1's Git Note retains T1 + contract + duration + swarm
+    const resT1 = executeAtomicCommit({
+      message: "feat(#42/T1): finish T1 via atomic commit",
+      author: "google/gemini-4-hydrogen-high (antigravity)",
+      finishTask: true,
+      targetDir: alphaDir,
+    });
+    expect(resT1.subtaskCompleted).toBe("T1");
+
+    const noteT1Raw = getNote(resT1.sha, { cwd: alphaDir });
+    expect(noteT1Raw).not.toBeNull();
+    const noteT1 = JSON.parse(noteT1Raw as string) as {
+      subtask: {
+        id: string;
+        title: string;
+        status: string;
+        durationSec?: number;
+        contract?: { allowedFiles: string[] };
+      } | null;
+      swarm?: { workers?: number; posts?: number };
+    };
+    expect(noteT1.subtask?.id).toBe("T1");
+    expect(noteT1.subtask?.title).toBe("Queued step 1");
+    expect(noteT1.subtask?.status).toBe("completed");
+    expect(noteT1.subtask?.contract?.allowedFiles).toEqual(["a1.ts"]);
+    expect(noteT1.subtask?.durationSec).toBeGreaterThanOrEqual(1);
+    expect(noteT1.swarm).toEqual({ workers: 2, posts: 5 });
+
+    const stateAfterT1 = loadState(alphaDir);
+    expect(stateAfterT1.currentSubtask?.id).toBe("T2");
+    expect(stateAfterT1.currentSubtask?.status).toBe("in-progress");
+
+    // B1 unqueued case: T2 finishes with no T3 queued; T2's Git Note still preserves T2 + contract + duration
+    writeFileSync(join(alphaDir, "a2.ts"), "export const a2 = true;\n", "utf8");
+    execSync("git add a2.ts", { cwd: alphaDir, stdio: "ignore" });
+    const resT2 = executeAtomicCommit({
+      message: "feat(#42/T2): finish T2 without queued next",
+      author: "google/gemini-4-hydrogen-high (antigravity)",
+      finishTask: true,
+      targetDir: alphaDir,
+    });
+    expect(resT2.subtaskCompleted).toBe("T2");
+
+    const noteT2 = JSON.parse(getNote(resT2.sha, { cwd: alphaDir }) as string) as {
+      subtask: {
+        id: string;
+        title: string;
+        status: string;
+        durationSec?: number;
+        contract?: { allowedFiles: string[] };
+      } | null;
+    };
+    expect(noteT2.subtask?.id).toBe("T2");
+    expect(noteT2.subtask?.title).toBe("Queued step 2");
+    expect(noteT2.subtask?.status).toBe("completed");
+    expect(noteT2.subtask?.contract?.allowedFiles).toEqual(["a2.ts"]);
+    expect(noteT2.subtask?.durationSec).toBeGreaterThanOrEqual(1);
+    expect(loadState(alphaDir).currentSubtask).toBeNull();
+  });
+
+  it("B2 + NB2: executeAtomicCommit fails closed on unscoped branches and cross-worktree --scope, and executeScopedCommit rejects sec, records swarm, and refreshes handoff", async () => {
+    const unscopedWt = join(rootDir, "wt-unscoped");
+    execSync(`git worktree add -b feature/unscoped "${unscopedWt}" main`, {
+      cwd: mainDir,
+      stdio: "ignore",
+    });
+
+    try {
+      await initializeScopeState({
+        cwd: alphaDir,
+        branch: "issue/42-alpha",
+        baseRefOrSha: "main",
+      });
+      setOrQueueScopeTask({
+        cwd: alphaDir,
+        taskId: "T1",
+        title: "Alpha scoped swarm task",
+        allowedFiles: ["a.ts"],
+        isolation: "swarm",
+        swarmWorkers: 2,
+        swarmPosts: 9,
+      });
+
+      // B2 case 1: unscoped branch with Split-Scope layout active must throw SCOPE_UNSCOPED without committing
+      const unscopedBefore = execSync("git rev-parse HEAD", {
+        cwd: unscopedWt,
+        encoding: "utf8",
+      }).trim();
+      writeFileSync(join(unscopedWt, "u.ts"), "export const u = 1;\n", "utf8");
+      execSync("git add u.ts", { cwd: unscopedWt, stdio: "ignore" });
+      expect(() =>
+        executeAtomicCommit({
+          message: "feat(#99/T1): should fail unscoped",
+          author: "google/gemini-4-hydrogen-high (antigravity)",
+          targetDir: unscopedWt,
+        }),
+      ).toThrow(/SCOPE_UNSCOPED/);
+      const unscopedAfter = execSync("git rev-parse HEAD", {
+        cwd: unscopedWt,
+        encoding: "utf8",
+      }).trim();
+      expect(unscopedAfter).toBe(unscopedBefore);
+
+      // B2 case 2: cross-worktree --scope from betaDir pointing to issue/42-alpha must throw SCOPE_UNSCOPED BEFORE committing
+      const betaBefore = execSync("git rev-parse HEAD", { cwd: betaDir, encoding: "utf8" }).trim();
+      writeFileSync(join(betaDir, "a.ts"), "export const cross = 1;\n", "utf8");
+      execSync("git add a.ts", { cwd: betaDir, stdio: "ignore" });
+      expect(() =>
+        executeAtomicCommit({
+          message: "feat(#42/T1): cross-worktree hijack",
+          author: "google/gemini-4-hydrogen-high (antigravity)",
+          scope: "issue/42-alpha",
+          targetDir: betaDir,
+        }),
+      ).toThrow(/SCOPE_UNSCOPED/);
+      const betaAfter = execSync("git rev-parse HEAD", { cwd: betaDir, encoding: "utf8" }).trim();
+      expect(betaAfter).toBe(betaBefore);
+
+      // NB2: reject `sec`, emit swarm metrics in Git Note, and refresh <scopeDir>/handoff.md on finishTask
+      writeFileSync(join(alphaDir, "a.ts"), "export const a = 42;\n", "utf8");
+      await expect(
+        executeScopedCommit({
+          cwd: alphaDir,
+          message: "sec(#42/T1): reject non-audit sec type",
+          author: "google/gemini-4-hydrogen-high (antigravity)",
+          stageAllowed: true,
+        }),
+      ).rejects.toThrow(/Commit subject must match/);
+
+      const scopedRes = await executeScopedCommit({
+        cwd: alphaDir,
+        message: "feat(#42/T1): complete swarm task with handoff",
+        author: "google/gemini-4-hydrogen-high (antigravity)",
+        stageAllowed: true,
+        finishTask: true,
+      });
+      const scopedNote = JSON.parse(getNote(scopedRes.commitSha, { cwd: alphaDir }) as string) as {
+        swarm?: { workers?: number; posts?: number };
+      };
+      expect(scopedNote.swarm).toEqual({ workers: 2, posts: 9 });
+
+      const resolvedAlpha = resolveScopeSync({ cwd: alphaDir });
+      expect(resolvedAlpha.kind).toBe("SCOPED");
+      if (resolvedAlpha.kind === "SCOPED") {
+        expect(existsSync(resolvedAlpha.handoffFilePath)).toBe(true);
+        const handoffContent = readFileSync(resolvedAlpha.handoffFilePath, "utf8");
+        expect(handoffContent).toContain("Completed T1: Alpha scoped swarm task");
+      }
+      const readBack = await readScopeHandoff({ cwd: alphaDir });
+      expect(readBack.markdown).toContain("Completed T1: Alpha scoped swarm task");
+    } finally {
+      try {
+        execSync(`git worktree remove --force "${unscopedWt}"`, { cwd: mainDir, stdio: "ignore" });
+      } catch {
+        // best-effort cleanup
+      }
+    }
   });
 });
