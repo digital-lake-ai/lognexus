@@ -403,14 +403,16 @@ export function executeAtomicCommit(options: CommitOptions): CommitResult {
   }
 
   const reviewer = options.reviewer?.trim() || null;
-  if (
-    reviewer &&
-    (isInvalidPlaceholderIdentity(reviewer) ||
-      parseIdentity(reviewer)?.family === "gemini/unresolved")
-  ) {
+  if (reviewer && isInvalidPlaceholderIdentity(reviewer)) {
     recordReviewGateBlock(cwd);
     throw new Error(
       `Invalid placeholder identity for reviewer: '${reviewer}'. Specify your exact runtime model identity (e.g. 'anthropic/claude-opus-5-5 (claude-code)').`,
+    );
+  }
+  if (reviewer && parseIdentity(reviewer)?.family === "gemini/unresolved") {
+    recordReviewGateBlock(cwd);
+    throw new Error(
+      `Ambiguous identity for reviewer: '${reviewer}'. Specify your exact canonical model identity.`,
     );
   }
 

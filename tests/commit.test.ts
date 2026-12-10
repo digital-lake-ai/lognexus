@@ -988,7 +988,7 @@ describe("Scoped Commit Engine (executeScopedCommit)", () => {
         reviewer: "google/gemini (antigravity)",
         targetDir: alphaDir,
       }),
-    ).toThrow(/Invalid placeholder identity for reviewer/);
+    ).toThrow(/Ambiguous identity for reviewer/);
 
     // B1 queued case: T1 finishes and advances queue to T2, yet T1's Git Note retains T1 + contract + duration + swarm
     const resT1 = executeAtomicCommit({
