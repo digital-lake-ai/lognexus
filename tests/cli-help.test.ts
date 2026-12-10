@@ -518,4 +518,12 @@ describe("CLI init --protect-tokens parsing and notices", () => {
     await expect(main(["handoff", "--review", "--pr=abc"])).rejects.toThrow("EXIT:1");
     expect(errors.join("\n")).toContain("Cannot combine --review");
   });
+
+  it("treats new v1.7.0 value flags as value-taking in hasStandaloneHelpFlag and rejects boolean flags there", () => {
+    expect(hasStandaloneHelpFlag(["seal", "--scope", "--help"])).toBe(false);
+    expect(hasStandaloneHelpFlag(["audit", "--base", "--help", "--ci"])).toBe(false);
+    expect(hasStandaloneHelpFlag(["review", "prepare", "--summary", "--help"])).toBe(false);
+    expect(hasStandaloneHelpFlag(["seal", "--dry-run", "--help"])).toBe(true);
+    expect(hasStandaloneHelpFlag(["note", "sync", "--normalize", "-h"])).toBe(true);
+  });
 });

@@ -4,6 +4,15 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { auditBranch, formatAuditResult } from "./audit/audit.js";
+import {
+  handleAuditV2Cli,
+  handleCheckProtectedCli,
+  handleNoteSyncCli,
+  handlePrCli,
+  handleReviewCli,
+  handleScopeCli,
+  handleSealCli,
+} from "./cli-v17.js";
 import { executeAtomicCommit, type ParsedCommitArgs, parseCommitArgs } from "./commit.js";
 import { runDiagnostics } from "./doctor.js";
 import { startMcpServer } from "./mcp/server.js";
@@ -19,10 +28,12 @@ import {
 import { initProject, parseTokenShieldMode, type TokenShieldMode } from "./scaffold.js";
 import {
   generateContextHandoff,
+  readScopeHandoff,
   renderCompactDispatchPrompt,
   renderContextHandoff,
   renderReviewDispatchPrompt,
   writeContextHandoffFile,
+  writeScopeHandoff,
 } from "./state/handoff.js";
 import {
   clearState,
@@ -64,6 +75,7 @@ import {
   readTermsConsent,
   UPGRADE_COMMAND,
 } from "./update/gate.js";
+import { SplitScopeError } from "./utils/ntfs-io.js";
 
 function getCliDir(): string {
   return dirname(fileURLToPath(import.meta.url));
@@ -181,8 +193,13 @@ Commands:
   state        Manage persistent agent state (.lognexus/state.json)
   note         Manage Git Notes under refs/notes/lognexus (git-ai standard)
   timeline     Reconstruct the branch Journey Timeline and draft a PR body
-  audit        Audit commit conventions, authorship trailers and review gate
+  audit        Audit commit conventions, trailers, review gate, or v2 invariants
   handoff      Generate .lognexus/handoff.md with the full cycle context (--json)
+  seal         Deterministic PR close pipeline with opt-in sshsig & ANSI HUD
+  check-protected  Verify protected paths & signed blob ratifications in branch range
+  review       Prepare, inspect, sign (ssh-keygen -Y), and verify task reviews
+  scope        Manage Split-Scope v0.2 worktree scopes (init, list, status, gc)
+  pr           Safe pull request merge (--merge / --no-ff) with provenance trailers
   telemetry    Opt-in performance monitoring, stack profiler and ROI report
   mcp          Start the LogNexus MCP server (stdio JSON-RPC 2.0) for native AI agents
   terms        Inspect or accept the LogNexus legal terms (--accept, --status)
@@ -243,6 +260,7 @@ Note Subcommands:
                                     [--limit <n>] [--json] (strictly local, 0 network calls)
   lognexus note push [remote]       Push refs/notes/lognexus to remote (default: origin)
   lognexus note fetch [remote]      Fetch refs/notes/lognexus from remote
+  lognexus note sync [flags]        Merge & sync NDJSON notes (--normalize, --remote, --no-push)
 
 Timeline & Audit:
   lognexus timeline [base] [flags]  Print the Journey Timeline of the branch vs. base branch
@@ -250,7 +268,17 @@ Timeline & Audit:
     --pr-body                       Emit the ready-to-use PR body draft
   lognexus audit [base]             Audit commit format, Authored-by trailer, Git Notes,
                                     subtask file contracts and reviewer separation
+                                    [--v2] [--ci] [--base <ref>] [--head <ref>] [--json]
+                                    [--require-sshsig] [--signers-from <ref>] [--scope <k>]
                                     (exits with code 1 on errors)
+  lognexus check-protected [flags]  Verify system/policy protected files (--base, --head, --print-ratify)
+
+Seal, Review & Split-Scope:
+  lognexus seal [flags]             Deterministic closing gate (--dry-run, --json, --no-color,
+                                    --scope, --pr, --base, --remote, --key, --signer, --ratify)
+  lognexus review <subcmd>          prepare | show | sign | verify | status
+  lognexus scope <subcmd>           init | list | status | bind | clear | reset | refresh-guards | gc
+  lognexus pr merge [pr] [flags]    Deterministic --no-ff GitHub merge with provenance trailers
 
 Context Handoff:
   lognexus handoff                  Write .lognexus/handoff.md and print the cycle handoff
@@ -259,6 +287,9 @@ Context Handoff:
     --review                        Render the Cross-Vendor / Independent Review prompt
     --pr <num>                      Pull request number to embed in --review output
     --reviewer <id>                 Reviewer identity to embed in --review output
+    --scope <key>                   Target a Split-Scope handoff file
+    --focus <text>                  Record a scoped handoff focus note
+    --show                          Read and print the active handoff without overwriting
 
 MCP Server:
   lognexus mcp                      Start MCP server on stdio (JSON-RPC 2.0) for Claude Code,
@@ -429,7 +460,17 @@ async function handleDoctor(args: string[] = []) {
   }
 }
 
-export async function handleStatus(targetDir: string = process.cwd()) {
+export async function handleStatus(
+  targetDir: string = process.cwd(),
+  args: readonly string[] = [],
+): Promise<number> {
+  if (
+    args.includes("--scope") ||
+    args.some((a) => a.startsWith("--scope=")) ||
+    args.includes("--json")
+  ) {
+    return await handleScopeCli(["status", ...args]);
+  }
   printHeader();
   const st = getProjectStatus(targetDir);
 
@@ -453,6 +494,7 @@ export async function handleStatus(targetDir: string = process.cwd()) {
     );
   }
   console.log("");
+  return 0;
 }
 
 export async function handleState(args: string[], targetDir: string = process.cwd()) {
@@ -581,7 +623,7 @@ export async function handleState(args: string[], targetDir: string = process.cw
   }
 }
 
-async function handleNote(args: string[]) {
+async function handleNote(args: string[]): Promise<number> {
   const sub = args[0]?.toLowerCase() || "show";
 
   switch (sub) {
@@ -797,7 +839,7 @@ async function handleNote(args: string[]) {
         const arg = args[i];
         if (arg === "--help" || arg === "-h") {
           printUsage();
-          return;
+          return 0;
         }
         if (arg === "--since" || arg === "--issue" || arg === "-o" || arg === "--output") {
           const val = args[i + 1];
@@ -805,7 +847,7 @@ async function handleNote(args: string[]) {
             console.error(`Missing value for '${arg}'.\n`);
             printUsage();
             process.exitCode = 1;
-            return;
+            return 1;
           }
           if (arg === "--since") since = val;
           else if (arg === "--issue") issue = val;
@@ -815,12 +857,12 @@ async function handleNote(args: string[]) {
           console.error(`[ERROR] Unknown note export option: ${arg}\n`);
           printUsage();
           process.exitCode = 1;
-          return;
+          return 1;
         } else {
           console.error(`[ERROR] Unknown argument for note export: ${arg}\n`);
           printUsage();
           process.exitCode = 1;
-          return;
+          return 1;
         }
       }
 
@@ -835,24 +877,31 @@ async function handleNote(args: string[]) {
         const msg = err instanceof Error ? err.message : String(err);
         console.error(`[ERROR] Note export failed: ${msg}\n`);
         process.exitCode = 1;
-        return;
+        return 1;
       }
       break;
     }
+
+    case "sync":
+      return await handleNoteSyncCli(args.slice(1));
 
     default:
       console.error(`Unknown note subcommand: ${sub}\n`);
       printUsage();
       process.exit(1);
   }
+  return 0;
 }
 
 async function handleHandoff(args: string[]) {
   let asJson = false;
   let asPrompt = false;
   let asReview = false;
+  let asShow = false;
   let prNumber: number | undefined;
   let reviewer: string | undefined;
+  let scope: string | undefined;
+  let focus: string | undefined;
 
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
@@ -862,6 +911,22 @@ async function handleHandoff(args: string[]) {
       asPrompt = true;
     } else if (arg === "--review") {
       asReview = true;
+    } else if (arg === "--show") {
+      asShow = true;
+    } else if (arg === "--scope" || arg.startsWith("--scope=")) {
+      const rawScope = arg === "--scope" ? args[++i] : arg.slice("--scope=".length);
+      if (!rawScope || rawScope.startsWith("-") || rawScope.trim() === "") {
+        console.error("Missing or invalid value for --scope in handoff.\n");
+        process.exit(1);
+      }
+      scope = rawScope.trim();
+    } else if (arg === "--focus" || arg.startsWith("--focus=")) {
+      const rawFocus = arg === "--focus" ? args[++i] : arg.slice("--focus=".length);
+      if (!rawFocus || rawFocus.startsWith("-") || rawFocus.trim() === "") {
+        console.error("Missing or invalid value for --focus in handoff.\n");
+        process.exit(1);
+      }
+      focus = rawFocus.trim();
     } else if (arg === "--pr" || arg.startsWith("--pr=")) {
       const rawPr = arg === "--pr" ? args[++i] : arg.slice("--pr=".length);
       if (!rawPr || rawPr.startsWith("-") || !/^[1-9]\d*$/.test(rawPr.trim())) {
@@ -889,9 +954,34 @@ async function handleHandoff(args: string[]) {
     }
   }
 
-  if (asReview && (asPrompt || asJson)) {
-    console.error("Cannot combine --review with --prompt or --json.\n");
+  if (asReview && (asPrompt || asJson || asShow)) {
+    console.error("Cannot combine --review with --prompt, --json, or --show.\n");
     process.exit(1);
+  }
+
+  if (asShow) {
+    const readRes = await readScopeHandoff({ cwd: process.cwd(), explicitScope: scope });
+    if (asJson) {
+      console.log(JSON.stringify(readRes, null, 2));
+    } else {
+      console.log(readRes.markdown ?? "(no handoff recorded yet)");
+    }
+    return;
+  }
+
+  if (focus !== undefined || (scope !== undefined && !asReview && !asPrompt)) {
+    const writeRes = await writeScopeHandoff({
+      cwd: process.cwd(),
+      explicitScope: scope,
+      focus: focus ?? "",
+    });
+    if (asJson) {
+      console.log(JSON.stringify(writeRes, null, 2));
+    } else {
+      console.log(`[OK] Updated handoff: ${writeRes.handoffPath}\n`);
+      console.log(writeRes.markdown);
+    }
+    return;
   }
 
   if (asReview) {
@@ -959,7 +1049,23 @@ async function handleTimeline(args: string[]) {
   console.log("");
 }
 
-async function handleAudit(args: string[]) {
+const AUDIT_V2_FLAGS = new Set([
+  "--v2",
+  "--ci",
+  "--base",
+  "--head",
+  "--require-sshsig",
+  "--signers-from",
+  "--scope",
+  "--max-files",
+  "--max-loc",
+  "--json",
+]);
+
+async function handleAudit(args: string[]): Promise<number> {
+  if (args.some((arg) => AUDIT_V2_FLAGS.has(arg) || arg.includes("="))) {
+    return await handleAuditV2Cli(args);
+  }
   const baseBranch = args.find((arg) => !arg.startsWith("-")) || "main";
   const result = auditBranch(baseBranch);
 
@@ -968,7 +1074,7 @@ async function handleAudit(args: string[]) {
 
   if (result.passed && result.violations.length === 0) {
     console.log(`${formatAuditResult(result)}\n`);
-    return;
+    return 0;
   }
 
   for (const violation of result.violations) {
@@ -983,6 +1089,7 @@ async function handleAudit(args: string[]) {
   if (!result.passed) {
     process.exit(1);
   }
+  return 0;
 }
 
 async function handleCommit(args: string[]) {
@@ -1010,6 +1117,8 @@ async function handleCommit(args: string[]) {
       message: parsed.message,
       author: parsed.author,
       reviewer: parsed.reviewer,
+      plannedBy: parsed.plannedBy,
+      scope: parsed.scope,
       finishTask: parsed.finishTask,
       allowEmpty: parsed.allowEmpty,
       tier: parsed.tier,
@@ -1402,6 +1511,26 @@ const VALUE_TAKING_FLAGS = new Set([
   "--discover",
   "--watermark",
   "--site-json",
+  "--base",
+  "--head",
+  "--signers-from",
+  "--scope",
+  "--focus",
+  "--pr",
+  "--key",
+  "--signer",
+  "--ratify",
+  "--verdict",
+  "--summary",
+  "--task",
+  "--remote",
+  "--ref",
+  "--pinned-sha",
+  "--reason",
+  "--linked-issue",
+  "--planned-by",
+  "--max-files",
+  "--max-loc",
 ]);
 
 /**
@@ -1435,69 +1564,86 @@ export async function main(args: string[] = process.argv.slice(2)): Promise<numb
 
   runStartupGate(command);
 
-  switch (command) {
-    case "commit":
-      await handleCommit(args.slice(1));
-      break;
-    case "telemetry":
-      await handleTelemetry(args.slice(1));
-      break;
-    case "init":
-      await handleInit(args.slice(1));
-      break;
-    case "doctor":
-      await maybePromptTelemetryConsent({
-        command,
-        args: args.slice(1),
-        targetDir: process.cwd(),
-      });
-      await handleDoctor(args.slice(1));
-      break;
-    case "status":
-      await maybePromptTelemetryConsent({
-        command,
-        args: args.slice(1),
-        targetDir: process.cwd(),
-      });
-      await handleStatus();
-      break;
-    case "state":
-      await handleState(args.slice(1));
-      break;
-    case "note":
-      await handleNote(args.slice(1));
-      break;
-    case "timeline":
-      await handleTimeline(args.slice(1));
-      break;
-    case "audit":
-      await handleAudit(args.slice(1));
-      break;
-    case "handoff":
-      await handleHandoff(args.slice(1));
-      break;
-    case "terms":
-      await handleTerms(args.slice(1));
-      break;
-    case "mcp":
-      // stdout is reserved for JSON-RPC frames: never print the banner here.
-      await startMcpServer();
-      break;
-    case "version":
-    case "--version":
-    case "-v":
-      console.log(getCliVersion());
-      break;
-    case "help":
-    case "--help":
-    case "-h":
-    case undefined:
-      printUsage();
-      break;
-    default:
-      console.error(`Unknown command: ${command}\n`);
-      printUsage();
-      process.exit(1);
+  try {
+    switch (command) {
+      case "commit":
+        await handleCommit(args.slice(1));
+        break;
+      case "telemetry":
+        await handleTelemetry(args.slice(1));
+        break;
+      case "init":
+        await handleInit(args.slice(1));
+        break;
+      case "doctor":
+        await maybePromptTelemetryConsent({
+          command,
+          args: args.slice(1),
+          targetDir: process.cwd(),
+        });
+        await handleDoctor(args.slice(1));
+        break;
+      case "status":
+        await maybePromptTelemetryConsent({
+          command,
+          args: args.slice(1),
+          targetDir: process.cwd(),
+        });
+        return await handleStatus(process.cwd(), args.slice(1));
+      case "state":
+        await handleState(args.slice(1));
+        break;
+      case "note":
+        return await handleNote(args.slice(1));
+      case "timeline":
+        await handleTimeline(args.slice(1));
+        break;
+      case "audit":
+        return await handleAudit(args.slice(1));
+      case "handoff":
+        await handleHandoff(args.slice(1));
+        break;
+      case "seal":
+        return await handleSealCli(args.slice(1));
+      case "check-protected":
+        return await handleCheckProtectedCli(args.slice(1));
+      case "review":
+        return await handleReviewCli(args.slice(1));
+      case "scope":
+        return await handleScopeCli(args.slice(1));
+      case "gc":
+        return await handleScopeCli(["gc", ...args.slice(1)]);
+      case "pr":
+        return await handlePrCli(args.slice(1));
+      case "terms":
+        await handleTerms(args.slice(1));
+        break;
+      case "mcp":
+        // stdout is reserved for JSON-RPC frames: never print the banner here.
+        await startMcpServer();
+        break;
+      case "version":
+      case "--version":
+      case "-v":
+        console.log(getCliVersion());
+        break;
+      case "help":
+      case "--help":
+      case "-h":
+      case undefined:
+        printUsage();
+        break;
+      default:
+        console.error(`Unknown command: ${command}\n`);
+        printUsage();
+        process.exit(1);
+    }
+  } catch (err: unknown) {
+    if (err instanceof SplitScopeError) {
+      console.error(`[FAIL] (${err.code}) ${err.message}\n`);
+      return err.code === "AMBIGUOUS_DETACHED_SCOPE" ? 2 : 1;
+    }
+    throw err;
   }
 
   return 0;
@@ -1524,8 +1670,18 @@ export function isDirectCliExecution(argv1: string | undefined = process.argv[1]
 }
 
 if (isDirectCliExecution()) {
-  main().catch((err) => {
-    console.error("Fatal error:", err);
-    process.exit(1);
-  });
+  main()
+    .then((exitCode) => {
+      if (exitCode !== 0) {
+        process.exitCode = exitCode;
+      }
+    })
+    .catch((err) => {
+      if (err instanceof SplitScopeError) {
+        console.error(`[FAIL] (${err.code}) ${err.message}\n`);
+        process.exit(err.code === "AMBIGUOUS_DETACHED_SCOPE" ? 2 : 1);
+      }
+      console.error("Fatal error:", err);
+      process.exit(1);
+    });
 }
