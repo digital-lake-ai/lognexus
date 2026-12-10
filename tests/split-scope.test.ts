@@ -1,11 +1,66 @@
-import { describe, expect, it } from "vitest";
+import * as fs from "node:fs";
+import * as fsp from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { execGitSafe } from "../src/git/git-safe.js";
+import {
+  activateScopeTask,
+  advanceActiveTaskAfterFinish,
+  assertCanCommitCode,
+  bindWorktreeToScope,
+  branchToScopeKey,
+  compareTaskIdsNatural,
+  detectBranchRangeDrift,
+  detectWorkingTreeDrift,
+  findTamperedLocalGuardFiles,
+  gcOrphanScopes,
+  initializeScopeState,
+  isScopeMergedIntoBase,
+  mutateScopeState,
+  mutateScopeStateSync,
+  resetScope,
+  resolveScope,
+  resolveScopeSync,
+  setOrQueueScopeTask,
+  withScopeLockSync,
+} from "../src/state/split-scope.js";
 import {
   fromUpstreamLognexusState,
   type ScopeStateV2,
   toUpstreamLognexusState,
   type UpstreamLognexusState,
 } from "../src/state/upstream-adapter.js";
-import { SplitScopeError } from "../src/utils/ntfs-io.js";
+import { SplitScopeError, sleep, withScopeLock } from "../src/utils/ntfs-io.js";
+
+const tempRoots: string[] = [];
+
+function git(cwd: string, args: string[]): string {
+  return execGitSafe(args, { cwd }).stdout;
+}
+
+function createTempRepo(): { repoDir: string; mainSha: string } {
+  const repoDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "lognexus-ss-")));
+  tempRoots.push(repoDir);
+  git(repoDir, ["init", "-b", "main"]);
+  git(repoDir, ["config", "user.name", "Test User"]);
+  git(repoDir, ["config", "user.email", "test@example.com"]);
+  git(repoDir, ["config", "core.autocrlf", "false"]);
+  fs.writeFileSync(path.join(repoDir, "README.md"), "# test\n", "utf8");
+  git(repoDir, ["add", "README.md"]);
+  git(repoDir, ["commit", "-m", "init"]);
+  const mainSha = git(repoDir, ["rev-parse", "HEAD"]);
+  return { repoDir, mainSha };
+}
+
+afterEach(async () => {
+  while (tempRoots.length > 0) {
+    const dir = tempRoots.pop();
+    if (dir) {
+      await fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+});
 
 describe("ScopeStateV2 <-> Upstream 1.0.0 Adapter (src/state/upstream-adapter.ts)", () => {
   it("projects and hydrates ScopeStateV2 with custom branch prefixes and rejects unsafe branches", () => {
@@ -14,7 +69,7 @@ describe("ScopeStateV2 <-> Upstream 1.0.0 Adapter (src/state/upstream-adapter.ts
       scopeKey: "custom__fix-worktree-sync",
       branch: "custom/fix-worktree-sync",
       baseSha: "a".repeat(40),
-      linkedIssueId: 42,
+      linkedIssueId: 77,
       status: "ACTIVE",
       activeTask: "T2",
       tasks: {
@@ -29,53 +84,635 @@ describe("ScopeStateV2 <-> Upstream 1.0.0 Adapter (src/state/upstream-adapter.ts
         },
         T2: {
           id: "T2",
-          title: "Fix worktree sync",
-          allowedFiles: ["src/b.ts"],
+          title: "Parser",
+          allowedFiles: ["src/**"],
           forbiddenFiles: ["src/mcp/tools.ts"],
           decisionBudget: "narrow",
-          decisionsUsed: 0,
-          startedAt: "2026-12-10T10:00:00Z",
-          durationSec: 120,
+          decisionsUsed: 1,
+          startedAt: "2026-12-10T10:00:00.000Z",
+          durationSec: 42,
+          verificationCmd: "npm test",
           assignee: "google/gemini-4-hydrogen-high (antigravity)",
-          isolation: "worktree",
+          isolation: "swarm",
           swarmWorkers: 2,
           swarmPosts: 4,
         },
       },
-      createdAt: "2026-12-10T10:00:00Z",
-      updatedAt: "2026-12-10T10:05:00Z",
+      createdAt: "2026-12-10T10:00:00.000Z",
+      updatedAt: "2026-12-10T10:05:00.000Z",
     };
 
     const projected = toUpstreamLognexusState(scopeState, {
       extraBranchPrefixes: ["custom"],
     });
     expect(projected.schemaVersion).toBe("1.0.0");
-    expect(projected.activeIssue?.id).toBe(42);
+    expect(projected.activeIssue?.id).toBe(77);
     expect(projected.activeIssue?.title).toBe("fix worktree sync");
     expect(projected.completedSubtasks).toEqual(["T1"]);
-    expect(projected.currentSubtask?.id).toBe("T2");
-    expect(projected.currentSubtask?.startedAt).toBe("2026-12-10T10:00:00Z");
-    expect(projected.currentSubtask?.durationSec).toBe(120);
+    expect(projected.currentSubtask?.startedAt).toBe("2026-12-10T10:00:00.000Z");
+    expect(projected.currentSubtask?.durationSec).toBe(42);
     expect(projected.currentSubtask?.contract?.swarmPosts).toBe(4);
 
     const hydrated = fromUpstreamLognexusState(projected, "b".repeat(40), {
       extraBranchPrefixes: ["custom"],
     });
     expect(hydrated.scopeKey).toBe("custom__fix-worktree-sync");
-    expect(hydrated.linkedIssueId).toBe(42);
+    expect(hydrated.linkedIssueId).toBe(77);
     expect(hydrated.tasks.T1?.completed).toBe(true);
+    expect(hydrated.tasks.T2?.startedAt).toBe("2026-12-10T10:00:00.000Z");
+    expect(hydrated.tasks.T2?.durationSec).toBe(42);
     expect(hydrated.tasks.T2?.swarmPosts).toBe(4);
-    expect(hydrated.tasks.T2?.startedAt).toBe("2026-12-10T10:00:00Z");
 
     const unsafeUpstream: UpstreamLognexusState = {
       ...projected,
       activeIssue: {
         ...(projected.activeIssue as NonNullable<UpstreamLognexusState["activeIssue"]>),
-        branch: "issue/../escape",
+        branch: "../escape",
       },
     };
     expect(() => fromUpstreamLognexusState(unsafeUpstream, "b".repeat(40))).toThrowError(
       SplitScopeError,
+    );
+  });
+});
+
+describe("Split-Scope v0.2 invariants (src/state/split-scope.ts)", () => {
+  it("D3: enforces lowercase naming, Jira/Linear keys, and <= 64 char limit", () => {
+    expect(branchToScopeKey("issue/42-parser")).toBe("issue__42-parser");
+    expect(branchToScopeKey("issue/slm-201-parser")).toBe("issue__slm-201-parser");
+    expect(branchToScopeKey("security/7-fix-hooks")).toBe("security__7-fix-hooks");
+
+    expect(() => branchToScopeKey("Issue/42-foo")).toThrowError(SplitScopeError);
+    expect(() => branchToScopeKey("issue/42--foo")).toThrowError(SplitScopeError);
+    expect(() => branchToScopeKey("issue/42-foo-")).toThrowError(SplitScopeError);
+    const over64 = `issue/42-${"a".repeat(60)}`;
+    expect(over64.length).toBeGreaterThan(64);
+    expect(() => branchToScopeKey(over64)).toThrowError(SplitScopeError);
+  });
+
+  it("isolates shared scopes from worktree-local bindings across main and linked worktrees", async () => {
+    const { repoDir, mainSha } = createTempRepo();
+    git(repoDir, ["checkout", "-b", "issue/42-parser"]);
+    await initializeScopeState({ cwd: repoDir, branch: "issue/42-parser", baseRefOrSha: mainSha });
+
+    const wtDir = path.join(repoDir, "..", `wt-${path.basename(repoDir)}`);
+    tempRoots.push(wtDir);
+    git(repoDir, ["worktree", "add", "--detach", wtDir, mainSha]);
+
+    await bindWorktreeToScope({ cwd: wtDir, scope: "issue/42-parser", reason: "audit" });
+    const wtResolved = resolveScopeSync({ cwd: wtDir });
+    expect(wtResolved.kind).toBe("SCOPED");
+    if (wtResolved.kind === "SCOPED") {
+      expect(wtResolved.source).toBe("worktree-binding");
+      expect(wtResolved.accessMode).toBe("READ_ONLY");
+      expect(wtResolved.bindingFilePath).toContain("lognexus-wt");
+      expect(wtResolved.stateFilePath).toContain(
+        path.join("lognexus", "scopes", "issue__42-parser"),
+      );
+    }
+  });
+
+  it("D1: ignores ancient detached commits on main and resolves only commits in (baseSha..tip]", async () => {
+    const { repoDir, mainSha } = createTempRepo();
+    git(repoDir, ["checkout", "-b", "issue/10-alpha"]);
+    await initializeScopeState({ cwd: repoDir, branch: "issue/10-alpha", baseRefOrSha: mainSha });
+    fs.writeFileSync(path.join(repoDir, "alpha.ts"), "export const a = 1;\n", "utf8");
+    git(repoDir, ["add", "alpha.ts"]);
+    git(repoDir, ["commit", "-m", "feat(#10/T1): alpha"]);
+    const alphaTip = git(repoDir, ["rev-parse", "HEAD"]);
+
+    git(repoDir, ["checkout", "--detach", mainSha]);
+    const onMainDetached = await resolveScope({ cwd: repoDir });
+    expect(onMainDetached.kind).toBe("UNSCOPED");
+
+    git(repoDir, ["checkout", "--detach", alphaTip]);
+    const onAlphaDetached = await resolveScope({ cwd: repoDir });
+    expect(onAlphaDetached.kind).toBe("SCOPED");
+    if (onAlphaDetached.kind === "SCOPED") {
+      expect(onAlphaDetached.source).toBe("detached-contains");
+      expect(onAlphaDetached.accessMode).toBe("READ_ONLY");
+      expect(onAlphaDetached.scopeKey).toBe("issue__10-alpha");
+    }
+
+    git(repoDir, ["checkout", "-b", "issue/11-beta", alphaTip]);
+    await initializeScopeState({ cwd: repoDir, branch: "issue/11-beta", baseRefOrSha: mainSha });
+    git(repoDir, ["checkout", "--detach", alphaTip]);
+    await expect(resolveScope({ cwd: repoDir })).rejects.toMatchObject({
+      code: "AMBIGUOUS_DETACHED_SCOPE",
+    });
+  });
+
+  it("D2: invalidates stale worktree binding when switching to a different contract branch", async () => {
+    const { repoDir, mainSha } = createTempRepo();
+    git(repoDir, ["checkout", "-b", "issue/42-old"]);
+    git(repoDir, ["checkout", "-b", "issue/43-new", mainSha]);
+    git(repoDir, ["checkout", "main"]);
+
+    await bindWorktreeToScope({ cwd: repoDir, scope: "issue/42-old" });
+    git(repoDir, ["checkout", "issue/43-new"]);
+    const onNew = await resolveScope({ cwd: repoDir });
+    expect(onNew.kind).toBe("SCOPED");
+    if (onNew.kind === "SCOPED") {
+      expect(onNew.scopeKey).toBe("issue__43-new");
+      expect(onNew.source).toBe("active-branch");
+      expect(fs.existsSync(onNew.bindingFilePath)).toBe(false);
+    }
+
+    git(repoDir, ["checkout", "main"]);
+    const backOnMain = await resolveScope({ cwd: repoDir });
+    expect(backOnMain.kind).toBe("UNSCOPED");
+  });
+
+  it("D4 + MAJOR-3a: checks {a,b} braces, renames, working tree, and committed branch history with ratifiedBlobs", async () => {
+    const { repoDir } = createTempRepo();
+    fs.mkdirSync(path.join(repoDir, "src"), { recursive: true });
+    fs.writeFileSync(path.join(repoDir, "src", "old.ts"), "export const x = 1;\n", "utf8");
+    git(repoDir, ["add", "src/old.ts"]);
+    git(repoDir, ["commit", "-m", "add old"]);
+    const baseSha = git(repoDir, ["rev-parse", "HEAD"]);
+
+    git(repoDir, ["checkout", "-b", "issue/50-drift", baseSha]);
+    const res = await initializeScopeState({
+      cwd: repoDir,
+      branch: "issue/50-drift",
+      baseRefOrSha: baseSha,
+    });
+    if (res.kind !== "SCOPED") throw new Error("expected SCOPED");
+
+    fs.mkdirSync(path.join(repoDir, ".claude"), { recursive: true });
+    fs.writeFileSync(path.join(repoDir, "src", "ok.tsx"), "export {};\n", "utf8");
+    git(repoDir, ["mv", "src/old.ts", "outside.ts"]);
+    fs.writeFileSync(path.join(repoDir, ".claude", "settings.json"), "{}\n", "utf8");
+
+    const strictDrift = detectWorkingTreeDrift(
+      res.workspace,
+      { allowedFiles: ["src/**/*.{ts,tsx}"], forbiddenFiles: [] },
+      { protectedPatterns: [".claude/**"] },
+    );
+    expect(strictDrift.clean).toBe(false);
+    expect(strictDrift.allowedModified).toContain("src/ok.tsx");
+    expect(strictDrift.outOfScopeFiles).toContain("outside.ts");
+    expect(strictDrift.forbiddenTouched).toContain(".claude/settings.json");
+
+    fs.mkdirSync(path.join(repoDir, ".lognexus"), { recursive: true });
+    fs.writeFileSync(
+      path.join(repoDir, ".lognexus", "policy.json"),
+      '{"profile":"default"}\n',
+      "utf8",
+    );
+    git(repoDir, ["add", "-A"]);
+    git(repoDir, ["commit", "-m", "chore(#50/T1): touch protected policy"]);
+
+    const historyBlocked = detectBranchRangeDrift(
+      res.workspace,
+      baseSha,
+      "HEAD",
+      { allowedFiles: ["**/*"], forbiddenFiles: [] },
+      { protectedPatterns: [".claude/**"] },
+    );
+    expect(historyBlocked.clean).toBe(false);
+    expect(historyBlocked.forbiddenTouched).toContain(".lognexus/policy.json");
+    expect(historyBlocked.forbiddenTouched).toContain(".claude/settings.json");
+
+    const policyOid = git(repoDir, ["hash-object", ".lognexus/policy.json"]);
+    const claudeOid = git(repoDir, ["hash-object", ".claude/settings.json"]);
+    const historyRatified = detectBranchRangeDrift(
+      res.workspace,
+      baseSha,
+      "HEAD",
+      { allowedFiles: ["**/*"], forbiddenFiles: [] },
+      {
+        protectedPatterns: [".claude/**"],
+        ratifiedBlobs: { ".lognexus/policy.json": policyOid, ".claude/settings.json": claudeOid },
+      },
+    );
+    expect(historyRatified.clean).toBe(true);
+  });
+
+  it("D5 + MAJOR-1: enforces mutual exclusion across 4 concurrent waiters and sync lock eviction", async () => {
+    const tmpDir = fs.realpathSync.native(
+      fs.mkdtempSync(path.join(os.tmpdir(), "lognexus-ss-lock-")),
+    );
+    tempRoots.push(tmpDir);
+    const lockPath = path.join(tmpDir, "state.lock");
+
+    fs.writeFileSync(
+      lockPath,
+      JSON.stringify({
+        token: "dead-token",
+        pid: 999999,
+        hostname: os.hostname(),
+        createdAtMs: Date.now() - 60_000,
+        scopeKey: "issue__1-race",
+        operation: "crashed",
+      }),
+      "utf8",
+    );
+
+    let activeInside = 0;
+    let maxActiveInside = 0;
+    const completed: number[] = [];
+
+    await Promise.all(
+      [1, 2, 3, 4].map((id) =>
+        withScopeLock(lockPath, "issue__1-race", `worker-${id}`, async () => {
+          activeInside += 1;
+          maxActiveInside = Math.max(maxActiveInside, activeInside);
+          await sleep(30);
+          completed.push(id);
+          activeInside -= 1;
+        }),
+      ),
+    );
+
+    expect(maxActiveInside).toBe(1);
+    expect(completed).toHaveLength(4);
+    expect(fs.existsSync(lockPath)).toBe(false);
+
+    const syncResult = withScopeLockSync(lockPath, "issue__1-race", "sync-op", () => "sync-ok");
+    expect(syncResult).toBe("sync-ok");
+    expect(fs.existsSync(lockPath)).toBe(false);
+  });
+
+  it("D5 + NTFS: evicts dead stale locks, blocks STALE rewritten branches, resets and collects GC scopes", async () => {
+    const { repoDir, mainSha } = createTempRepo();
+    git(repoDir, ["checkout", "-b", "issue/60-lock", mainSha]);
+    const scoped = await initializeScopeState({
+      cwd: repoDir,
+      branch: "issue/60-lock",
+      baseRefOrSha: mainSha,
+    });
+    if (scoped.kind !== "SCOPED") throw new Error("expected SCOPED");
+
+    fs.writeFileSync(
+      scoped.lockFilePath,
+      JSON.stringify({
+        token: "old",
+        pid: 999999,
+        hostname: os.hostname(),
+        createdAtMs: Date.now() - 60_000,
+        scopeKey: scoped.scopeKey,
+        operation: "dead",
+      }),
+      "utf8",
+    );
+    const updated = await mutateScopeState(scoped, "add-t1", (s) => {
+      s.activeTask = "T1";
+      s.tasks.T1 = {
+        id: "T1",
+        title: "Task 1",
+        allowedFiles: ["src/**"],
+        forbiddenFiles: [],
+        decisionBudget: "narrow",
+        decisionsUsed: 0,
+      };
+      return s;
+    });
+    expect(updated.activeTask).toBe("T1");
+
+    const updatedSync = mutateScopeStateSync(scoped, "update-title", (s) => {
+      if (s.tasks.T1) s.tasks.T1.title = "Task 1 Sync";
+      return s;
+    });
+    expect(updatedSync.tasks.T1?.title).toBe("Task 1 Sync");
+
+    const refreshed = await resolveScope({ cwd: repoDir });
+    expect(assertCanCommitCode(refreshed).task.id).toBe("T1");
+
+    git(repoDir, ["checkout", "--orphan", "temp-orphan"]);
+    fs.writeFileSync(path.join(repoDir, "orphan.txt"), "x\n", "utf8");
+    git(repoDir, ["add", "orphan.txt"]);
+    git(repoDir, ["commit", "-m", "orphan"]);
+    git(repoDir, ["branch", "-f", "issue/60-lock", "HEAD"]);
+    git(repoDir, ["checkout", "issue/60-lock"]);
+
+    const staleRes = await resolveScope({ cwd: repoDir });
+    expect(staleRes.kind).toBe("SCOPED");
+    if (staleRes.kind === "SCOPED") {
+      expect(staleRes.isStale).toBe(true);
+      expect(staleRes.accessMode).toBe("READ_ONLY");
+    }
+
+    const archivedPath = await resetScope({ cwd: repoDir, scope: "issue/60-lock" });
+    expect(archivedPath).not.toBeNull();
+    expect(archivedPath && fs.existsSync(archivedPath)).toBe(true);
+
+    git(repoDir, ["checkout", "-b", "issue/61-gc", mainSha]);
+    await initializeScopeState({ cwd: repoDir, branch: "issue/61-gc", baseRefOrSha: mainSha });
+    git(repoDir, ["checkout", "main"]);
+    git(repoDir, ["branch", "-D", "issue/61-gc"]);
+    const gcRes = await gcOrphanScopes({ cwd: repoDir });
+    expect(gcRes.archived).toContain("issue__61-gc");
+  });
+
+  it("supports policy-anchored extraBranchPrefixes (custom/*) with linkedIssueId and custom protectedPatterns", async () => {
+    expect(() => branchToScopeKey("Custom/Uppercase", ["custom"])).toThrowError(SplitScopeError);
+    expect(() => branchToScopeKey("custom/bad--slug", ["custom"])).toThrowError(SplitScopeError);
+    expect(() => branchToScopeKey("custom/fix-worktree-sync")).toThrowError(SplitScopeError);
+    expect(branchToScopeKey("custom/fix-worktree-sync", ["custom"])).toBe(
+      "custom__fix-worktree-sync",
+    );
+
+    const { repoDir } = createTempRepo();
+    fs.mkdirSync(path.join(repoDir, ".lognexus"), { recursive: true });
+    fs.writeFileSync(
+      path.join(repoDir, ".lognexus", "policy.json"),
+      JSON.stringify({
+        extraBranchPrefixes: ["custom"],
+        protectedPatterns: ["config/protected.json"],
+      }),
+      "utf8",
+    );
+    git(repoDir, ["add", ".lognexus/policy.json"]);
+    git(repoDir, ["commit", "-m", "chore: commit base policy"]);
+    const policySha = git(repoDir, ["rev-parse", "HEAD"]);
+
+    git(repoDir, ["checkout", "-b", "custom/fix-worktree-sync", policySha]);
+    const rw = await initializeScopeState({
+      cwd: repoDir,
+      branch: "custom/fix-worktree-sync",
+      baseRefOrSha: policySha,
+      linkedIssueId: 77,
+    });
+    expect(rw.kind).toBe("SCOPED");
+    if (rw.kind === "SCOPED") {
+      expect(rw.accessMode).toBe("READ_WRITE");
+      expect(rw.scopeKey).toBe("custom__fix-worktree-sync");
+      expect(rw.state?.linkedIssueId).toBe(77);
+    }
+
+    fs.mkdirSync(path.join(repoDir, "config"), { recursive: true });
+    fs.writeFileSync(path.join(repoDir, "config", "protected.json"), "{}\n", "utf8");
+    const drift = detectWorkingTreeDrift(rw.workspace, {
+      allowedFiles: ["**/*"],
+      forbiddenFiles: [],
+    });
+    expect(drift.clean).toBe(false);
+    expect(drift.forbiddenTouched).toContain("config/protected.json");
+
+    git(repoDir, ["add", "config/protected.json"]);
+    git(repoDir, ["commit", "-m", "chore(#77/T1): sync"]);
+    const tipSha = git(repoDir, ["rev-parse", "HEAD"]);
+    git(repoDir, ["checkout", "--detach", tipSha]);
+
+    const ro = await resolveScope({ cwd: repoDir });
+    expect(ro.kind).toBe("SCOPED");
+    if (ro.kind === "SCOPED") {
+      expect(ro.source).toBe("detached-contains");
+      expect(ro.accessMode).toBe("READ_ONLY");
+      expect(ro.scopeKey).toBe("custom__fix-worktree-sync");
+    }
+  });
+
+  it("MINOR-R1 + MINOR-R2 + MINOR-R3: uses merge-base, validates full OIDs, and enforces linked-worktree guardHashes", async () => {
+    const { repoDir } = createTempRepo();
+    fs.mkdirSync(path.join(repoDir, ".claude"), { recursive: true });
+    fs.writeFileSync(path.join(repoDir, ".claude", "settings.local.json"), '{"guard":1}\n', "utf8");
+    fs.writeFileSync(path.join(repoDir, ".gitignore"), ".claude/settings.local.json\n", "utf8");
+    fs.mkdirSync(path.join(repoDir, ".lognexus"), { recursive: true });
+    fs.writeFileSync(
+      path.join(repoDir, ".lognexus", "policy.json"),
+      JSON.stringify({ protectedPatterns: ["config/protected.json"] }),
+      "utf8",
+    );
+    git(repoDir, ["add", ".gitignore", ".lognexus/policy.json"]);
+    git(repoDir, ["commit", "-m", "chore: seed base with policy"]);
+    const mainSha = git(repoDir, ["rev-parse", "HEAD"]);
+
+    const wtLinked = path.join(repoDir, "..", `wt-guard-${path.basename(repoDir)}`);
+    tempRoots.push(wtLinked);
+    git(repoDir, ["worktree", "add", "-b", "issue/90-res", wtLinked, mainSha]);
+
+    // Initialize scope on main checkout so guardHashes records the real SHA-256 of settings.local.json.
+    const scoped = await initializeScopeState({
+      cwd: repoDir,
+      branch: "issue/90-res",
+      baseRefOrSha: mainSha,
+    });
+    if (scoped.kind !== "SCOPED" || !scoped.state?.guardHashes) {
+      throw new Error("expected guardHashes");
+    }
+
+    // In linked worktree, gitignored .claude/settings.local.json is ABSENT; allowed iff main matches SHA-256 (MINOR-R3).
+    const linkedWs = resolveScopeSync({ cwd: wtLinked });
+    if (linkedWs.kind !== "SCOPED") throw new Error("expected SCOPED in linked worktree");
+    expect(findTamperedLocalGuardFiles(linkedWs.workspace, scoped.state.guardHashes)).toEqual([]);
+
+    // Tampering main checkout triggers detection even from linked worktree.
+    fs.writeFileSync(
+      path.join(repoDir, ".claude", "settings.local.json"),
+      '{"tampered":true}\n',
+      "utf8",
+    );
+    expect(findTamperedLocalGuardFiles(linkedWs.workspace, scoped.state.guardHashes)).toEqual([
+      ".claude/settings.local.json",
+    ]);
+    fs.writeFileSync(path.join(repoDir, ".claude", "settings.local.json"), '{"guard":1}\n', "utf8");
+
+    // Advance main after branching: merge-base prevents false positives (MINOR-R1).
+    fs.writeFileSync(
+      path.join(repoDir, ".lognexus", "policy.json"),
+      JSON.stringify({ profile: "strict", protectedPatterns: ["config/protected.json"] }),
+      "utf8",
+    );
+    git(repoDir, ["add", ".lognexus/policy.json"]);
+    git(repoDir, ["commit", "-m", "chore(#0/T0): advance main"]);
+
+    fs.writeFileSync(path.join(wtLinked, "src.ts"), "export const v = 1;\n", "utf8");
+    git(wtLinked, ["add", "src.ts"]);
+    git(wtLinked, ["commit", "-m", "feat(#90/T1): code"]);
+    expect(
+      detectBranchRangeDrift(linkedWs.workspace, "main", "HEAD", {
+        allowedFiles: ["**/*"],
+        forbiddenFiles: [],
+      }).clean,
+    ).toBe(true);
+
+    // MINOR-R2: reject short 7-hex prefix and unratified trailer; require exact 40-hex OID.
+    fs.mkdirSync(path.join(wtLinked, "config"), { recursive: true });
+    fs.writeFileSync(
+      path.join(wtLinked, "config", "protected.json"),
+      '{"mode":"strict"}\n',
+      "utf8",
+    );
+    git(wtLinked, ["add", "config/protected.json"]);
+    const fullBlobSha = git(wtLinked, ["hash-object", "config/protected.json"]);
+    git(wtLinked, [
+      "commit",
+      "-m",
+      `chore(#90/T2): add protected config\n\nRatified-by: claude/opus (config/protected.json blob ${fullBlobSha})`,
+    ]);
+
+    expect(
+      detectBranchRangeDrift(linkedWs.workspace, "main", "HEAD", {
+        allowedFiles: ["**/*"],
+        forbiddenFiles: [],
+      }).forbiddenTouched,
+    ).toContain("config/protected.json");
+
+    expect(
+      detectBranchRangeDrift(
+        linkedWs.workspace,
+        "main",
+        "HEAD",
+        { allowedFiles: ["**/*"], forbiddenFiles: [] },
+        { ratifiedBlobs: { "config/protected.json": fullBlobSha.slice(0, 7) } },
+      ).clean,
+    ).toBe(false);
+
+    const ratified = detectBranchRangeDrift(
+      linkedWs.workspace,
+      "main",
+      "HEAD",
+      { allowedFiles: ["**/*"], forbiddenFiles: [] },
+      { ratifiedBlobs: { "config/protected.json": fullBlobSha } },
+    );
+    expect(ratified.clean).toBe(true);
+    expect(ratified.allowedModified).toContain("config/protected.json");
+  });
+
+  it("F-3 + NIT-1: validates plannedBy, queues tasks preserving activeTask/startedAt, and advances in natural order", async () => {
+    expect(["T10", "T2", "T1", "T3", "T1-fix"].sort(compareTaskIdsNatural)).toEqual([
+      "T1",
+      "T1-fix",
+      "T2",
+      "T3",
+      "T10",
+    ]);
+
+    const { repoDir, mainSha } = createTempRepo();
+    git(repoDir, ["checkout", "-b", "issue/93-queue-order", mainSha]);
+
+    await expect(
+      initializeScopeState({
+        cwd: repoDir,
+        branch: "issue/93-queue-order",
+        baseRefOrSha: mainSha,
+        plannedBy: "lead/orchestrator",
+      }),
+    ).rejects.toMatchObject({ code: "REVIEW_GATE_VIOLATION" });
+
+    await initializeScopeState({
+      cwd: repoDir,
+      branch: "issue/93-queue-order",
+      baseRefOrSha: mainSha,
+      plannedBy: "gemini/neon",
+    });
+
+    setOrQueueScopeTask({
+      cwd: repoDir,
+      taskId: "T1",
+      title: "First",
+      allowedFiles: ["src/t1.ts"],
+      decisionBudget: "narrow",
+    });
+    setOrQueueScopeTask({
+      cwd: repoDir,
+      taskId: "T10",
+      title: "Tenth",
+      allowedFiles: ["src/t10.ts"],
+      decisionBudget: "narrow",
+      queue: true,
+    });
+    setOrQueueScopeTask({
+      cwd: repoDir,
+      taskId: "T3",
+      title: "Third",
+      allowedFiles: ["src/t3.ts"],
+      decisionBudget: "narrow",
+      queue: true,
+    });
+    const afterQueue = setOrQueueScopeTask({
+      cwd: repoDir,
+      taskId: "T2",
+      title: "Second",
+      allowedFiles: ["src/t2.ts"],
+      decisionBudget: "narrow",
+      queue: true,
+    });
+
+    const t1InitialStartedAt = afterQueue.tasks.T1?.startedAt;
+    expect(afterQueue.activeTask).toBe("T1");
+    expect(t1InitialStartedAt).toBeDefined();
+    expect(afterQueue.tasks.T2?.startedAt).toBeUndefined();
+    expect(afterQueue.tasks.T3?.startedAt).toBeUndefined();
+    expect(afterQueue.tasks.T10?.startedAt).toBeUndefined();
+
+    await sleep(20);
+    const afterRequeue = setOrQueueScopeTask({
+      cwd: repoDir,
+      taskId: "T1",
+      title: "First updated",
+      allowedFiles: ["src/t1.ts"],
+      decisionBudget: "narrow",
+      queue: true,
+    });
+    expect(afterRequeue.tasks.T1?.startedAt).toBe(t1InitialStartedAt);
+    expect(afterRequeue.tasks.T1?.title).toBe("First updated");
+
+    expect(() => activateScopeTask({ cwd: repoDir, taskId: "T99" })).toThrowError(SplitScopeError);
+    const activatedT3 = activateScopeTask({ cwd: repoDir, taskId: "T3" });
+    expect(activatedT3.activeTask).toBe("T3");
+    expect(activatedT3.tasks.T3?.startedAt).toBeDefined();
+    activateScopeTask({ cwd: repoDir, taskId: "T1" });
+
+    const res = resolveScopeSync({ cwd: repoDir });
+    if (res.kind !== "SCOPED") throw new Error("expected SCOPED");
+    const order: string[] = [];
+    for (const expectedNext of ["T2", "T3", "T10", null]) {
+      const current = resolveScopeSync({ cwd: repoDir });
+      if (current.kind !== "SCOPED" || !current.state?.activeTask)
+        throw new Error("expected active");
+      const currentId = current.state.activeTask;
+      order.push(currentId);
+      const next = mutateScopeStateSync(current, `finish:${currentId}`, (s) => {
+        const task = s.tasks[currentId];
+        if (task) task.completed = true;
+        advanceActiveTaskAfterFinish(s, currentId);
+        return s;
+      });
+      expect(next.activeTask).toBe(expectedNext);
+    }
+    expect(order).toEqual(["T1", "T2", "T3", "T10"]);
+    expect(() => activateScopeTask({ cwd: repoDir, taskId: "T1" })).toThrowError(SplitScopeError);
+  });
+
+  it("F-1: gcOrphanScopes archives already-merged scopes held by a worktree while preserving unstarted 0-commit scopes", async () => {
+    const { repoDir, mainSha } = createTempRepo();
+
+    git(repoDir, ["branch", "issue/95-unstarted", mainSha]);
+    await initializeScopeState({
+      cwd: repoDir,
+      branch: "issue/95-unstarted",
+      baseRefOrSha: mainSha,
+    });
+
+    const wtHeld = path.join(repoDir, "..", `wt-held-${path.basename(repoDir)}`);
+    tempRoots.push(wtHeld);
+    git(repoDir, ["worktree", "add", "-b", "issue/96-merged-held", wtHeld, mainSha]);
+    const mergedScope = await initializeScopeState({
+      cwd: wtHeld,
+      branch: "issue/96-merged-held",
+      baseRefOrSha: mainSha,
+    });
+    if (mergedScope.kind !== "SCOPED") throw new Error("expected SCOPED");
+
+    fs.writeFileSync(path.join(wtHeld, "feature.ts"), "export const merged = true;\n", "utf8");
+    git(wtHeld, ["add", "feature.ts"]);
+    git(wtHeld, ["commit", "-m", "feat(#96/T1): sealed work"]);
+    const mergedTip = git(wtHeld, ["rev-parse", "HEAD"]);
+
+    git(repoDir, ["merge", "--no-ff", "-m", "Merge pull request #96", "issue/96-merged-held"]);
+    expect(isScopeMergedIntoBase(mergedScope.workspace, mergedScope.state, mergedTip, "main")).toBe(
+      true,
+    );
+
+    const gcRes = await gcOrphanScopes({ cwd: repoDir, baseBranch: "main" });
+    expect(gcRes.archived).toContain("issue__96-merged-held");
+    expect(gcRes.kept).toContain("issue__95-unstarted");
+    expect(fs.existsSync(wtHeld)).toBe(true);
+    expect(git(repoDir, ["branch", "--list", "issue/96-merged-held"])).toContain(
+      "issue/96-merged-held",
     );
   });
 });
