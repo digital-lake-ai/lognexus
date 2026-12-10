@@ -10,7 +10,7 @@ Copyright (c) 2026 [Digital Lake](https://github.com/digital-lake-ai) and LogNex
 - **Core Runtime & Tooling:** Full TypeScript architecture, repository scaffolding and health diagnostics CLI (`lognexus init`, `doctor`, `status`), Persistent Agent State Engine (`.lognexus/state.json`), Automated Context Handoff (`lognexus handoff`), and optional Multi-Model Token Shield (`init --protect-tokens`).
 - **Traceability, FinOps & Native MCP Server:** Atomic Commit Engine (`lognexus commit`), Git Notes memory graph (`refs/notes/lognexus` / `git-ai` v3), local-first FinOps telemetry & ROI cost-savings engine, and zero-dependency JSON-RPC 2.0 stdio MCP server (`@digital-lake/lognexus` on npm / `lognexus-mcp` on PyPI).
 - **Cross-Reference CI & Review Governance Specification (`2026-08-04`, commit `cd0582c1`):** Automated cross-reference validation workflow (`.github/workflows/cross-ref-check.yml`), single-source-of-truth consolidation of review/signing and worktree safety blocks, and sub-skill anchor/index normalization authored by **HorchataHTML**.
-- **Master Architecture & Security Orchestration:** Multi-model tier routing, supply-chain hardening, and cross-model review gates (`Authored-by` != `Reviewed-by`) orchestrated with **`Gemini 4 Argon`** and **`Gemini 4 Carbon`**.
+- **Master Architecture & Security Orchestration:** Multi-model tier routing, supply-chain hardening, and cross-model review gates (`Authored-by` != `Reviewed-by`) orchestrated with **`Gemini 4 Carbon`** and **`Gemini 4 Neon`** (with historical provenance for **`Gemini 4 Argon`**).
 
 ---
 
