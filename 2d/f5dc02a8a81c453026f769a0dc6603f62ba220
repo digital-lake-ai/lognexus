@@ -1,0 +1,40 @@
+{
+  "$schema": "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
+  "generator": "LogNexus",
+  "version": "1.6.5",
+  "timestamp": "2026-12-10T13:36:58.339Z",
+  "issue": {
+    "id": 123,
+    "title": "feat(state,policy,commit): add multi-worktree Split-Scope engine, base-anchored AuditPolicySchema, and fail-closed MCP scope boundary",
+    "tier": "tier-2"
+  },
+  "subtask": {
+    "id": "T5",
+    "title": "Run B2 CLI handoff test via src/cli.js main() without requiring prebuilt dist",
+    "status": "completed",
+    "contract": {
+      "allowedFiles": [
+        "tests/handoff.test.ts"
+      ],
+      "forbiddenFiles": [
+        "src/mcp/tools.ts",
+        "src/cli.ts",
+        "src/index.ts",
+        "tests/packaging.test.ts",
+        "package.json",
+        "package-lock.json",
+        "commands/**",
+        "skills/**",
+        ".claude-plugin/**"
+      ],
+      "decisionBudget": "narrow",
+      "verificationCmd": "npm run lint && npx vitest run tests/handoff.test.ts && npm run build",
+      "assignee": "google/gemini-4-hydrogen-high (antigravity)",
+      "isolation": "branch"
+    },
+    "durationSec": 133
+  },
+  "tier": "tier-2",
+  "tierExplicit": false,
+  "author": "google/gemini-4-hydrogen-high (antigravity)"
+}
