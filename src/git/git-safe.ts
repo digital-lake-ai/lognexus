@@ -40,11 +40,6 @@ function assertSafeEmptyHooksDir(dirPath: string): void {
 
 /** Returns a verified empty user-owned directory for `core.hooksPath` (never `NUL` or `/dev/null`). */
 export function getSafeNullHooksPath(): string {
-  if (cachedEmptyHooksDir !== null && fs.existsSync(cachedEmptyHooksDir)) {
-    assertSafeEmptyHooksDir(cachedEmptyHooksDir);
-    return cachedEmptyHooksDir;
-  }
-
   const emptyHooksDir =
     process.platform === "win32"
       ? path.join(process.env.LOCALAPPDATA || os.tmpdir(), "lognexus", "empty-hooks")
@@ -52,6 +47,11 @@ export function getSafeNullHooksPath(): string {
           process.env.XDG_RUNTIME_DIR || os.tmpdir(),
           `lognexus-empty-hooks-${process.getuid?.() ?? "user"}`,
         );
+
+  if (cachedEmptyHooksDir === emptyHooksDir && fs.existsSync(cachedEmptyHooksDir)) {
+    assertSafeEmptyHooksDir(cachedEmptyHooksDir);
+    return cachedEmptyHooksDir;
+  }
 
   fs.mkdirSync(emptyHooksDir, { recursive: true, mode: 0o700 });
   if (process.platform !== "win32") fs.chmodSync(emptyHooksDir, 0o700);

@@ -413,7 +413,7 @@ describe("Opt-In sshsig Review Attestation Engine (src/audit/sshsig-review.ts)",
       baseRefOrSha: hardenedBaseSha,
       headRefOrSha: "HEAD",
       signersFromRef: baseSha,
-      env: { LOGNEXUS_SSH_KEYGEN: resolveSshKeygenBin() },
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
     });
     expect(verified.valid).toBe(false);
     expect(verified.errors.length).toBeGreaterThan(0);

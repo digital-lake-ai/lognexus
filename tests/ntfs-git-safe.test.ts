@@ -182,16 +182,29 @@ describe("Resilient NTFS atomic I/O and mutex locking (src/utils/ntfs-io.ts)", (
 
 describe("Hermetic Git execution and worktree path resolution (src/git/git-safe.ts)", () => {
   it("provides a verified empty 0700 hooks directory and flags polluted directories", async () => {
-    const emptyHooks = getSafeNullHooksPath();
-    const entries = await fsp.readdir(emptyHooks);
-    expect(entries).toEqual([]);
-
-    const tempProbe = path.join(emptyHooks, "rogue-hook-probe");
-    await fsp.writeFile(tempProbe, "exit 1\n", "utf8");
+    const isolatedRuntime = await makeTempDir("lognexus-hooks-rt-");
+    const prevLocalAppData = process.env.LOCALAPPDATA;
+    const prevXdgRuntimeDir = process.env.XDG_RUNTIME_DIR;
+    process.env.LOCALAPPDATA = isolatedRuntime;
+    process.env.XDG_RUNTIME_DIR = isolatedRuntime;
     try {
-      expect(() => getSafeNullHooksPath()).toThrowError(SplitScopeError);
+      const emptyHooks = getSafeNullHooksPath();
+      expect(emptyHooks.startsWith(isolatedRuntime)).toBe(true);
+      const entries = await fsp.readdir(emptyHooks);
+      expect(entries).toEqual([]);
+
+      const tempProbe = path.join(emptyHooks, "rogue-hook-probe");
+      await fsp.writeFile(tempProbe, "exit 1\n", "utf8");
+      try {
+        expect(() => getSafeNullHooksPath()).toThrowError(SplitScopeError);
+      } finally {
+        await fsp.unlink(tempProbe).catch(() => undefined);
+      }
     } finally {
-      await fsp.unlink(tempProbe).catch(() => undefined);
+      if (prevLocalAppData === undefined) delete process.env.LOCALAPPDATA;
+      else process.env.LOCALAPPDATA = prevLocalAppData;
+      if (prevXdgRuntimeDir === undefined) delete process.env.XDG_RUNTIME_DIR;
+      else process.env.XDG_RUNTIME_DIR = prevXdgRuntimeDir;
     }
   });
 
