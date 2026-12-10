@@ -25,14 +25,14 @@ Planned-by: <family>/<version> (<tool>) — <plan-id> (optional: for external ma
 `Last-code-by:` is updated whenever new code is pushed to the branch after PR creation. See SKILL.md → "Agent Identity Signing" for code provenance rules.
 
 Sign exclusively with canonical model identities:
-- **Tier-1:** `Gemini 4 Neon` (`gemini/neon`, `Orchestrator (Neon)` / `gemini-pro-orchestrator-neon`), `Gemini 4 Carbon` (`gemini/carbon`), `Gemini 4 Argon` (`gemini/argon`), `Claude Opus 5.5` (`claude/opus-5.5`).
+- **Tier-1:** `Gemini 4 Neon` (`gemini/neon`, `Orchestrator (Neon)` / `gemini-pro-orchestrator-neon`), `Gemini 4 Carbon` (`gemini/carbon`), `Claude Opus 5.5` (`claude/opus-5.5`).
 - **Tier-2 / Tier-3:** `Gemini 4 Hydrogen` (`google/gemini-4-hydrogen-high (antigravity)`), `Gemini 3.8 Flash` (`google/gemini-3.8-flash-high (antigravity)`), `gemini-flash-worker-agy`, `Claude Sonnet 5.5`, `deepseek/VS Code (kimi-code)`.
 - Never use literal placeholder identities (`"auto"`, `"<provider>/<model>"`, bare `"orchestrator"`, `"unknown/other"`).
 
 **Branch lanes:** Both scoped lanes (`issue/<id>-<slug>` and `security/<id>-<slug>`) are supported and recognized identically.
 
 **Review gate & Anti-Spoofing:**
-- Configured via `review_gate: auto | intra-fleet | cross-vendor | advisory | off` (`auto` resolves to `intra-fleet`). Both Cross-Vendor Review and Intra-Fleet Distinct-Model Review (`Gemini 4 Neon` / `Carbon` / `Argon` reviewing `Gemini 4 Hydrogen` / `3.8 Flash`; `Claude Opus 5.5` reviewing `Claude Sonnet 5.5`) satisfy the gate (`Authored-by` != `Reviewed-by`).
+- Configured via `review_gate: auto | intra-fleet | cross-vendor | advisory | off` (`auto` resolves to `intra-fleet`). Both Cross-Vendor Review and Intra-Fleet Distinct-Model Review (`Gemini 4 Neon` / `Carbon` reviewing `Gemini 4 Hydrogen` / `3.8 Flash`; `Claude Opus 5.5` reviewing `Claude Sonnet 5.5`) satisfy the gate (`Authored-by` != `Reviewed-by`).
 - Identical canonical model family across any reasoning-effort suffix is strictly blocked from self-approving.
 - **Anti-Spoofing Rule:** the authoring agent never writes a `Reviewed-by:` trailer and never executes `gh pr merge`. Both actions belong exclusively to the independent reviewing identity.
 - **Mandatory Merge Commit (`--no-ff`):** Merge exclusively using `gh pr merge <num> --merge --delete-branch`. Squash and rebase merges are strictly prohibited as they destroy atomic subtask history and orphan Git Notes (`refs/notes/lognexus`).
