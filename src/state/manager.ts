@@ -1,6 +1,8 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { recordTaskFinish, recordTaskStart } from "../telemetry/collector.js";
+import { SplitScopeError } from "../utils/ntfs-io.js";
 import { refreshContextHandoff } from "./handoff.js";
 import {
   type ActiveIssueState,
@@ -12,7 +14,20 @@ import {
   type SubtaskState,
   SubtaskStateSchema,
 } from "./schema.js";
+import {
+  advanceActiveTaskAfterFinish,
+  computeLocalGuardHashes,
+  findTamperedLocalGuardFiles,
+  hasActiveSplitScopeLayout,
+  mutateScopeStateSync,
+  resolveBaseCommitRef,
+  resolveScopeSync,
+  type ScopedResolution,
+  setOrQueueScopeTask,
+  withScopeLockSync,
+} from "./split-scope.js";
 import { inferActiveIssueFromBranch } from "./sync.js";
+import { toUpstreamLognexusState } from "./upstream-adapter.js";
 
 export function getStatePath(targetDir: string = process.cwd()): string {
   return join(targetDir, ".lognexus", "state.json");
@@ -28,7 +43,96 @@ export function createEmptyState(): LognexusState {
   };
 }
 
-export function loadState(targetDir: string = process.cwd()): LognexusState {
+function resolveFailClosedScope(
+  targetDir: string,
+  options: {
+    scope?: string;
+    mutating: boolean;
+    allowReadOnly?: boolean;
+    allowUninitialized?: boolean;
+  },
+): ScopedResolution {
+  let resolution: ReturnType<typeof resolveScopeSync>;
+  try {
+    resolution = resolveScopeSync({
+      cwd: targetDir,
+      explicitScope: options.scope,
+    });
+  } catch (err: unknown) {
+    if (err instanceof SplitScopeError && err.code === "NOT_A_GIT_REPO") {
+      throw new SplitScopeError(
+        "SCOPE_UNSCOPED",
+        `[SCOPE_UNSCOPED] "${targetDir}" is outside any Git worktree for scoped operation.`,
+      );
+    }
+    throw err;
+  }
+
+  if (resolution.kind === "UNSCOPED") {
+    throw new SplitScopeError(
+      "SCOPE_UNSCOPED",
+      `[SCOPE_UNSCOPED] Working directory "${targetDir}" is outside any active scoped worktree.`,
+    );
+  }
+
+  if (
+    resolution.isStale ||
+    (resolution.state?.guardHashes &&
+      findTamperedLocalGuardFiles(resolution.workspace, resolution.state.guardHashes).length > 0)
+  ) {
+    throw new SplitScopeError(
+      "SCOPE_STALE",
+      `[SCOPE_STALE] Scope "${resolution.scopeKey}" is stale or protected local guard files changed.`,
+    );
+  }
+
+  if (options.mutating && resolution.accessMode !== "READ_WRITE") {
+    throw new SplitScopeError(
+      "SCOPE_UNSCOPED",
+      `[SCOPE_UNSCOPED] Working directory "${targetDir}" is outside the owning worktree for scope "${resolution.scopeKey}".`,
+    );
+  }
+
+  if (
+    !options.mutating &&
+    !options.allowReadOnly &&
+    resolution.accessMode !== "READ_WRITE" &&
+    resolution.source === "explicit-env"
+  ) {
+    throw new SplitScopeError(
+      "SCOPE_UNSCOPED",
+      `[SCOPE_UNSCOPED] Working directory "${targetDir}" is outside the owning worktree of LOGNEXUS_SCOPE ("${resolution.scopeKey}").`,
+    );
+  }
+
+  if (!options.allowUninitialized && resolution.state === null) {
+    throw new SplitScopeError(
+      "SCOPE_UNSCOPED",
+      `[SCOPE_UNSCOPED] Scope "${resolution.scopeKey}" is not initialized yet.`,
+    );
+  }
+
+  return resolution;
+}
+
+export function loadState(
+  targetDir: string = process.cwd(),
+  options?: { scope?: string; allowReadOnly?: boolean },
+): LognexusState {
+  if (hasActiveSplitScopeLayout(targetDir, process.env, options?.scope)) {
+    const resolved = resolveFailClosedScope(targetDir, {
+      scope: options?.scope,
+      mutating: false,
+      allowReadOnly: options?.allowReadOnly,
+      allowUninitialized: true,
+    });
+    if (resolved.state === null) {
+      return createEmptyState();
+    }
+    const projected = toUpstreamLognexusState(resolved.state);
+    return LognexusStateSchema.parse(projected);
+  }
+
   const filePath = getStatePath(targetDir);
 
   if (!existsSync(filePath)) {
@@ -105,7 +209,55 @@ function rescueState(json: unknown): LognexusState {
   return rescued;
 }
 
-export function saveState(state: LognexusState, targetDir: string = process.cwd()): void {
+export function saveState(
+  state: LognexusState,
+  targetDir: string = process.cwd(),
+  options?: { scope?: string },
+): void {
+  if (hasActiveSplitScopeLayout(targetDir, process.env, options?.scope)) {
+    const resolved = resolveFailClosedScope(targetDir, {
+      scope: options?.scope,
+      mutating: true,
+    });
+    state.lastSync = new Date().toISOString();
+    const validated = LognexusStateSchema.parse(state);
+    mutateScopeStateSync(resolved, "save-state", (current) => {
+      if (validated.activeIssue) {
+        current.linkedIssueId = validated.activeIssue.id;
+      }
+      if (validated.currentSubtask) {
+        const sub = validated.currentSubtask;
+        current.activeTask = sub.id;
+        current.tasks[sub.id] = {
+          id: sub.id,
+          title: sub.title,
+          allowedFiles: sub.contract?.allowedFiles ?? [],
+          forbiddenFiles: sub.contract?.forbiddenFiles ?? [],
+          decisionBudget: sub.contract?.decisionBudget ?? "none",
+          decisionsUsed: current.tasks[sub.id]?.decisionsUsed ?? 0,
+          ...(sub.status === "completed" ? { completed: true } : {}),
+          ...(sub.startedAt !== undefined ? { startedAt: sub.startedAt } : {}),
+          ...(sub.durationSec !== undefined ? { durationSec: sub.durationSec } : {}),
+          ...(sub.contract?.verificationCmd !== undefined
+            ? { verificationCmd: sub.contract.verificationCmd }
+            : {}),
+          ...(sub.contract?.assignee !== undefined ? { assignee: sub.contract.assignee } : {}),
+          ...(sub.contract?.isolation !== undefined ? { isolation: sub.contract.isolation } : {}),
+          ...(sub.contract?.swarmWorkers !== undefined
+            ? { swarmWorkers: sub.contract.swarmWorkers }
+            : {}),
+          ...(sub.contract?.swarmPosts !== undefined
+            ? { swarmPosts: sub.contract.swarmPosts }
+            : {}),
+        };
+      } else {
+        current.activeTask = null;
+      }
+      return current;
+    });
+    return;
+  }
+
   const dirPath = join(targetDir, ".lognexus");
   if (!existsSync(dirPath)) {
     mkdirSync(dirPath, { recursive: true });
@@ -117,7 +269,27 @@ export function saveState(state: LognexusState, targetDir: string = process.cwd(
   writeFileSync(filePath, JSON.stringify(validated, null, 2), "utf8");
 }
 
-export function clearState(targetDir: string = process.cwd()): LognexusState {
+export function clearState(
+  targetDir: string = process.cwd(),
+  options?: { scope?: string },
+): LognexusState {
+  if (hasActiveSplitScopeLayout(targetDir, process.env, options?.scope)) {
+    const resolved = resolveFailClosedScope(targetDir, {
+      scope: options?.scope,
+      mutating: true,
+      allowUninitialized: true,
+    });
+    if (resolved.state === null) {
+      return createEmptyState();
+    }
+    const updated = mutateScopeStateSync(resolved, "clear-state", (current) => {
+      current.activeTask = null;
+      current.tasks = {};
+      return current;
+    });
+    return LognexusStateSchema.parse(toUpstreamLognexusState(updated));
+  }
+
   const empty = createEmptyState();
   saveState(empty, targetDir);
   return empty;
@@ -128,8 +300,76 @@ export function setSubtask(
   title: string = "",
   contract?: SubtaskContract,
   targetDir: string = process.cwd(),
-  options?: { tier?: ActiveIssueState["tier"] },
+  options?: {
+    tier?: ActiveIssueState["tier"];
+    scope?: string;
+    queue?: boolean;
+    plannedBy?: string;
+  },
 ): LognexusState {
+  if (hasActiveSplitScopeLayout(targetDir, process.env, options?.scope)) {
+    const resolved = resolveFailClosedScope(targetDir, {
+      scope: options?.scope,
+      mutating: true,
+      allowUninitialized: true,
+    });
+    if (resolved.state === null) {
+      const baseRef = resolveBaseCommitRef(resolved.workspace.worktreeRoot) ?? "HEAD";
+      const baseSha = execFileSync("git", ["rev-parse", "--verify", `${baseRef}^{commit}`], {
+        cwd: resolved.workspace.worktreeRoot,
+        encoding: "utf8",
+        stdio: ["pipe", "pipe", "pipe"],
+        shell: false,
+      }).trim();
+      const inferred = inferActiveIssueFromBranch(targetDir);
+      const guardHashes = computeLocalGuardHashes(resolved.workspace.worktreeRoot);
+      const now = new Date().toISOString();
+      withScopeLockSync(resolved.lockFilePath, resolved.scopeKey, "init-scope", () => {
+        if (!existsSync(resolved.stateFilePath)) {
+          mkdirSync(dirname(resolved.stateFilePath), { recursive: true });
+          const initialState = {
+            schemaVersion: 2 as const,
+            scopeKey: resolved.scopeKey,
+            branch: resolved.branch,
+            baseSha,
+            ...(inferred?.id !== undefined ? { linkedIssueId: inferred.id } : {}),
+            ...(options?.plannedBy?.trim() ? { plannedBy: options.plannedBy.trim() } : {}),
+            guardHashes,
+            status: "ACTIVE" as const,
+            activeTask: null,
+            tasks: {},
+            createdAt: now,
+            updatedAt: now,
+          };
+          writeFileSync(resolved.stateFilePath, JSON.stringify(initialState, null, 2), "utf8");
+        }
+      });
+    }
+    const updated = setOrQueueScopeTask({
+      cwd: targetDir,
+      explicitScope: resolved.scopeKey,
+      taskId,
+      title,
+      allowedFiles: contract?.allowedFiles ?? [],
+      forbiddenFiles: contract?.forbiddenFiles ?? [],
+      decisionBudget: contract?.decisionBudget ?? "none",
+      verificationCmd: contract?.verificationCmd,
+      assignee: contract?.assignee,
+      isolation: contract?.isolation,
+      swarmWorkers: contract?.swarmWorkers,
+      swarmPosts: contract?.swarmPosts,
+      plannedBy: options?.plannedBy,
+      queue: options?.queue,
+    });
+    recordTaskStart(taskId, targetDir);
+    refreshContextHandoff(targetDir, { scope: resolved.scopeKey });
+    const projected = toUpstreamLognexusState(updated);
+    if (options?.tier && projected.activeIssue) {
+      projected.activeIssue.tier = options.tier;
+    }
+    return LognexusStateSchema.parse(projected);
+  }
+
   const state = loadState(targetDir);
 
   if (state.activeIssue === null) {
@@ -154,7 +394,45 @@ export function setSubtask(
   return state;
 }
 
-export function finishSubtask(taskId: string, targetDir: string = process.cwd()): LognexusState {
+export function finishSubtask(
+  taskId: string,
+  targetDir: string = process.cwd(),
+  options?: { scope?: string },
+): LognexusState {
+  if (hasActiveSplitScopeLayout(targetDir, process.env, options?.scope)) {
+    const resolved = resolveFailClosedScope(targetDir, {
+      scope: options?.scope,
+      mutating: true,
+    });
+    const updated = mutateScopeStateSync(resolved, `finish-task:${taskId}`, (current) => {
+      const target = current.tasks[taskId];
+      if (target) {
+        target.completed = true;
+        if (target.startedAt) {
+          const startedMs = Date.parse(target.startedAt);
+          if (Number.isFinite(startedMs)) {
+            target.durationSec = Math.max(1, Math.round((Date.now() - startedMs) / 1000));
+          }
+        }
+      } else {
+        current.tasks[taskId] = {
+          id: taskId,
+          title: "",
+          allowedFiles: [],
+          forbiddenFiles: [],
+          decisionBudget: "none",
+          decisionsUsed: 0,
+          completed: true,
+        };
+      }
+      advanceActiveTaskAfterFinish(current, taskId);
+      return current;
+    });
+    recordTaskFinish(taskId, targetDir);
+    refreshContextHandoff(targetDir, { scope: resolved.scopeKey });
+    return LognexusStateSchema.parse(toUpstreamLognexusState(updated));
+  }
+
   const state = loadState(targetDir);
   if (!state.completedSubtasks.includes(taskId)) {
     state.completedSubtasks.push(taskId);

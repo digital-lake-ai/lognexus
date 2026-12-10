@@ -14,12 +14,15 @@ import {
   generateContextHandoff,
   getHandoffPath,
   IMPLEMENTER_IDENTITY,
+  readScopeHandoff,
   renderCompactDispatchPrompt,
   renderContextHandoff,
   renderReviewDispatchPrompt,
   writeContextHandoffFile,
+  writeScopeHandoff,
 } from "../src/state/handoff.js";
 import { saveState, setSubtask } from "../src/state/manager.js";
+import { initializeScopeState, setOrQueueScopeTask } from "../src/state/split-scope.js";
 
 function git(args: string, cwd: string): string {
   return execSync(`git ${args}`, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
@@ -696,5 +699,86 @@ describe("Context Handoff Generator", () => {
     expect(() =>
       renderReviewDispatchPrompt(handoff, { prNumber: -1, reviewer: "claude/opus" }),
     ).toThrow(RangeError);
+  });
+
+  it("places the AUDITED_SHA guard strictly before mktemp and gh pr edit when headSha is absent (#114 R3)", () => {
+    seedState();
+    const handoff = { ...generateContextHandoff(tempDir), headSha: null };
+    const reviewPrompt = renderReviewDispatchPrompt(handoff, {
+      prNumber: 123,
+      reviewer: "anthropic/claude-opus-5-5 (claude-desktop)",
+    });
+
+    const auditedGuardExpr = `[ -n "$${"{AUDITED_SHA:-}"}" ]`;
+    const auditedIdx = reviewPrompt.indexOf(auditedGuardExpr);
+    const mktempIdx = reviewPrompt.indexOf('PR_BODY_FILE="$(mktemp)"');
+    const editIdx = reviewPrompt.indexOf("gh pr edit 123 --body-file");
+
+    expect(auditedIdx).toBeGreaterThan(-1);
+    expect(mktempIdx).toBeGreaterThan(auditedIdx);
+    expect(editIdx).toBeGreaterThan(mktempIdx);
+  });
+
+  it("writes and reads scoped handoff inside --git-common-dir with focus and reviewer block", async () => {
+    const splitRoot = mkdtempSync(join(tmpdir(), "lognexus-handoff-split-"));
+    const mainRepo = join(splitRoot, "repo");
+    const wtDir = join(splitRoot, "wt-42");
+    mkdirSync(mainRepo, { recursive: true });
+    try {
+      git("init -b main", mainRepo);
+      git('config user.name "Test"', mainRepo);
+      git('config user.email "test@example.com"', mainRepo);
+      writeFileSync(join(mainRepo, "base.txt"), "base\n", "utf8");
+      git("add base.txt", mainRepo);
+      git('commit -m "chore: base"', mainRepo);
+      git(`worktree add -b issue/42-handoff "${wtDir}" main`, mainRepo);
+
+      await initializeScopeState({
+        cwd: wtDir,
+        branch: "issue/42-handoff",
+        baseRefOrSha: "main",
+      });
+      setOrQueueScopeTask({
+        cwd: wtDir,
+        taskId: "T1",
+        title: "Write scoped handoff",
+        allowedFiles: ["feature.ts"],
+      });
+      writeFileSync(join(wtDir, "feature.ts"), "export const x = 42;\n", "utf8");
+      git("add feature.ts", wtDir);
+      git('commit -m "feat(#42/T1): add feature"', wtDir);
+
+      const written = await writeScopeHandoff({
+        cwd: wtDir,
+        focus: "Check invariant X before review",
+      });
+      expect(written.scopeKey).toBe("issue__42-handoff");
+      expect(written.markdown).toContain("## Focus (`--focus`)");
+      expect(written.markdown).toContain("Check invariant X before review");
+      expect(written.markdown).toContain("feature.ts");
+      expect(existsSync(join(wtDir, ".lognexus", "handoff.md"))).toBe(false);
+
+      await expect(
+        writeScopeHandoff({
+          cwd: wtDir,
+          focus: "Reviewer overwrite attempt",
+          env: { ...process.env, LOGNEXUS_ROLE: "reviewer" },
+        }),
+      ).rejects.toThrow(/LOGNEXUS_ROLE=reviewer/);
+
+      const readBack = await readScopeHandoff({
+        cwd: mainRepo,
+        explicitScope: "issue/42-handoff",
+      });
+      expect(readBack.scopeKey).toBe("issue__42-handoff");
+      expect(readBack.markdown).toBe(written.markdown);
+    } finally {
+      try {
+        git(`worktree remove --force "${wtDir}"`, mainRepo);
+      } catch {
+        // best-effort cleanup
+      }
+      rmSync(splitRoot, { recursive: true, force: true });
+    }
   });
 });

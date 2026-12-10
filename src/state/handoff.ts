@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { basename, join, relative, resolve } from "node:path";
 import { extractTrailers } from "../audit/audit.js";
 import { getCliVersion } from "../cli.js";
+import { execGitSafe } from "../git/git-safe.js";
 import { getNote } from "../notes/notes.js";
 import {
   type EffectiveReviewGateMode,
@@ -10,8 +11,20 @@ import {
   resolveRoutingProfile,
 } from "../routing/profile.js";
 import { ensureLocalGitExclude } from "../update/gate.js";
+import {
+  atomicWriteText,
+  readTextResilient,
+  SplitScopeError,
+  withScopeLock,
+} from "../utils/ntfs-io.js";
 import { loadState } from "./manager.js";
 import type { SubtaskIsolation } from "./schema.js";
+import {
+  hasActiveSplitScopeLayout,
+  resolveScope,
+  resolveScopeSync,
+  withScopeLockSync,
+} from "./split-scope.js";
 
 /** @deprecated Use `.lognexus/routing.md` (`implementer`) or `contract.assignee` instead. */
 export const IMPLEMENTER_IDENTITY = "deepseek/VS Code (kimi-code)";
@@ -58,6 +71,7 @@ export interface HandoffScopeDrift {
 export interface ContextHandoff {
   generatedAt: string;
   headSha?: string | null;
+  focus?: string;
   issue: { id: number; title: string; branch: string; tier: string } | null;
   version: string | null;
   planFile?: string | null;
@@ -317,8 +331,11 @@ export const DECLARATIVE_RELEASE_MANIFESTS = new Set([
   "dockerfile",
 ]);
 
-export function evaluateContextBudget(targetDir: string = process.cwd()): ContextBudgetStatus {
-  const state = loadState(targetDir);
+export function evaluateContextBudget(
+  targetDir: string = process.cwd(),
+  options?: { scope?: string },
+): ContextBudgetStatus {
+  const state = loadState(targetDir, options?.scope ? { scope: options.scope } : undefined);
   const contract =
     state.currentSubtask !== null && state.currentSubtask.status !== "completed"
       ? state.currentSubtask.contract
@@ -384,8 +401,11 @@ function resolveNextAction(
     : "Implementer: active execution agent (<provider>/<model> (<client>))";
 }
 
-export function generateContextHandoff(targetDir: string = process.cwd()): ContextHandoff {
-  const state = loadState(targetDir);
+export function generateContextHandoff(
+  targetDir: string = process.cwd(),
+  options?: { scope?: string; focus?: string },
+): ContextHandoff {
+  const state = loadState(targetDir, options?.scope ? { scope: options.scope } : undefined);
   const profile = resolveRoutingProfile(targetDir);
   // A completed subtask releases its contract: nothing is pending, so nothing can drift.
   const activeSubtask =
@@ -407,9 +427,11 @@ export function generateContextHandoff(targetDir: string = process.cwd()): Conte
   const rawHeadSha = runGit(["rev-parse", "HEAD"], targetDir);
   const headSha = rawHeadSha && /^[0-9a-f]{7,40}$/i.test(rawHeadSha) ? rawHeadSha : null;
   const forbiddenFiles = contract?.forbiddenFiles ?? [];
+  const trimmedFocus = options?.focus?.trim();
   return {
     generatedAt: new Date().toISOString(),
     headSha,
+    ...(trimmedFocus ? { focus: trimmedFocus } : {}),
     issue: state.activeIssue
       ? {
           id: state.activeIssue.id,
@@ -439,7 +461,10 @@ export function generateContextHandoff(targetDir: string = process.cwd()): Conte
       reviewGate: profile.effectiveReviewGate,
       profileLabel: profile.ecosystems.profileLabel,
     },
-    contextBudget: evaluateContextBudget(targetDir),
+    contextBudget: evaluateContextBudget(
+      targetDir,
+      options?.scope ? { scope: options.scope } : undefined,
+    ),
     scopeDrift: resolveScopeDrift(targetDir, contract?.allowedFiles ?? []),
     completedSubtasks,
     nextAction: resolveNextAction(state, profile),
@@ -461,6 +486,9 @@ export function renderContextHandoff(handoff: ContextHandoff): string {
     lines.push(`- **Issue tier:** ${handoff.issue.tier}`);
   } else {
     lines.push("- **Issue:** none active");
+  }
+  if (handoff.focus) {
+    lines.push(`- **Focus:** ${handoff.focus}`);
   }
   lines.push(`- **Version:** ${handoff.version ?? "unknown"}`);
   if (handoff.planFile) {
@@ -702,6 +730,11 @@ export function renderReviewDispatchPrompt(
     "- Report `[PASS]` or `[FAIL]` with `file:line` blocking findings for any failure.",
     `- On \`[PASS]\`, append \`Reviewed-by: ${reviewer}\` to the PR body and merge exclusively with \`--merge\` (never \`--squash\` or \`--rebase\`) pinned to the audited head commit:`,
     "```bash",
+    ...(resolvedHeadSha === null
+      ? [
+          `[ -n "$${"{AUDITED_SHA:-}"}" ] || { echo "[FAIL] AUDITED_SHA is unset; run in the same shell as Step 2 or pass the audited 40-hex SHA." >&2; exit 1; }`,
+        ]
+      : []),
     'PR_BODY_FILE="$(mktemp)"',
     `if gh pr view ${prArg} --json body -q .body > "$PR_BODY_FILE" && [ -s "$PR_BODY_FILE" ]; then`,
     `  printf "\\nReviewed-by: %s\\n" "${escapedReviewer}" >> "$PR_BODY_FILE"`,
@@ -714,14 +747,232 @@ export function renderReviewDispatchPrompt(
     'rm -f "$PR_BODY_FILE"',
     "# Optional (only when reviewer uses a distinct GitHub account from PR author):",
     `gh pr review ${prArg} --approve --body "Reviewed-by: ${escapedReviewer}"`,
-    ...(resolvedHeadSha === null
-      ? [
-          `[ -n "$${"{AUDITED_SHA:-}"}" ] || { echo "[FAIL] AUDITED_SHA is unset; run in the same shell as Step 2 or pass the audited 40-hex SHA." >&2; exit 1; }`,
-        ]
-      : []),
     `gh pr merge ${prArg} --merge --delete-branch --match-head-commit ${headCommitArg}`,
     "```",
   ].join("\n");
+}
+
+export interface HandoffWriteResult {
+  scopeKey: string;
+  branch: string;
+  baseSha: string;
+  headSha: string;
+  handoffPath: string;
+  markdown: string;
+}
+
+export interface HandoffReadResult {
+  scopeKey: string;
+  branch: string;
+  handoffPath: string;
+  markdown: string | null;
+}
+
+interface ScopedRangeCommit {
+  sha: string;
+  subject: string;
+}
+
+function readScopedRangeCommits(
+  cwd: string,
+  mergeBase: string,
+  headSha: string,
+): ScopedRangeCommit[] {
+  if (mergeBase === headSha) return [];
+  const res = execGitSafe(["log", "--reverse", "--format=%H%x00%s", `${mergeBase}..${headSha}`], {
+    cwd,
+    allowNonZero: true,
+  });
+  if (res.exitCode !== 0 || !res.stdout) return [];
+  const commits: ScopedRangeCommit[] = [];
+  for (const line of res.stdout.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const sep = trimmed.indexOf("\0");
+    if (sep <= 0) continue;
+    commits.push({
+      sha: trimmed.slice(0, sep),
+      subject: trimmed.slice(sep + 1),
+    });
+  }
+  return commits;
+}
+
+function listChangedPathsInRange(cwd: string, mergeBase: string, headSha: string): string[] {
+  if (mergeBase === headSha) return [];
+  const res = execGitSafe(["diff-tree", "--no-commit-id", "-r", "-M", "-z", mergeBase, headSha], {
+    cwd,
+    trimOutput: false,
+  });
+  const tokens = res.stdout.split("\0");
+  const touched = new Set<string>();
+  for (let i = 0; i < tokens.length; i += 1) {
+    const meta = tokens[i];
+    if (!meta?.startsWith(":")) continue;
+    const status = meta.trim().split(/\s+/).pop() ?? "";
+    const p1 = tokens[i + 1];
+    i += 1;
+    if (p1) touched.add(p1);
+    if (status.startsWith("R") || status.startsWith("C")) {
+      const p2 = tokens[i + 1];
+      if (p2) {
+        touched.add(p2);
+        i += 1;
+      }
+    }
+  }
+  return Array.from(touched).sort();
+}
+
+function buildScopeHandoffPayload(params: {
+  cwd?: string;
+  explicitScope?: string;
+  focus: string;
+  env?: NodeJS.ProcessEnv;
+  extraBranchPrefixes?: readonly string[];
+  baseRef?: string;
+}) {
+  const env = params.env ?? process.env;
+  if ((env.LOGNEXUS_ROLE ?? "").trim().toLowerCase() === "reviewer") {
+    throw new SplitScopeError(
+      "REVIEW_ROLE_FORBIDDEN",
+      "Reviewers cannot overwrite scope handoff (LOGNEXUS_ROLE=reviewer).",
+    );
+  }
+  const resolved = resolveScopeSync({
+    cwd: params.cwd,
+    explicitScope: params.explicitScope,
+    env,
+    extraBranchPrefixes: params.extraBranchPrefixes,
+    baseRef: params.baseRef,
+  });
+  if (resolved.kind !== "SCOPED") {
+    throw new SplitScopeError("SCOPE_UNSCOPED", "Cannot write handoff outside an active scope.");
+  }
+  if (resolved.isStale) {
+    throw new SplitScopeError("SCOPE_STALE", `Scope "${resolved.scopeKey}" is STALE.`);
+  }
+
+  const ws = resolved.workspace;
+  const branchTip = execGitSafe(["rev-parse", "--verify", `refs/heads/${resolved.branch}`], {
+    cwd: ws.worktreeRoot,
+    allowNonZero: true,
+  });
+  const headSha =
+    branchTip.exitCode === 0
+      ? branchTip.stdout
+      : execGitSafe(["rev-parse", "--verify", "HEAD"], { cwd: ws.worktreeRoot }).stdout;
+  const baseSha =
+    resolved.state?.baseSha ??
+    execGitSafe(["merge-base", params.baseRef ?? "main", headSha], { cwd: ws.worktreeRoot }).stdout;
+  const mergeBase = execGitSafe(["merge-base", baseSha, headSha], { cwd: ws.worktreeRoot }).stdout;
+  const commits = readScopedRangeCommits(ws.worktreeRoot, mergeBase, headSha);
+  const changedFiles = listChangedPathsInRange(ws.worktreeRoot, mergeBase, headSha);
+
+  const lines: string[] = [
+    `# Shared Scope Handoff — \`${resolved.branch}\``,
+    "",
+    `* **Scope:** \`${resolved.scopeKey}\``,
+    `* **Range:** \`${mergeBase.slice(0, 7)}..${headSha.slice(0, 7)}\` (\`HEAD = ${headSha}\`)`,
+    `* **Generated:** \`${new Date().toISOString()}\``,
+    "",
+    "## Commits on Branch",
+    ...(commits.length > 0
+      ? commits.map((c) => `- \`${c.sha.slice(0, 7)}\` ${c.subject}`)
+      : ["- *(no commits yet)*"]),
+    "",
+    "## Changed Files vs. `merge-base`",
+    ...(changedFiles.length > 0 ? changedFiles.map((f) => `- \`${f}\``) : ["- *(none)*"]),
+    "",
+    "## Focus (`--focus`)",
+    params.focus.trim(),
+    "",
+  ];
+  return {
+    resolved,
+    baseSha,
+    headSha,
+    markdown: lines.join("\n"),
+  };
+}
+
+/** Writes `<scopeDir>/handoff.md` in `--git-common-dir` so any linked worktree can read it cleanly. */
+export async function writeScopeHandoff(params: {
+  cwd?: string;
+  explicitScope?: string;
+  focus: string;
+  env?: NodeJS.ProcessEnv;
+  extraBranchPrefixes?: readonly string[];
+  baseRef?: string;
+}): Promise<HandoffWriteResult> {
+  const { resolved, baseSha, headSha, markdown } = buildScopeHandoffPayload(params);
+  await withScopeLock(resolved.lockFilePath, resolved.scopeKey, "write-handoff", () =>
+    atomicWriteText(resolved.handoffFilePath, markdown),
+  );
+  return {
+    scopeKey: resolved.scopeKey,
+    branch: resolved.branch,
+    baseSha,
+    headSha,
+    handoffPath: resolved.handoffFilePath,
+    markdown,
+  };
+}
+
+/** Synchronous variant of `writeScopeHandoff` for synchronous state/commit transitions. */
+export function writeScopeHandoffSync(params: {
+  cwd?: string;
+  explicitScope?: string;
+  focus: string;
+  env?: NodeJS.ProcessEnv;
+  extraBranchPrefixes?: readonly string[];
+  baseRef?: string;
+}): HandoffWriteResult {
+  const { resolved, baseSha, headSha, markdown } = buildScopeHandoffPayload(params);
+  withScopeLockSync(resolved.lockFilePath, resolved.scopeKey, "write-handoff", () => {
+    mkdirSync(join(resolved.handoffFilePath, ".."), { recursive: true });
+    writeFileSync(resolved.handoffFilePath, markdown, "utf8");
+  });
+  return {
+    scopeKey: resolved.scopeKey,
+    branch: resolved.branch,
+    baseSha,
+    headSha,
+    handoffPath: resolved.handoffFilePath,
+    markdown,
+  };
+}
+
+/** Reads `<scopeDir>/handoff.md` lock-free from any worktree (`active-branch`, `binding.json`, detached, or `--scope`). */
+export async function readScopeHandoff(
+  params: {
+    cwd?: string;
+    explicitScope?: string;
+    env?: NodeJS.ProcessEnv;
+    extraBranchPrefixes?: readonly string[];
+    baseRef?: string;
+  } = {},
+): Promise<HandoffReadResult> {
+  const resolved = await resolveScope({
+    cwd: params.cwd,
+    explicitScope: params.explicitScope,
+    env: params.env,
+    extraBranchPrefixes: params.extraBranchPrefixes,
+    baseRef: params.baseRef,
+  });
+  if (resolved.kind !== "SCOPED") {
+    throw new SplitScopeError(
+      "SCOPE_UNSCOPED",
+      "Specify --scope <key> when reading handoff from an unscoped worktree.",
+    );
+  }
+  const markdown = await readTextResilient(resolved.handoffFilePath);
+  return {
+    scopeKey: resolved.scopeKey,
+    branch: resolved.branch,
+    handoffPath: resolved.handoffFilePath,
+    markdown,
+  };
 }
 
 export function writeContextHandoffFile(targetDir: string = process.cwd()): ContextHandoff {
@@ -740,8 +991,19 @@ export function writeContextHandoffFile(targetDir: string = process.cwd()): Cont
  * Best-effort regeneration used by the state and commit engines: a handoff failure
  * must never abort a commit or a subtask transition.
  */
-export function refreshContextHandoff(targetDir: string = process.cwd()): void {
+export function refreshContextHandoff(
+  targetDir: string = process.cwd(),
+  options?: { scope?: string; focus?: string },
+): void {
   try {
+    if (options?.scope || hasActiveSplitScopeLayout(targetDir)) {
+      writeScopeHandoffSync({
+        cwd: targetDir,
+        explicitScope: options?.scope,
+        focus: options?.focus ?? "Subtask state updated",
+      });
+      return;
+    }
     writeContextHandoffFile(targetDir);
   } catch {
     // the handoff is a diagnostic artifact; never block the governance flow

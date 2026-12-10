@@ -1,13 +1,34 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import * as fsp from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkReviewGate, isInvalidPlaceholderIdentity, matchesPath } from "./audit/audit.js";
+import {
+  checkReviewGate,
+  isInvalidPlaceholderIdentity,
+  matchesPath,
+  parseIdentity,
+} from "./audit/audit.js";
+import { loadAuditPolicyFromGitRef, resolveEffectiveProtectedPatterns } from "./audit/policy.js";
 import { SCOPED_BRANCH_TEMPLATE } from "./branch.js";
+import { getCliVersion } from "./cli.js";
+import { execGitSafe } from "./git/git-safe.js";
 import { attachCurrentStateToCommit } from "./notes/attach.js";
+import { attachNote } from "./notes/notes.js";
 import { resolveRoutingProfile } from "./routing/profile.js";
 import { refreshContextHandoff } from "./state/handoff.js";
 import { finishSubtask, loadState } from "./state/manager.js";
+import {
+  advanceActiveTaskAfterFinish,
+  assertCanCommitCode,
+  detectWorkingTreeDrift,
+  isInvalidPlaceholderIdentity as isInvalidScopePlaceholder,
+  matchesAnyGlob,
+  mutateScopeState,
+  resolveScope,
+  SYSTEM_PROTECTED_PATTERNS,
+} from "./state/split-scope.js";
 import { inferActiveIssueFromBranch } from "./state/sync.js";
 import { recordCommitTelemetry, recordReviewGateBlock } from "./telemetry/collector.js";
 import {
@@ -15,6 +36,7 @@ import {
   inferTierFromAuthor,
   isGovernanceOrConfigSurface,
 } from "./telemetry/detector.js";
+import { atomicWriteText, SplitScopeError } from "./utils/ntfs-io.js";
 
 export const TIER_VALUES = ["tier-1", "tier-2", "tier-3"] as const;
 
@@ -25,7 +47,9 @@ export function isAuthorTier(value: string): value is AuthorTier {
 export interface CommitOptions {
   message: string;
   author?: string;
+  plannedBy?: string;
   reviewer?: string;
+  scope?: string;
   finishTask?: boolean;
   targetDir?: string;
   allowEmpty?: boolean;
@@ -46,7 +70,9 @@ export interface CommitOptions {
 export interface ParsedCommitArgs {
   message?: string;
   author?: string;
+  plannedBy?: string;
   reviewer?: string;
+  scope?: string;
   finishTask: boolean;
   allowEmpty: boolean;
   tier?: AuthorTier;
@@ -59,7 +85,9 @@ export interface ParsedCommitArgs {
 export function parseCommitArgs(args: string[]): ParsedCommitArgs {
   let message: string | undefined;
   let author: string | undefined;
+  let plannedBy: string | undefined;
   let reviewer: string | undefined;
+  let scope: string | undefined;
   let finishTask = false;
   let allowEmpty = false;
   let tier: AuthorTier | undefined;
@@ -115,6 +143,13 @@ export function parseCommitArgs(args: string[]): ParsedCommitArgs {
       }
       const val = parts.join(" ").trim();
       author = val.length > 0 ? val : undefined;
+    } else if (arg === "--planned-by") {
+      const parts: string[] = [];
+      while (i + 1 < args.length && !isFlag(args[i + 1])) {
+        parts.push(args[++i]);
+      }
+      const val = parts.join(" ").trim();
+      plannedBy = val.length > 0 ? val : undefined;
     } else if (arg === "--reviewer") {
       const parts: string[] = [];
       while (i + 1 < args.length && !isFlag(args[i + 1])) {
@@ -122,6 +157,12 @@ export function parseCommitArgs(args: string[]): ParsedCommitArgs {
       }
       const val = parts.join(" ").trim();
       reviewer = val.length > 0 ? val : undefined;
+    } else if (arg === "--scope") {
+      const rawScope = args[++i];
+      if (!rawScope || isFlag(rawScope)) {
+        throw new Error("Flag --scope requires a scope key or branch name.");
+      }
+      scope = rawScope.trim();
     } else if (arg === "--finish-task") {
       finishTask = true;
     } else if (arg === "--allow-empty") {
@@ -151,7 +192,9 @@ export function parseCommitArgs(args: string[]): ParsedCommitArgs {
   return {
     message,
     author,
+    plannedBy,
     reviewer,
+    scope,
     finishTask,
     allowEmpty,
     tier,
@@ -248,6 +291,14 @@ export function executeAtomicCommit(options: CommitOptions): CommitResult {
     throw new Error("Commit message cannot be empty.");
   }
 
+  if ((process.env.LOGNEXUS_ROLE ?? "").trim().toLowerCase() === "reviewer") {
+    recordReviewGateBlock(cwd);
+    throw new SplitScopeError(
+      "REVIEW_ROLE_FORBIDDEN",
+      "Reviewers cannot create commits (LOGNEXUS_ROLE=reviewer).",
+    );
+  }
+
   // 1. Branch governance guard: forbid direct commits on main / master once repository has commits
   let currentBranch = "";
   try {
@@ -277,7 +328,11 @@ export function executeAtomicCommit(options: CommitOptions): CommitResult {
 
   // 2. Resolve author and reviewer
   const explicitAuthor = options.author?.trim();
-  if (explicitAuthor && isInvalidPlaceholderIdentity(explicitAuthor)) {
+  if (
+    explicitAuthor &&
+    (isInvalidPlaceholderIdentity(explicitAuthor) ||
+      parseIdentity(explicitAuthor)?.family === "gemini/unresolved")
+  ) {
     recordReviewGateBlock(cwd);
     throw new Error(
       `Invalid placeholder identity for author: '${explicitAuthor}'. Specify your exact runtime model identity (e.g. 'google/gemini-3.8-flash-high (antigravity)').`,
@@ -298,10 +353,27 @@ export function executeAtomicCommit(options: CommitOptions): CommitResult {
     }
   }
 
-  if (isInvalidPlaceholderIdentity(author)) {
+  if (
+    isInvalidPlaceholderIdentity(author) ||
+    parseIdentity(author)?.family === "gemini/unresolved"
+  ) {
     recordReviewGateBlock(cwd);
     throw new Error(
       `Invalid placeholder identity for author: '${author}'. Specify your exact runtime model identity (e.g. 'google/gemini-3.8-flash-high (antigravity)').`,
+    );
+  }
+
+  const explicitPlannedBy = options.plannedBy?.trim() || undefined;
+  if (
+    explicitPlannedBy &&
+    (isInvalidPlaceholderIdentity(explicitPlannedBy) ||
+      isInvalidScopePlaceholder(explicitPlannedBy) ||
+      parseIdentity(explicitPlannedBy)?.family === "gemini/unresolved")
+  ) {
+    recordReviewGateBlock(cwd);
+    throw new SplitScopeError(
+      "REVIEW_GATE_VIOLATION",
+      `Invalid placeholder identity for planned-by: '${explicitPlannedBy}'.`,
     );
   }
 
@@ -327,7 +399,8 @@ export function executeAtomicCommit(options: CommitOptions): CommitResult {
   }
 
   // 3. Pre-flight check: subtask contract file constraints against staged changes
-  const state = loadState(cwd);
+  const scopeOpts = options.scope ? { scope: options.scope } : undefined;
+  const state = loadState(cwd, scopeOpts);
   if (state.activeIssue === null) {
     state.activeIssue = inferActiveIssueFromBranch(cwd);
   }
@@ -399,9 +472,29 @@ export function executeAtomicCommit(options: CommitOptions): CommitResult {
   // 4. Construct complete commit message with trailers
   let fullMessage = trimmedMessage;
   const hasAuthorTrailer = /^\s*Authored-by:/im.test(fullMessage);
+  const existingPlannedTrailers = fullMessage
+    .split(/\r?\n/)
+    .filter((line) => /^\s*Planned-by:/i.test(line))
+    .map((line) => line.replace(/^\s*Planned-by:\s*/i, "").trim());
+  for (const plannedVal of existingPlannedTrailers) {
+    if (
+      isInvalidPlaceholderIdentity(plannedVal) ||
+      isInvalidScopePlaceholder(plannedVal) ||
+      parseIdentity(plannedVal)?.family === "gemini/unresolved"
+    ) {
+      recordReviewGateBlock(cwd);
+      throw new SplitScopeError(
+        "REVIEW_GATE_VIOLATION",
+        `Invalid placeholder identity in Planned-by trailer: '${plannedVal}'.`,
+      );
+    }
+  }
   const hasReviewerTrailer = /^\s*Reviewed-by:/im.test(fullMessage);
 
   const trailers: string[] = [];
+  if (explicitPlannedBy && existingPlannedTrailers.length === 0) {
+    trailers.push(`Planned-by: ${explicitPlannedBy}`);
+  }
   if (!hasAuthorTrailer && author) {
     trailers.push(`Authored-by: ${author}`);
   }
@@ -438,7 +531,7 @@ export function executeAtomicCommit(options: CommitOptions): CommitResult {
   let finishedDurationSec: number | undefined;
   if (options.finishTask && state.currentSubtask) {
     subtaskCompleted = state.currentSubtask.id;
-    const finishedState = finishSubtask(subtaskCompleted, cwd);
+    const finishedState = finishSubtask(subtaskCompleted, cwd, scopeOpts);
     finishedDurationSec = finishedState.currentSubtask?.durationSec;
   }
 
@@ -457,7 +550,7 @@ export function executeAtomicCommit(options: CommitOptions): CommitResult {
 
   // 9. Regenerate the context handoff so the next session starts from disk
   if (options.finishTask && subtaskCompleted !== null) {
-    refreshContextHandoff(cwd);
+    refreshContextHandoff(cwd, scopeOpts);
   }
 
   // 10. Passive telemetry hook (only active if user opted in)
@@ -478,5 +571,450 @@ export function executeAtomicCommit(options: CommitOptions): CommitResult {
     reviewer,
     subtaskCompleted,
     noteAttached: true,
+  };
+}
+
+export type ScopedCommitTier = AuthorTier;
+
+export interface ScopedCommitParams {
+  cwd?: string;
+  explicitScope?: string;
+  message: string;
+  author: string;
+  plannedBy?: string;
+  tier?: ScopedCommitTier;
+  escalated?: boolean;
+  stageAllowed?: boolean;
+  finishTask?: boolean;
+  allowEmpty?: boolean;
+  cliVersion?: string;
+  baseRef?: string;
+  protectedPatterns?: readonly string[];
+  extraBranchPrefixes?: readonly string[];
+  env?: NodeJS.ProcessEnv;
+}
+
+export interface ScopedCommitResult {
+  commitSha: string;
+  scopeKey: string;
+  taskId: string;
+  stagedFiles: string[];
+  nextActiveTask?: string | null;
+}
+
+const COMMIT_SUBJECT_REGEX =
+  /^(feat|fix|docs|refactor|test|chore|style|perf|ci|build|sec)\((?:#(\d+)|([A-Z][A-Z0-9]*-\d+))\/(T\d+(?:-[A-Za-z0-9]+)?)\):\s+\S+/;
+const AUTHOR_HEAD_REGEX = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_. -]+$/;
+
+function hasValidAuthorFormat(raw: string): boolean {
+  const head = raw.trim().split("(")[0]?.trim() ?? "";
+  return AUTHOR_HEAD_REGEX.test(head) || /^orchestrator\s*\(/i.test(raw.trim());
+}
+
+/**
+ * Infers the default routing tier using the canonical detector (`R1-m1` parity),
+ * falling back to `tier-3` when an identity is unrecognized.
+ */
+export function inferDefaultTier(author: string): ScopedCommitTier {
+  return inferTierFromAuthor(author) ?? "tier-3";
+}
+
+function parseStagedNameStatusPaths(rawStdout: string): string[] {
+  const tokens = rawStdout.split("\0");
+  const staged = new Set<string>();
+  for (let i = 0; i < tokens.length; i += 1) {
+    const status = tokens[i];
+    if (!status) continue;
+    const p1 = tokens[++i];
+    if (p1) staged.add(p1);
+    if ((status.startsWith("R") || status.startsWith("C")) && tokens[i + 1]) {
+      i += 1;
+      const p2 = tokens[i];
+      if (p2) staged.add(p2);
+    }
+  }
+  return Array.from(staged).sort();
+}
+
+function buildFinalScopedCommitMessage(
+  rawMessage: string,
+  author: string,
+  plannedBy?: string,
+): string {
+  const normalizedLf = rawMessage.replace(/\r\n/g, "\n").trim();
+  const lines = normalizedLf.split("\n");
+  for (const line of lines) {
+    if (/^\s*Reviewed-by:/i.test(line)) {
+      throw new SplitScopeError(
+        "REVIEW_GATE_VIOLATION",
+        "Commits must NEVER carry Reviewed-by trailers; attach human reviews via PR review gate.",
+      );
+    }
+  }
+
+  const normalizedAuthor = author.trim().toLowerCase();
+  const existingAuthored = lines.filter((l) => /^\s*Authored-by:/i.test(l));
+  if (existingAuthored.length > 1) {
+    throw new SplitScopeError(
+      "REVIEW_GATE_VIOLATION",
+      "Commit message cannot contain multiple Authored-by trailers.",
+    );
+  }
+  if (existingAuthored.length === 1) {
+    const firstAuthored = existingAuthored[0] ?? "";
+    const existingVal = firstAuthored.replace(/^\s*Authored-by:\s*/i, "").trim();
+    if (
+      isInvalidPlaceholderIdentity(existingVal) ||
+      isInvalidScopePlaceholder(existingVal) ||
+      !hasValidAuthorFormat(existingVal) ||
+      parseIdentity(existingVal)?.family === "gemini/unresolved"
+    ) {
+      throw new SplitScopeError(
+        "REVIEW_GATE_VIOLATION",
+        `Invalid Authored-by trailer "${existingVal}" in commit message.`,
+      );
+    }
+    if (existingVal.toLowerCase() !== normalizedAuthor) {
+      throw new SplitScopeError(
+        "REVIEW_GATE_VIOLATION",
+        `Commit message Authored-by trailer "${existingVal}" conflicts with --author "${author}".`,
+      );
+    }
+  }
+
+  const existingPlanned = lines
+    .filter((l) => /^\s*Planned-by:/i.test(l))
+    .map((l) => l.replace(/^\s*Planned-by:\s*/i, "").trim());
+  for (const plannedVal of existingPlanned) {
+    if (
+      isInvalidPlaceholderIdentity(plannedVal) ||
+      isInvalidScopePlaceholder(plannedVal) ||
+      parseIdentity(plannedVal)?.family === "gemini/unresolved"
+    ) {
+      throw new SplitScopeError(
+        "REVIEW_GATE_VIOLATION",
+        `Invalid Planned-by trailer "${plannedVal}" in commit message.`,
+      );
+    }
+  }
+  if (plannedBy && existingPlanned.length > 0) {
+    const normalizedPlanned = plannedBy.trim().toLowerCase();
+    if (!existingPlanned.some((p) => p.toLowerCase() === normalizedPlanned)) {
+      throw new SplitScopeError(
+        "REVIEW_GATE_VIOLATION",
+        `Commit message Planned-by trailer conflicts with --planned-by "${plannedBy}".`,
+      );
+    }
+  }
+
+  const trailersToAdd: string[] = [];
+  if (plannedBy && existingPlanned.length === 0) {
+    trailersToAdd.push(`Planned-by: ${plannedBy.trim()}`);
+  }
+  if (existingAuthored.length === 0) {
+    trailersToAdd.push(`Authored-by: ${author.trim()}`);
+  }
+
+  if (trailersToAdd.length === 0) {
+    return `${normalizedLf}\n`;
+  }
+  const hasBlankSeparator = lines.length > 1 && lines.some((l, idx) => idx > 0 && l.trim() === "");
+  const hasExistingTrailer = lines.some((l) =>
+    /^\s*(Planned-by|Authored-by|Co-authored-by):/i.test(l),
+  );
+  const sep = hasBlankSeparator && hasExistingTrailer ? "\n" : "\n\n";
+  return `${normalizedLf}${sep}${trailersToAdd.join("\n")}\n`;
+}
+
+function assertSubjectTicketMatchesScope(
+  branch: string,
+  linkedIssueId: number | undefined,
+  subjectMatch: RegExpExecArray,
+  extraBranchPrefixes?: readonly string[],
+): void {
+  const numBranch = /^(?:issue|security)\/(\d+)-/i.exec(branch);
+  const alphaBranch = /^(?:issue|security)\/([a-z][a-z0-9]*-\d+)-/i.exec(branch);
+  let expectedNumeric: number | undefined;
+  let expectedTicket: string | undefined;
+
+  if (numBranch?.[1]) {
+    expectedNumeric = Number.parseInt(numBranch[1], 10);
+  } else if (alphaBranch?.[1]) {
+    expectedTicket = alphaBranch[1].toUpperCase();
+  } else if (extraBranchPrefixes && extraBranchPrefixes.length > 0) {
+    const normalizedExtra = extraBranchPrefixes
+      .map((prefix) => prefix.trim().replace(/\/+$/, ""))
+      .filter((prefix) => prefix.length > 0);
+    const matchedExtra = normalizedExtra.find((prefix) => branch.startsWith(`${prefix}/`));
+    if (matchedExtra) {
+      const rest = branch.slice(matchedExtra.length + 1);
+      const restNum = /^(\d+)-/.exec(rest);
+      const restAlpha = /^([a-z][a-z0-9]*-\d+)-/i.exec(rest);
+      if (restNum?.[1]) {
+        expectedNumeric = Number.parseInt(restNum[1], 10);
+      } else if (restAlpha?.[1]) {
+        expectedTicket = restAlpha[1].toUpperCase();
+      } else if (linkedIssueId !== undefined) {
+        expectedNumeric = linkedIssueId;
+      }
+    }
+  } else if (linkedIssueId !== undefined) {
+    expectedNumeric = linkedIssueId;
+  }
+
+  if (expectedTicket) {
+    const got = subjectMatch[3]?.toUpperCase();
+    if (got !== expectedTicket) {
+      throw new SplitScopeError(
+        "REVIEW_INVALID_STATE",
+        `Commit subject ticket "${subjectMatch[2] ? `#${subjectMatch[2]}` : (got ?? "(none)")}" does not match branch ticket "${expectedTicket}".`,
+      );
+    }
+  } else if (expectedNumeric !== undefined) {
+    const gotNum = subjectMatch[2] !== undefined ? Number.parseInt(subjectMatch[2], 10) : undefined;
+    if (gotNum !== expectedNumeric) {
+      throw new SplitScopeError(
+        "REVIEW_INVALID_STATE",
+        `Commit subject issue "#${gotNum ?? subjectMatch[3] ?? "(none)"}" does not match scope issue "#${expectedNumeric}".`,
+      );
+    }
+  }
+}
+
+/**
+ * Executes a guarded 3-phase multi-worktree commit inside `ScopeStateV2` (`--git-common-dir`):
+ * (1) validates role, contract boundaries, and Git staging -> `git commit`;
+ * (2) attaches a 1.6.5-compatible pretty-printed JSON Git Note to `refs/notes/lognexus`;
+ * (3) updates `ScopeStateV2` if `finishTask` is set and records local commit telemetry.
+ */
+export async function executeScopedCommit(params: ScopedCommitParams): Promise<ScopedCommitResult> {
+  const env = params.env ?? process.env;
+  if ((env.LOGNEXUS_ROLE ?? "").trim().toLowerCase() === "reviewer") {
+    throw new SplitScopeError(
+      "REVIEW_ROLE_FORBIDDEN",
+      "Reviewers cannot create commits (LOGNEXUS_ROLE=reviewer).",
+    );
+  }
+
+  const resolved = await resolveScope({
+    cwd: params.cwd,
+    explicitScope: params.explicitScope,
+    env,
+    extraBranchPrefixes: params.extraBranchPrefixes,
+    baseRef: params.baseRef,
+  });
+  const { scoped, state, task } = assertCanCommitCode(resolved);
+  const ws = scoped.workspace;
+
+  const trimmedAuthor = params.author.trim();
+  if (
+    isInvalidPlaceholderIdentity(trimmedAuthor) ||
+    isInvalidScopePlaceholder(trimmedAuthor) ||
+    !hasValidAuthorFormat(trimmedAuthor) ||
+    parseIdentity(trimmedAuthor)?.family === "gemini/unresolved"
+  ) {
+    throw new SplitScopeError(
+      "REVIEW_GATE_VIOLATION",
+      `Invalid Authored-by identity "${params.author}".`,
+    );
+  }
+
+  if (
+    params.plannedBy !== undefined &&
+    (isInvalidPlaceholderIdentity(params.plannedBy) ||
+      isInvalidScopePlaceholder(params.plannedBy) ||
+      parseIdentity(params.plannedBy)?.family === "gemini/unresolved")
+  ) {
+    throw new SplitScopeError(
+      "REVIEW_GATE_VIOLATION",
+      `Invalid Planned-by identity "${params.plannedBy}".`,
+    );
+  }
+  const effectivePlannedBy =
+    params.plannedBy?.trim() || task.plannedBy?.trim() || state.plannedBy?.trim() || undefined;
+  if (
+    effectivePlannedBy &&
+    (isInvalidPlaceholderIdentity(effectivePlannedBy) ||
+      isInvalidScopePlaceholder(effectivePlannedBy) ||
+      parseIdentity(effectivePlannedBy)?.family === "gemini/unresolved")
+  ) {
+    throw new SplitScopeError(
+      "REVIEW_GATE_VIOLATION",
+      `Invalid Planned-by identity "${effectivePlannedBy}".`,
+    );
+  }
+
+  const subjectLine = params.message.replace(/\r\n/g, "\n").trim().split("\n")[0]?.trim() ?? "";
+  const subjectMatch = COMMIT_SUBJECT_REGEX.exec(subjectLine);
+  if (!subjectMatch?.[4]) {
+    throw new SplitScopeError(
+      "REVIEW_INVALID_STATE",
+      `Commit subject must match "<type>(#<id>|JIRA-id/T<n>): <summary>": "${subjectLine}".`,
+    );
+  }
+  assertSubjectTicketMatchesScope(
+    state.branch,
+    state.linkedIssueId,
+    subjectMatch,
+    params.extraBranchPrefixes,
+  );
+  const subjectTaskId = subjectMatch[4];
+  if (subjectTaskId.toUpperCase() !== task.id.toUpperCase()) {
+    throw new SplitScopeError(
+      "REVIEW_INVALID_STATE",
+      `Commit subject task "${subjectTaskId}" does not match active scope task "${task.id}".`,
+    );
+  }
+
+  const baseRef = params.baseRef ?? "main";
+  const effectiveProtected =
+    params.protectedPatterns ??
+    resolveEffectiveProtectedPatterns(loadAuditPolicyFromGitRef(baseRef, ws.worktreeRoot));
+
+  if (params.stageAllowed) {
+    const drift = detectWorkingTreeDrift(ws, task, {
+      guardHashes: state.guardHashes,
+      protectedPatterns: effectiveProtected,
+      baseRef,
+    });
+    if (drift.forbiddenTouched.length > 0) {
+      throw new SplitScopeError(
+        "REVIEW_GATE_VIOLATION",
+        `Forbidden or system-protected paths touched: ${drift.forbiddenTouched.join(", ")}.`,
+      );
+    }
+    if (drift.allowedModified.length > 0) {
+      execGitSafe(["--literal-pathspecs", "add", "-A", "--", ...drift.allowedModified], {
+        cwd: ws.worktreeRoot,
+      });
+    }
+  }
+
+  const cachedRes = execGitSafe(["diff", "--cached", "--name-status", "-M", "-z"], {
+    cwd: ws.worktreeRoot,
+    trimOutput: false,
+  });
+  const stagedFiles = parseStagedNameStatusPaths(cachedRes.stdout);
+  if (stagedFiles.length === 0 && !params.allowEmpty) {
+    throw new SplitScopeError(
+      "REVIEW_INVALID_STATE",
+      "No staged files matching contract to commit.",
+    );
+  }
+
+  const effectiveForbidden = [
+    ...new Set([...SYSTEM_PROTECTED_PATTERNS, ...effectiveProtected, ...task.forbiddenFiles]),
+  ];
+  for (const file of stagedFiles) {
+    if (matchesAnyGlob(file, effectiveForbidden, { ignoreCase: true })) {
+      throw new SplitScopeError(
+        "REVIEW_GATE_VIOLATION",
+        `Staged file "${file}" violates forbidden/protected boundary.`,
+      );
+    }
+    if (task.allowedFiles.length > 0 && !matchesAnyGlob(file, task.allowedFiles)) {
+      throw new SplitScopeError(
+        "REVIEW_GATE_VIOLATION",
+        `Staged file "${file}" is outside active task allowedFiles.`,
+      );
+    }
+  }
+
+  const finalMessage = buildFinalScopedCommitMessage(
+    params.message,
+    trimmedAuthor,
+    effectivePlannedBy,
+  );
+  const scratchDir = join(ws.gitCommonDir, "lognexus");
+  mkdirSync(scratchDir, { recursive: true });
+  const tmpMsgPath = join(
+    scratchDir,
+    `commit-msg-${process.pid}-${randomBytes(4).toString("hex")}.txt`,
+  );
+
+  try {
+    await atomicWriteText(tmpMsgPath, finalMessage);
+    execGitSafe(
+      ["commit", "--no-verify", ...(params.allowEmpty ? ["--allow-empty"] : []), "-F", tmpMsgPath],
+      { cwd: ws.worktreeRoot },
+    );
+  } finally {
+    await fsp.unlink(tmpMsgPath).catch(() => undefined);
+  }
+
+  const commitSha = execGitSafe(["rev-parse", "--verify", "HEAD"], { cwd: ws.worktreeRoot }).stdout;
+  const startedMs = task.startedAt ? Date.parse(task.startedAt) : Number.NaN;
+  const durationSec = Number.isFinite(startedMs)
+    ? Math.max(1, Math.round((Date.now() - startedMs) / 1000))
+    : undefined;
+  const effectiveTier = params.tier ?? inferDefaultTier(trimmedAuthor);
+  const issueIdFromSubject = subjectMatch[2]
+    ? Number.parseInt(subjectMatch[2], 10)
+    : subjectMatch[3]
+      ? Number.parseInt(subjectMatch[3].split("-").pop() ?? "0", 10)
+      : 0;
+  const issueIdNum =
+    state.linkedIssueId ?? (Number.isSafeInteger(issueIdFromSubject) ? issueIdFromSubject : 0);
+
+  const notePayload = {
+    $schema: "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
+    generator: "LogNexus",
+    version: params.cliVersion ?? getCliVersion(),
+    timestamp: new Date().toISOString(),
+    issue: {
+      id: issueIdNum,
+      title: state.branch,
+      tier: effectiveTier,
+    },
+    subtask: {
+      id: task.id,
+      title: task.title,
+      status: params.finishTask ? "completed" : "in-progress",
+      ...(durationSec !== undefined ? { durationSec } : {}),
+      contract: {
+        allowedFiles: task.allowedFiles,
+        forbiddenFiles: task.forbiddenFiles,
+        decisionBudget: task.decisionBudget,
+        ...(task.verificationCmd ? { verificationCmd: task.verificationCmd } : {}),
+      },
+    },
+    tier: effectiveTier,
+    tierExplicit: Boolean(params.tier),
+    author: trimmedAuthor,
+    ...(params.escalated ? { escalated: true } : {}),
+  };
+
+  attachNote(`${JSON.stringify(notePayload, null, 2)}\n`, commitSha, { cwd: ws.worktreeRoot });
+
+  let nextActiveTask: string | null = null;
+  if (params.finishTask) {
+    const updatedState = await mutateScopeState(scoped, `commit-finish:${task.id}`, (s) => {
+      const target = s.tasks[task.id];
+      if (target) {
+        target.completed = true;
+        target.completedCommitSha = commitSha;
+        if (durationSec !== undefined) target.durationSec = durationSec;
+      }
+      advanceActiveTaskAfterFinish(s, task.id);
+      return s;
+    });
+    nextActiveTask = updatedState.activeTask;
+  }
+
+  recordCommitTelemetry({
+    sha: commitSha,
+    author: trimmedAuthor,
+    tier: effectiveTier,
+    tierExplicit: Boolean(params.tier),
+    durationSec,
+    targetDir: ws.worktreeRoot,
+  });
+
+  return {
+    commitSha,
+    scopeKey: scoped.scopeKey,
+    taskId: task.id,
+    stagedFiles,
+    ...(params.finishTask ? { nextActiveTask } : {}),
   };
 }
