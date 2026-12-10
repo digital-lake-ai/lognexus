@@ -1,0 +1,40 @@
+{
+  "$schema": "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
+  "generator": "LogNexus",
+  "version": "1.6.5",
+  "timestamp": "2026-12-10T11:34:56.648Z",
+  "issue": {
+    "id": 121,
+    "title": "feat(core,notes): add resilient NTFS/Git I/O primitives, unwired NDJSON dual-reader codec, and Biome 2.6.10 sync",
+    "tier": "tier-3"
+  },
+  "subtask": {
+    "id": "T2",
+    "title": "Add canonical NDJSON note codec and backward-compatible dual reader",
+    "status": "completed",
+    "contract": {
+      "allowedFiles": [
+        "src/notes/ndjson-notes.ts",
+        "src/notes/notes.ts",
+        "tests/ndjson-notes.test.ts"
+      ],
+      "forbiddenFiles": [
+        "src/mcp/tools.ts",
+        "src/cli.ts",
+        "src/index.ts",
+        "tests/packaging.test.ts",
+        "commands/**",
+        "skills/**",
+        ".claude-plugin/**"
+      ],
+      "decisionBudget": "narrow",
+      "verificationCmd": "npm run lint && npm test && npm run build && npm run version:check",
+      "assignee": "google/gemini-4-hydrogen-high (antigravity)",
+      "isolation": "branch"
+    },
+    "durationSec": 285
+  },
+  "tier": "tier-2",
+  "tierExplicit": false,
+  "author": "google/gemini-4-hydrogen-high (antigravity)"
+}
