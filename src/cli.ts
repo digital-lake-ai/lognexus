@@ -93,7 +93,7 @@ export function getCliVersion(): string {
   } catch {
     // fallback
   }
-  return "1.6.5";
+  return "1.7.0";
 }
 
 function printHeader() {

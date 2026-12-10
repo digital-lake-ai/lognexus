@@ -60,7 +60,7 @@ function readPackageVersion(): string {
   } catch {
     // fallback when package.json is unreachable
   }
-  cachedPackageVersion = "1.6.5";
+  cachedPackageVersion = "1.7.0";
   return cachedPackageVersion;
 }
 
