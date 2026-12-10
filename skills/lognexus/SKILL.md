@@ -188,7 +188,7 @@ gh issue edit 999 --remove-label "lognexus/in-progress" --add-label "lognexus/ne
 
 Review gating is controlled by `review_gate: auto | intra-fleet | cross-vendor | advisory | off` in `.lognexus/routing.md` (where `auto` resolves to `intra-fleet` distinct-model review). **ChatGPT / OpenAI Codex environments NEVER force cross-vendor review**: `review_gate: auto` uses `intra-fleet` within OpenAI (`GPT-6.2 Astra` reviewing `GPT-6.2 Sol` or `GPT-6 Luna`), and single-session or solo ChatGPT / Codex workflows where cross-model review is unnecessary or unavailable can set `review_gate: advisory` or `review_gate: off`. Audit rules are configured in `.lognexus/policy.json` (`profiles`: `default` | `incremental` | `strict`), where rules `invalid-identity`, `review-gate-separation`, `base-branch-range`, and `invalid-policy` enforce a hardcoded non-overridable error floor.
 
-An independent reviewer model (e.g., `openai/gpt-6.2-astra (codex)` under cross-vendor review, or a distinct Tier-1 model like `Gemini 4 Argon`, `Gemini 4 Neon`, or `GPT-6.2 Astra` reviewing `GPT-6.2 Sol`/`GPT-6 Luna` under intra-fleet review) loads `commands/lognexus/review.md`, reads the diff, and posts the signed review comment on the PR:
+An independent reviewer model (e.g., `openai/gpt-6.2-astra (codex)` under cross-vendor review, or a distinct Tier-1 model like `Gemini 4 Carbon`, `Gemini 4 Neon`, or `GPT-6.2 Astra` reviewing `GPT-6.2 Sol`/`GPT-6 Luna` under intra-fleet review) loads `commands/lognexus/review.md`, reads the diff, and posts the signed review comment on the PR:
 
 ```
 [lognexus/review-handoff] #999: Review of PR #<PR>
@@ -403,7 +403,7 @@ Every lognexus artifact (comments, PR bodies, review sign-offs) must carry a pro
 |-------|--------|---------|
 | `role` | `Authored-by`, `Updated-by`, `Reviewed-by`, `Last-code-by`, or `Planned-by` | — |
 | `family` | Provider name, lowercase | `claude`, `openai`, `google`, `deepseek`, `xai`, `zai`, `qwen`, `moonshot` |
-| `version` | Model identifier | `fable-5.2`, `mythos-5.2`, `opus-5.5`, `sonnet-5.5`, `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6-luna`, `gpt-6-cyber`, `carbon`, `argon`, `neon`, `hydrogen`, `v4-pro`, `v4.1-flash`, `grok-4.7`, `glm-5.3`, `qwen4-max`, `kimi-k3.1-pro` |
+| `version` | Model identifier | `fable-5.2`, `mythos-5.2`, `opus-5.5`, `sonnet-5.5`, `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6-luna`, `gpt-6-cyber`, `carbon`, `neon`, `hydrogen`, `v4-pro`, `v4.1-flash`, `grok-4.7`, `glm-5.3`, `qwen4-max`, `kimi-k3.1-pro` |
 | `tool` | Runtime environment, lowercase | `claude-code`, `codex`, `copilot`, `cursor`, `antigravity`, `kimi-code` |
 | `qualifier` | Optional metadata string; may be compound when needed | `effort: high`, `orchestrator`, `sub-agent: reviewer`, `effort: high; orchestrator` |
 
@@ -417,7 +417,7 @@ Every lognexus artifact (comments, PR bodies, review sign-offs) must carry a pro
 | Codex CLI / App / Cloud | `~/.codex/config.toml` `model` + effort (`CODEX_CI` / `CODEX_SANDBOX_NETWORK_DISABLED`) | `openai/gpt-6.2-astra (codex)`, `openai/gpt-6.2-sol (codex)`, `openai/gpt-6.1-terra (codex)`, `openai/gpt-6-luna (codex)` |
 | GitHub Copilot | `.github/copilot-instructions.md` (`copilot` ecosystem) | `claude/fable-5.2 (copilot)`, `openai/gpt-6.2-astra (copilot)` |
 | Cursor | System prompt model identifier | `claude/opus-5.5 (cursor)` |
-| Antigravity (Tier-1 Orchestrators) | Workspace agent configuration | **`Gemini 4 Neon`** (`gemini/neon`, `Orchestrator (Neon)` / `gemini-pro-orchestrator-neon`), `Gemini 4 Carbon` (`gemini/carbon`), `Gemini 4 Argon` (`gemini/argon`) |
+| Antigravity (Tier-1 Orchestrators) | Workspace agent configuration | **`Gemini 4 Neon`** (`gemini/neon`, `Orchestrator (Neon)` / `gemini-pro-orchestrator-neon`), `Gemini 4 Carbon` (`gemini/carbon`) |
 | Antigravity (Tier-2/3 Workers) | Runtime subagent or swarm worker | `google/gemini-4-hydrogen-high (antigravity)`, `google/gemini-3.8-flash-high (antigravity)`, `gemini-flash-worker-agy` |
 | Kimi Code / Moonshot | Active model identifier in editor | `moonshot/kimi-k3.1-pro (kimi-code)`, `deepseek/VS Code (kimi-code)` |
 | xAI Grok | API / CLI runtime environment | `xai/grok-4.7 (grok-cli)` |
@@ -704,13 +704,13 @@ LogNexus records orchestration honestly instead of assuming one agent backend fi
 - **Contract-only fallback:** lognexus emits the handoff or review contract when the current runtime cannot execute the lane itself.
 
 ##### Hard Turn-1 Probe Gate (`> 3` files)
-When exploring code across more than 3 files (with or without an active issue), a Tier-1 orchestrator (`Neon` / `Carbon` / `Argon` / `Opus`) must **NEVER** read `> 3` repository files directly into its own context. Instead, immediately auto-dispatch read-only exploration probes (`invoke_subagent` or read-only `swarm` probes) without asking first:
+When exploring code across more than 3 files (with or without an active issue), a Tier-1 orchestrator (`Neon` / `Carbon` / `Opus`) must **NEVER** read `> 3` repository files directly into its own context. Instead, immediately auto-dispatch read-only exploration probes (`invoke_subagent` or read-only `swarm` probes) without asking first:
 - Pin a Tier-2/Tier-3 model (e.g. `google/gemini-3.8-flash-high (antigravity)`) whenever the orchestrator is Tier-1, performing zero file writes.
 - Stay conversational and direct on small queries (`<= 3` files) without spawning subagents.
 
 ##### Automatic Post-Plan Native Swarm (`orchestration: auto`)
 Before implementation writes begin, the Tier-1 orchestrator emits the `T1..Tn` plan with pre-assigned subagents/models (`--assignee`), tier, isolation mode (`--isolation`), and file/LOC budgets, awaiting explicit developer confirmation. Once confirmed under `orchestration: auto`:
-- When Antigravity `Orchestrator` (`Neon` / `Carbon` / `Argon`) or a standard Tier-1 model with native `swarm` is active, launch native `swarm` automatically under LogNexus contracts without asking again (standard Tier-1 models can invoke `swarm` directly without stacking conflicting IDE Orchestrator wrapper prompts).
+- When Antigravity `Orchestrator` (`Neon` / `Carbon`) or a standard Tier-1 model with native `swarm` is active, launch native `swarm` automatically under LogNexus contracts without asking again (standard Tier-1 models can invoke `swarm` directly without stacking conflicting IDE Orchestrator wrapper prompts).
 - **Immediate Swarm UI Handoff:** Immediately after initial `swarm add` calls, emit a brief progress turn ending with `[Open the Swarm UI](sidecar://swarm/swarm_board/?auto_open=false)` on its own line BEFORE entering `swarm_wait`, so the UI button renders live instead of stalling until workers finish.
 - **Coordinator Model Sync:** Switching the IDE model selector mid-conversation changes which model answers turns while the Swarm roster keeps `@coordinator` labeled with its initial model unless `swarm{action: "model"}` is called.
 - **Right-Sized Effort:** Reserve `XHigh` / `Max` reasoning effort for deep architectural planning; use `Medium` Tier-1 or Tier-2/Tier-3 for routine status queries, visual reviews, and focused checks.

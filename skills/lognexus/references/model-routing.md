@@ -89,7 +89,7 @@ LogNexus is completely model-agnostic. Any model can be mapped to any tier depen
 
 | Tier | Anthropic Claude (`Claude Code`) | OpenAI (`Codex CLI` / App / Cloud) | Google Gemini (`Antigravity`) | DeepSeek & Frontier Partners | Primary Role |
 |------|----------------------------------|------------------------------------|-------------------------------|------------------------------|--------------|
-| **tier-1** (Reasoning) | `Claude Fable 5.2` (`claude/fable-5.2`), `Claude Mythos 5.2` (`claude/mythos-5.2`), `Claude Opus 5.5` (`-max`) | `GPT-6.2 Astra`, `GPT-6-Cyber` | Gemini 4 Neon (`gemini/neon`, `Orchestrator (Neon)`), Gemini 4 Carbon, Gemini 4 Argon | DeepSeek R1, DeepSeek V4-Pro, xAI Grok 4.6/4.7, Z.ai GLM-5.3, Qwen4 Max, Kimi K3.1 Pro | Brainstorming, architectural design, PR timeline synthesis, independent review gates |
+| **tier-1** (Reasoning) | `Claude Fable 5.2` (`claude/fable-5.2`), `Claude Mythos 5.2` (`claude/mythos-5.2`), `Claude Opus 5.5` (`-max`) | `GPT-6.2 Astra`, `GPT-6-Cyber` | Gemini 4 Neon (`gemini/neon`, `Orchestrator (Neon)`), Gemini 4 Carbon | DeepSeek R1, DeepSeek V4-Pro, xAI Grok 4.6/4.7, Z.ai GLM-5.3, Qwen4 Max, Kimi K3.1 Pro | Brainstorming, architectural design, PR timeline synthesis, independent review gates |
 | **tier-2** (Context / Triage) | `Claude Sonnet 5.5` | `GPT-6.2 Sol`, `GPT-6.1 Terra`, `Codex` (non-mini), `gpt-oss` | Gemini 4 Hydrogen (`google/gemini-4-hydrogen-high (antigravity)`), Gemini 3.8 Flash High | DeepSeek V4, xAI Grok, Z.ai GLM, Qwen Coder | Turn-1 exploration probes, complex implementation, issue-to-branch, knowledge retrieval |
 | **tier-3** (Execution) | `Claude Haiku 5.5` | `GPT-6 Luna` | Gemini 3.8 Flash (`flash-lite`), `gemini-flash-worker-agy` | DeepSeek Flash, DeepSeek V3, Z.ai GLM-5.3-Flash, Kimi K3 | Scoped subtask execution, atomic commits (`feat(#N/Tk)`), timeline comments |
 
@@ -104,7 +104,7 @@ LogNexus is completely model-agnostic. Any model can be mapped to any tier depen
 
 Users choose whatever combination best fits their workflow and tools:
 - **Setup A (Anthropic Stack):** `Claude Fable 5.2` or `Claude Opus 5.5` (tier-1) + `Claude Sonnet 5.5` (tier-2) + `Claude Haiku 5.5` (tier-3) inside Claude Code or Cursor (`Fable` reviewing `Sonnet`/`Opus`, never `Mythos`).
-- **Setup B (Google Fleet / Intra-Fleet Review):** Gemini 4 Neon / Carbon / Argon (tier-1 orchestrator/reviewer) + Gemini 4 Hydrogen or Gemini 3.8 Flash (tier-2/tier-3 implementer) in Antigravity (`Orchestrator` reviewing `Hydrogen`/`Flash`).
+- **Setup B (Google Fleet / Intra-Fleet Review):** Gemini 4 Neon / Carbon (tier-1 orchestrator/reviewer) + Gemini 4 Hydrogen or Gemini 3.8 Flash (tier-2/tier-3 implementer) in Antigravity (`Orchestrator` reviewing `Hydrogen`/`Flash`).
 - **Setup C (ChatGPT / OpenAI Codex Stack):** `GPT-6.2 Astra` (tier-1) reviewing `GPT-6.2 Sol` / `GPT-6.1 Terra` (tier-2) or `GPT-6 Luna` (tier-3) under `review_gate: auto` (`intra-fleet`), or single-session solo work with `review_gate: advisory` / `off`.
 - **Setup D (Cross-Vendor or Intra-Fleet Distinct-Model Review):** Any valid reviewer pairing satisfying the independent review gate (`Authored-by:` ≠ `Reviewed-by:` across different canonical models or vendors).
 
