@@ -14,6 +14,7 @@ import { loadAuditPolicyFromGitRef, resolveEffectiveProtectedPatterns } from "./
 import { SCOPED_BRANCH_TEMPLATE } from "./branch.js";
 import { execGitSafe } from "./git/git-safe.js";
 import { attachCurrentStateToCommit } from "./notes/attach.js";
+import { canonicalizeJson } from "./notes/ndjson-notes.js";
 import { attachNote } from "./notes/notes.js";
 import { resolveRoutingProfile } from "./routing/profile.js";
 import { refreshContextHandoff } from "./state/handoff.js";
@@ -853,7 +854,7 @@ function assertSubjectTicketMatchesScope(
 /**
  * Executes a guarded 3-phase multi-worktree commit inside `ScopeStateV2` (`--git-common-dir`):
  * (1) validates role, contract boundaries, and Git staging -> `git commit`;
- * (2) attaches a 1.6.5-compatible pretty-printed JSON Git Note to `refs/notes/lognexus`;
+ * (2) attaches a single-line canonical NDJSON Git Note to `refs/notes/lognexus`;
  * (3) updates `ScopeStateV2` if `finishTask` is set and records local commit telemetry.
  */
 export async function executeScopedCommit(params: ScopedCommitParams): Promise<ScopedCommitResult> {
@@ -1076,7 +1077,7 @@ export async function executeScopedCommit(params: ScopedCommitParams): Promise<S
       : {}),
   };
 
-  attachNote(`${JSON.stringify(notePayload, null, 2)}\n`, commitSha, { cwd: ws.worktreeRoot });
+  attachNote(`${canonicalizeJson(notePayload)}\n`, commitSha, { cwd: ws.worktreeRoot });
 
   let nextActiveTask: string | null = null;
   if (params.finishTask) {
