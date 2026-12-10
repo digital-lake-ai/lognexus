@@ -1,0 +1,38 @@
+{
+  "$schema": "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
+  "generator": "LogNexus",
+  "version": "1.6.5",
+  "timestamp": "2026-12-10T18:05:28.004Z",
+  "issue": {
+    "id": 125,
+    "title": "feat(audit,review,seal): add ModelCanon v0.3.2, opt-in sshsig review gate, audit-v2, native seal pipeline, and 2-job CI template",
+    "tier": "tier-2"
+  },
+  "subtask": {
+    "id": "T8",
+    "title": "Isolate empty-hooks pollution test and fix Linux ssh-keygen env in CI",
+    "status": "completed",
+    "contract": {
+      "allowedFiles": [
+        "src/git/git-safe.ts",
+        "tests/ntfs-git-safe.test.ts",
+        "tests/sshsig-review.test.ts"
+      ],
+      "forbiddenFiles": [
+        "src/mcp/tools.ts",
+        "src/cli.ts",
+        "src/index.ts",
+        "src/scaffold.ts",
+        "package.json",
+        "package-lock.json"
+      ],
+      "decisionBudget": "none",
+      "verificationCmd": "npm run lint && npm run build",
+      "assignee": "google/gemini-4-hydrogen-high (antigravity)"
+    },
+    "durationSec": 110
+  },
+  "tier": "tier-2",
+  "tierExplicit": false,
+  "author": "google/gemini-4-hydrogen-high (antigravity)"
+}
