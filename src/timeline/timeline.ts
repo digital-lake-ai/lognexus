@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { extractIssueNumber as extractScopedIssueNumber } from "../branch.js";
 import { rejectNotesReference, validateGitReference, verifyCommitish } from "../git/safe.js";
+import { parseNoteRecords } from "../notes/ndjson-notes.js";
 import { getNote } from "../notes/notes.js";
 
 export { validateGitReference };
@@ -153,13 +154,17 @@ function readTrailer(body: string, trailer: string): string | null {
 
 function parseNotePayload(note: string | null): NotePayload | null {
   if (note === null) return null;
-  try {
-    const parsed = JSON.parse(note) as unknown;
-    if (parsed === null || typeof parsed !== "object") return null;
-    return parsed as NotePayload;
-  } catch {
+  const parsed = parseNoteRecords<NotePayload>(note);
+  if (parsed.malformedLines.length > 0 || parsed.records.length === 0) {
     return null;
   }
+  for (let i = parsed.records.length - 1; i >= 0; i -= 1) {
+    const rec = parsed.records[i];
+    if (rec && (rec.subtask !== undefined || rec.tier !== undefined)) {
+      return rec;
+    }
+  }
+  return parsed.records[parsed.records.length - 1] ?? null;
 }
 
 function normalizeTaskId(value: string): string {

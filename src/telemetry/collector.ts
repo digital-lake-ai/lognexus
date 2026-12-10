@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { extractTrailers, SUBJECT_TASK_PATTERN } from "../audit/audit.js";
 import { getCliVersion } from "../cli.js";
 import { validateGitReference } from "../git/safe.js";
+import { parseNoteRecords } from "../notes/ndjson-notes.js";
 import { getNote, listNotes } from "../notes/notes.js";
 import {
   type DiffStatItem,
@@ -1031,11 +1032,11 @@ function parseNonNegativeInt(value: unknown): number | null {
 function readParsedNote(sha: string, targetDir: string): ParsedNote | null {
   const rawNote = getNote(sha, { cwd: targetDir });
   if (rawNote === null || rawNote === "") return null;
-  try {
-    return JSON.parse(rawNote) as ParsedNote;
-  } catch {
+  const parsed = parseNoteRecords<ParsedNote>(rawNote);
+  if (parsed.malformedLines.length > 0 || parsed.records.length === 0) {
     return null;
   }
+  return parsed.records[parsed.records.length - 1] ?? null;
 }
 
 export function extractNoteSwarmMetrics(parsedNote: ParsedNote | null): {
