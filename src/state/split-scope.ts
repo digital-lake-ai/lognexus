@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { isInvalidPlaceholderIdentity as isAuditPlaceholderIdentity } from "../audit/audit.js";
 import {
   IMMUTABLE_PROTECTED_FLOOR,
   loadAuditPolicyFromGitRef,
@@ -282,7 +283,6 @@ export function compareTaskIdsNatural(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-const PLACEHOLDER_HEADS = new Set(["auto", "unknown", "unknown/other"]);
 export const ROLE_CLIENT_TOKENS = new Set([
   "orchestrator",
   "orchestration",
@@ -349,28 +349,10 @@ export function tokenizeIdentityAlphaNum(raw: string): string[] {
   return tokens;
 }
 
-/** Rejects blank, placeholder, template-bracket, or role-only identities (`#115` + `NIT-1`). */
+/** Rejects blank, placeholder, template-bracket, or role-only identities via canonical audit gate. */
 export function isInvalidPlaceholderIdentity(raw: string | null | undefined): boolean {
-  if (!raw) return true;
-  let current = raw.trim().toLowerCase();
-  if (current === "" || current.includes("<") || current.includes(">")) return true;
-  let exitedNonOrchestrator = false;
-  for (let depth = 0; depth < 16 && current !== ""; depth += 1) {
-    const parenIdx = current.indexOf("(");
-    const head = (parenIdx === -1 ? current : current.slice(0, parenIdx)).trim();
-    if (PLACEHOLDER_HEADS.has(head)) return true;
-    if (head !== "orchestrator") {
-      exitedNonOrchestrator = true;
-      break;
-    }
-    if (parenIdx === -1) return true;
-    const qualifier = extractBalancedParenthetical(current, parenIdx);
-    if (qualifier === "") return true;
-    current = qualifier;
-  }
-  if (!exitedNonOrchestrator) return true;
-  const tokens = tokenizeIdentityAlphaNum(raw);
-  return tokens.length > 0 && tokens.every((token) => ROLE_CLIENT_TOKENS.has(token));
+  if (!raw || raw.trim() === "") return true;
+  return isAuditPlaceholderIdentity(raw);
 }
 
 /** Auto-advances `state.activeTask` in natural order after finishing the active task (`F-3`). */
@@ -685,13 +667,38 @@ function branchExistsLocally(cwd: string, branch: string): boolean {
   );
 }
 
+const HEX_COMMIT_SHA_REGEX = /^[0-9a-f]{40}$/i;
+
 function isAncestor(cwd: string, ancestorSha: string, descendant: string): boolean {
+  if (!HEX_COMMIT_SHA_REGEX.test(ancestorSha)) {
+    return false;
+  }
   return (
     execGitSafe(["merge-base", "--is-ancestor", ancestorSha, descendant], {
       cwd,
       allowNonZero: true,
     }).exitCode === 0
   );
+}
+
+/** Resolves the fork-point commit SHA (`git merge-base`) between `baseRefOrSha` and `branch` (or `HEAD`). */
+export function resolveForkPointBaseSha(
+  worktreeRoot: string,
+  baseRefOrSha: string,
+  branch: string,
+): string {
+  const rawBaseTip = execGitSafe(["rev-parse", "--verify", `${baseRefOrSha}^{commit}`], {
+    cwd: worktreeRoot,
+  }).stdout;
+  const branchRef = `refs/heads/${branch}`;
+  const branchTarget = branchExistsLocally(worktreeRoot, branch) ? branchRef : "HEAD";
+  const mergeBaseRes = execGitSafe(["merge-base", rawBaseTip, branchTarget], {
+    cwd: worktreeRoot,
+    allowNonZero: true,
+  });
+  return mergeBaseRes.exitCode === 0 && HEX_COMMIT_SHA_REGEX.test(mergeBaseRes.stdout)
+    ? mergeBaseRes.stdout
+    : rawBaseTip;
 }
 
 /** Resolves a base branch name, full ref, or commit SHA to a verified commit OID (falling back to `origin/<branch>`). */
@@ -775,6 +782,12 @@ function evaluateStaleness(
   if (!state) return { isStale: false };
   if (state.status === "STALE") {
     return { isStale: true, staleReason: "Scope state already marked STALE." };
+  }
+  if (!HEX_COMMIT_SHA_REGEX.test(state.baseSha)) {
+    return {
+      isStale: true,
+      staleReason: "Invalid baseSha in scope state (expected 40-hex commit SHA).",
+    };
   }
   const branchRef = `refs/heads/${state.branch}`;
   if (
@@ -976,9 +989,7 @@ export async function initializeScopeState(params: {
     params.baseRef ?? "main",
   );
   const scopeKey = branchToScopeKey(params.branch, extraPrefixes);
-  const baseSha = execGitSafe(["rev-parse", "--verify", `${params.baseRefOrSha}^{commit}`], {
-    cwd: ws.worktreeRoot,
-  }).stdout;
+  const baseSha = resolveForkPointBaseSha(ws.worktreeRoot, params.baseRefOrSha, params.branch);
   const paths = getScopePaths(ws, scopeKey);
 
   await withScopeLock(paths.lockFilePath, scopeKey, "init-scope", async () => {

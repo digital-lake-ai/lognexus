@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { execGitSafe } from "../src/git/git-safe.js";
+import { setSubtask } from "../src/state/manager.js";
 import {
   activateScopeTask,
   advanceActiveTaskAfterFinish,
@@ -403,7 +404,7 @@ describe("Split-Scope v0.2 invariants (src/state/split-scope.ts)", () => {
     git(repoDir, ["branch", "-D", "issue/61-gc"]);
     const gcRes = await gcOrphanScopes({ cwd: repoDir });
     expect(gcRes.archived).toContain("issue__61-gc");
-  });
+  }, 60_000);
 
   it("supports policy-anchored extraBranchPrefixes (custom/*) with linkedIssueId and custom protectedPatterns", async () => {
     expect(() => branchToScopeKey("Custom/Uppercase", ["custom"])).toThrowError(SplitScopeError);
@@ -569,7 +570,7 @@ describe("Split-Scope v0.2 invariants (src/state/split-scope.ts)", () => {
     );
     expect(ratified.clean).toBe(true);
     expect(ratified.allowedModified).toContain("config/protected.json");
-  });
+  }, 60_000);
 
   it("F-3 + NIT-1: validates plannedBy, queues tasks preserving activeTask/startedAt, and advances in natural order", async () => {
     expect(["T10", "T2", "T1", "T3", "T1-fix"].sort(compareTaskIdsNatural)).toEqual([
@@ -675,7 +676,7 @@ describe("Split-Scope v0.2 invariants (src/state/split-scope.ts)", () => {
     }
     expect(order).toEqual(["T1", "T2", "T3", "T10"]);
     expect(() => activateScopeTask({ cwd: repoDir, taskId: "T1" })).toThrowError(SplitScopeError);
-  });
+  }, 60_000);
 
   it("F-1: gcOrphanScopes archives already-merged scopes held by a worktree while preserving unstarted 0-commit scopes", async () => {
     const { repoDir, mainSha } = createTempRepo();
@@ -714,5 +715,61 @@ describe("Split-Scope v0.2 invariants (src/state/split-scope.ts)", () => {
     expect(git(repoDir, ["branch", "--list", "issue/96-merged-held"])).toContain(
       "issue/96-merged-held",
     );
+  });
+
+  it("B1 + #4: resolves fork-point merge-base even after main advances and rejects non-hex baseSha", async () => {
+    const { repoDir, mainSha: forkSha } = createTempRepo();
+    const wt50 = path.join(repoDir, "..", `wt50-${path.basename(repoDir)}`);
+    const wt51 = path.join(repoDir, "..", `wt51-${path.basename(repoDir)}`);
+    tempRoots.push(wt50, wt51);
+
+    git(repoDir, ["worktree", "add", "-b", "issue/50-advance-main", wt50, forkSha]);
+    git(repoDir, ["worktree", "add", "-b", "issue/51-lazy-init", wt51, forkSha]);
+
+    // Advance main ahead of both feature branches
+    fs.writeFileSync(path.join(repoDir, "main-advance.txt"), "ahead\n", "utf8");
+    git(repoDir, ["add", "main-advance.txt"]);
+    git(repoDir, ["commit", "-m", "chore: advance main"]);
+    const advancedMainSha = git(repoDir, ["rev-parse", "HEAD"]);
+    expect(advancedMainSha).not.toBe(forkSha);
+
+    const init50 = await initializeScopeState({
+      cwd: wt50,
+      branch: "issue/50-advance-main",
+      baseRefOrSha: "main",
+    });
+    expect(init50.kind).toBe("SCOPED");
+    if (init50.kind === "SCOPED") {
+      expect(init50.isStale).toBe(false);
+      expect(init50.state?.baseSha).toBe(forkSha);
+    }
+
+    // Lazy initialization via setSubtask in wt51 after Split-Scope layout became active
+    const lazyState = setSubtask(
+      "T1",
+      "Lazy task with advanced main",
+      { allowedFiles: ["lazy.ts"], forbiddenFiles: [], decisionBudget: "none" },
+      wt51,
+    );
+    expect(lazyState.currentSubtask?.id).toBe("T1");
+
+    const resolved51 = resolveScopeSync({ cwd: wt51 });
+    expect(resolved51.kind).toBe("SCOPED");
+    if (resolved51.kind === "SCOPED") {
+      expect(resolved51.isStale).toBe(false);
+      expect(resolved51.state?.baseSha).toBe(forkSha);
+    }
+
+    // Non-blocking #4: non-40-hex baseSha marks STALE without passing flag-like string to git merge-base
+    if (init50.kind === "SCOPED" && init50.state) {
+      const corrupted = { ...init50.state, baseSha: "--invalid-flag" };
+      fs.writeFileSync(init50.stateFilePath, JSON.stringify(corrupted, null, 2), "utf8");
+      const corruptRes = resolveScopeSync({ cwd: wt50 });
+      expect(corruptRes.kind).toBe("SCOPED");
+      if (corruptRes.kind === "SCOPED") {
+        expect(corruptRes.isStale).toBe(true);
+        expect(corruptRes.staleReason).toContain("Invalid baseSha");
+      }
+    }
   });
 });

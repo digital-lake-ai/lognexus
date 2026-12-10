@@ -335,7 +335,10 @@ export function evaluateContextBudget(
   targetDir: string = process.cwd(),
   options?: { scope?: string },
 ): ContextBudgetStatus {
-  const state = loadState(targetDir, options?.scope ? { scope: options.scope } : undefined);
+  const state = loadState(
+    targetDir,
+    options?.scope ? { scope: options.scope } : { allowUnscoped: true },
+  );
   const contract =
     state.currentSubtask !== null && state.currentSubtask.status !== "completed"
       ? state.currentSubtask.contract
@@ -405,7 +408,10 @@ export function generateContextHandoff(
   targetDir: string = process.cwd(),
   options?: { scope?: string; focus?: string },
 ): ContextHandoff {
-  const state = loadState(targetDir, options?.scope ? { scope: options.scope } : undefined);
+  const state = loadState(
+    targetDir,
+    options?.scope ? { scope: options.scope } : { allowUnscoped: true },
+  );
   const profile = resolveRoutingProfile(targetDir);
   // A completed subtask releases its contract: nothing is pending, so nothing can drift.
   const activeSubtask =
@@ -862,8 +868,11 @@ function buildScopeHandoffPayload(params: {
     branchTip.exitCode === 0
       ? branchTip.stdout
       : execGitSafe(["rev-parse", "--verify", "HEAD"], { cwd: ws.worktreeRoot }).stdout;
+  const rawStateBaseSha = resolved.state?.baseSha?.trim();
+  const validStateBaseSha =
+    rawStateBaseSha && /^[0-9a-f]{40}$/i.test(rawStateBaseSha) ? rawStateBaseSha : null;
   const baseSha =
-    resolved.state?.baseSha ??
+    validStateBaseSha ??
     execGitSafe(["merge-base", params.baseRef ?? "main", headSha], { cwd: ws.worktreeRoot }).stdout;
   const mergeBase = execGitSafe(["merge-base", baseSha, headSha], { cwd: ws.worktreeRoot }).stdout;
   const commits = readScopedRangeCommits(ws.worktreeRoot, mergeBase, headSha);
@@ -977,6 +986,12 @@ export async function readScopeHandoff(
 
 export function writeContextHandoffFile(targetDir: string = process.cwd()): ContextHandoff {
   const handoff = generateContextHandoff(targetDir);
+  if (hasActiveSplitScopeLayout(targetDir)) {
+    const resolved = resolveScopeSync({ cwd: targetDir });
+    if (resolved.kind === "UNSCOPED") {
+      return handoff;
+    }
+  }
   const filePath = getHandoffPath(targetDir);
   const dirPath = join(targetDir, ".lognexus");
   if (!existsSync(dirPath)) {

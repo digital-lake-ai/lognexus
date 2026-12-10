@@ -772,6 +772,22 @@ describe("Context Handoff Generator", () => {
       });
       expect(readBack.scopeKey).toBe("issue__42-handoff");
       expect(readBack.markdown).toBe(written.markdown);
+
+      // B2 regression: unscoped CLI / API handoff on `main` must succeed even when scopes exist
+      const mainHandoff = writeContextHandoffFile(mainRepo);
+      expect(mainHandoff.issue).toBeNull();
+      expect(existsSync(join(mainRepo, ".lognexus", "handoff.md"))).toBe(false);
+
+      const cliOut = execFileSync(
+        process.execPath,
+        [join(process.cwd(), "dist", "cli.js"), "handoff"],
+        {
+          cwd: mainRepo,
+          encoding: "utf8",
+        },
+      );
+      expect(cliOut).toContain("# LogNexus Context Handoff");
+      expect(cliOut).toContain("- **Issue:** none active");
     } finally {
       try {
         git(`worktree remove --force "${wtDir}"`, mainRepo);

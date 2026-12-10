@@ -12,7 +12,6 @@ import {
 } from "./audit/audit.js";
 import { loadAuditPolicyFromGitRef, resolveEffectiveProtectedPatterns } from "./audit/policy.js";
 import { SCOPED_BRANCH_TEMPLATE } from "./branch.js";
-import { getCliVersion } from "./cli.js";
 import { execGitSafe } from "./git/git-safe.js";
 import { attachCurrentStateToCommit } from "./notes/attach.js";
 import { attachNote } from "./notes/notes.js";
@@ -37,6 +36,25 @@ import {
   isGovernanceOrConfigSurface,
 } from "./telemetry/detector.js";
 import { atomicWriteText, SplitScopeError } from "./utils/ntfs-io.js";
+
+let cachedPackageVersion: string | null = null;
+
+function readPackageVersion(): string {
+  if (cachedPackageVersion !== null) return cachedPackageVersion;
+  try {
+    const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
+      version?: unknown;
+    };
+    if (typeof pkg.version === "string" && pkg.version.trim().length > 0) {
+      cachedPackageVersion = pkg.version.trim();
+      return cachedPackageVersion;
+    }
+  } catch {
+    // fallback when package.json is unreachable
+  }
+  cachedPackageVersion = "1.6.5";
+  return cachedPackageVersion;
+}
 
 export const TIER_VALUES = ["tier-1", "tier-2", "tier-3"] as const;
 
@@ -959,7 +977,7 @@ export async function executeScopedCommit(params: ScopedCommitParams): Promise<S
   const notePayload = {
     $schema: "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
     generator: "LogNexus",
-    version: params.cliVersion ?? getCliVersion(),
+    version: params.cliVersion ?? readPackageVersion(),
     timestamp: new Date().toISOString(),
     issue: {
       id: issueIdNum,

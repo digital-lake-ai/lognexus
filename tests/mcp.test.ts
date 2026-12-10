@@ -1034,5 +1034,43 @@ describe("MCP Server (JSON-RPC 2.0 over stdio)", () => {
       expect((staleSet.result as ToolCallResult).isError).toBe(true);
       expect(toolText(staleSet.result as ToolCallResult)).toContain("SCOPE_STALE");
     });
+
+    it("B2: keeps resources/read and lognexus_state_sync working on main while B-m3 still blocks lognexus_state_get", async () => {
+      await rpc(
+        "tools/call",
+        {
+          name: "lognexus_state_set_task",
+          arguments: { taskId: "T1", title: "Alpha active task", allowedFiles: ["alpha.ts"] },
+        },
+        alphaDir,
+      );
+
+      const stateRes = await rpc("resources/read", { uri: "lognexus://state" }, mainDir);
+      expect(stateRes.error).toBeUndefined();
+      const stateContents = (stateRes.result as ResourceReadResult).contents;
+      expect(JSON.parse(stateContents[0].text)).toMatchObject({ activeIssue: null });
+
+      const handoffRes = await rpc("resources/read", { uri: "lognexus://handoff" }, mainDir);
+      expect(handoffRes.error).toBeUndefined();
+      expect((handoffRes.result as ResourceReadResult).contents[0].text).toContain(
+        "# LogNexus Context Handoff",
+      );
+
+      const syncRes = await rpc(
+        "tools/call",
+        { name: "lognexus_state_sync", arguments: {} },
+        mainDir,
+      );
+      expect((syncRes.result as ToolCallResult).isError).toBeFalsy();
+      expect(existsSync(join(mainDir, ".lognexus", "state.json"))).toBe(false);
+
+      const stillBlockedGet = await rpc(
+        "tools/call",
+        { name: "lognexus_state_get", arguments: {} },
+        mainDir,
+      );
+      expect((stillBlockedGet.result as ToolCallResult).isError).toBe(true);
+      expect(toolText(stillBlockedGet.result as ToolCallResult)).toContain("SCOPE_UNSCOPED");
+    });
   });
 });

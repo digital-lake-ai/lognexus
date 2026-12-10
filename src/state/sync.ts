@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { parseScopedBranch, SCOPED_BRANCH_PATTERN } from "../branch.js";
-import { loadState, saveState } from "./manager.js";
+import { createEmptyState, loadState, saveState } from "./manager.js";
 import type { ActiveIssueState, LognexusState } from "./schema.js";
+import { hasActiveSplitScopeLayout, resolveScopeSync } from "./split-scope.js";
 
 export function getBranchName(targetDir: string = process.cwd()): string | null {
   try {
@@ -129,6 +130,13 @@ export function tryFetchRemoteTags(targetDir: string = process.cwd()): void {
 export function syncStateFromGit(targetDir: string = process.cwd()): LognexusState {
   if (isInsideGitRepo(targetDir)) {
     tryFetchRemoteTags(targetDir);
+  }
+  if (hasActiveSplitScopeLayout(targetDir)) {
+    const resolved = resolveScopeSync({ cwd: targetDir });
+    if (resolved.kind === "UNSCOPED" || resolved.isStale) {
+      return createEmptyState();
+    }
+    return loadState(targetDir, { allowUnscoped: true });
   }
   const state = loadState(targetDir);
   const branch = getBranchName(targetDir);

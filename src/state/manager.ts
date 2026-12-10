@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { recordTaskFinish, recordTaskStart } from "../telemetry/collector.js";
@@ -21,6 +20,7 @@ import {
   hasActiveSplitScopeLayout,
   mutateScopeStateSync,
   resolveBaseCommitRef,
+  resolveForkPointBaseSha,
   resolveScopeSync,
   type ScopedResolution,
   setOrQueueScopeTask,
@@ -117,9 +117,19 @@ function resolveFailClosedScope(
 
 export function loadState(
   targetDir: string = process.cwd(),
-  options?: { scope?: string; allowReadOnly?: boolean },
+  options?: { scope?: string; allowReadOnly?: boolean; allowUnscoped?: boolean },
 ): LognexusState {
   if (hasActiveSplitScopeLayout(targetDir, process.env, options?.scope)) {
+    if (
+      options?.allowUnscoped === true &&
+      !options?.scope?.trim() &&
+      !process.env.LOGNEXUS_SCOPE?.trim()
+    ) {
+      const precheck = resolveScopeSync({ cwd: targetDir });
+      if (precheck.kind === "UNSCOPED") {
+        return createEmptyState();
+      }
+    }
     const resolved = resolveFailClosedScope(targetDir, {
       scope: options?.scope,
       mutating: false,
@@ -315,12 +325,11 @@ export function setSubtask(
     });
     if (resolved.state === null) {
       const baseRef = resolveBaseCommitRef(resolved.workspace.worktreeRoot) ?? "HEAD";
-      const baseSha = execFileSync("git", ["rev-parse", "--verify", `${baseRef}^{commit}`], {
-        cwd: resolved.workspace.worktreeRoot,
-        encoding: "utf8",
-        stdio: ["pipe", "pipe", "pipe"],
-        shell: false,
-      }).trim();
+      const baseSha = resolveForkPointBaseSha(
+        resolved.workspace.worktreeRoot,
+        baseRef,
+        resolved.branch,
+      );
       const inferred = inferActiveIssueFromBranch(targetDir);
       const guardHashes = computeLocalGuardHashes(resolved.workspace.worktreeRoot);
       const now = new Date().toISOString();
