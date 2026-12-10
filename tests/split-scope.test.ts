@@ -760,7 +760,7 @@ describe("Split-Scope v0.2 invariants (src/state/split-scope.ts)", () => {
       expect(resolved51.state?.baseSha).toBe(forkSha);
     }
 
-    // Non-blocking #4: non-40-hex baseSha marks STALE without passing flag-like string to git merge-base
+    // Non-blocking #4 + sha256 #1: invalid baseSha rejects before merge-base, while 64-hex OID passes format check
     if (init50.kind === "SCOPED" && init50.state) {
       const corrupted = { ...init50.state, baseSha: "--invalid-flag" };
       fs.writeFileSync(init50.stateFilePath, JSON.stringify(corrupted, null, 2), "utf8");
@@ -769,6 +769,22 @@ describe("Split-Scope v0.2 invariants (src/state/split-scope.ts)", () => {
       if (corruptRes.kind === "SCOPED") {
         expect(corruptRes.isStale).toBe(true);
         expect(corruptRes.staleReason).toContain("Invalid baseSha");
+      }
+
+      const tooShort = { ...init50.state, baseSha: "a".repeat(39) };
+      fs.writeFileSync(init50.stateFilePath, JSON.stringify(tooShort, null, 2), "utf8");
+      const shortRes = resolveScopeSync({ cwd: wt50 });
+      if (shortRes.kind === "SCOPED") {
+        expect(shortRes.isStale).toBe(true);
+        expect(shortRes.staleReason).toContain("Invalid baseSha");
+      }
+
+      const validSha256Format = { ...init50.state, baseSha: "a".repeat(64) };
+      fs.writeFileSync(init50.stateFilePath, JSON.stringify(validSha256Format, null, 2), "utf8");
+      const sha256Res = resolveScopeSync({ cwd: wt50 });
+      if (sha256Res.kind === "SCOPED") {
+        expect(sha256Res.isStale).toBe(true);
+        expect(sha256Res.staleReason).toContain("is not an ancestor");
       }
     }
   });

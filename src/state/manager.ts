@@ -121,7 +121,7 @@ export function loadState(
 ): LognexusState {
   if (hasActiveSplitScopeLayout(targetDir, process.env, options?.scope)) {
     if (
-      options?.allowUnscoped === true &&
+      options?.allowUnscoped !== false &&
       !options?.scope?.trim() &&
       !process.env.LOGNEXUS_SCOPE?.trim()
     ) {

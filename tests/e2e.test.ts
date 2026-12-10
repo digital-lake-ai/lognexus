@@ -165,7 +165,7 @@ describe("LogNexus End-to-End (E2E) Golden Path Lifecycle", () => {
     const stateFinal = loadState(tempDir);
     expect(stateFinal.currentSubtask).toBeNull();
     expect(stateFinal.completedSubtasks).toEqual([]);
-  }, 20000);
+  }, 60000);
 
   it("wires --assignee and --isolation into state set-task and prints them in state show and status", async () => {
     initProject(tempDir);

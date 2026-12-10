@@ -2,7 +2,8 @@ import { execSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { main as runCliMain } from "../src/cli.js";
 import type { listMcpPrompts, PromptResult } from "../src/mcp/prompts.js";
 import type { listMcpResources, ResourceReadResult } from "../src/mcp/resources.js";
 import { MCP_PROTOCOL_VERSION, MCP_SERVER_VERSION, processMcpMessage } from "../src/mcp/server.js";
@@ -942,7 +943,7 @@ describe("MCP Server (JSON-RPC 2.0 over stdio)", () => {
       expect(betaAfter.currentSubtask?.status).toBe("in-progress");
     });
 
-    it("fails closed with SCOPE_UNSCOPED and leaves foreign scopes untouched", async () => {
+    it("fails closed with SCOPE_UNSCOPED on mutating or mismatched-scope calls and leaves foreign scopes untouched", async () => {
       await rpc(
         "tools/call",
         {
@@ -951,15 +952,6 @@ describe("MCP Server (JSON-RPC 2.0 over stdio)", () => {
         },
         alphaDir,
       );
-
-      const unscopedGet = await rpc(
-        "tools/call",
-        { name: "lognexus_state_get", arguments: {} },
-        mainDir,
-      );
-      const getRes = unscopedGet.result as ToolCallResult;
-      expect(getRes.isError).toBe(true);
-      expect(toolText(getRes)).toContain("SCOPE_UNSCOPED");
 
       const unscopedSet = await rpc(
         "tools/call",
@@ -972,6 +964,22 @@ describe("MCP Server (JSON-RPC 2.0 over stdio)", () => {
       const setRes = unscopedSet.result as ToolCallResult;
       expect(setRes.isError).toBe(true);
       expect(toolText(setRes)).toContain("SCOPE_UNSCOPED");
+
+      const unscopedFinish = await rpc(
+        "tools/call",
+        { name: "lognexus_state_finish_task", arguments: { taskId: "T1" } },
+        mainDir,
+      );
+      expect((unscopedFinish.result as ToolCallResult).isError).toBe(true);
+      expect(toolText(unscopedFinish.result as ToolCallResult)).toContain("SCOPE_UNSCOPED");
+
+      const unscopedClear = await rpc(
+        "tools/call",
+        { name: "lognexus_state_clear", arguments: {} },
+        mainDir,
+      );
+      expect((unscopedClear.result as ToolCallResult).isError).toBe(true);
+      expect(toolText(unscopedClear.result as ToolCallResult)).toContain("SCOPE_UNSCOPED");
 
       process.env.LOGNEXUS_SCOPE = "issue__42-alpha";
       const mismatchGet = await rpc(
@@ -1035,7 +1043,7 @@ describe("MCP Server (JSON-RPC 2.0 over stdio)", () => {
       expect(toolText(staleSet.result as ToolCallResult)).toContain("SCOPE_STALE");
     });
 
-    it("B2: keeps resources/read and lognexus_state_sync working on main while B-m3 still blocks lognexus_state_get", async () => {
+    it("B2 + B2b: keeps state show, lognexus_state_get, resources/read, and lognexus_state_sync working on main while mutating tools fail closed", async () => {
       await rpc(
         "tools/call",
         {
@@ -1044,6 +1052,35 @@ describe("MCP Server (JSON-RPC 2.0 over stdio)", () => {
         },
         alphaDir,
       );
+
+      const getOnMain = await rpc(
+        "tools/call",
+        { name: "lognexus_state_get", arguments: {} },
+        mainDir,
+      );
+      const getMainRes = getOnMain.result as ToolCallResult;
+      expect(getMainRes.isError).toBeFalsy();
+      expect(JSON.parse(toolText(getMainRes))).toMatchObject({
+        activeIssue: null,
+        currentSubtask: null,
+        completedSubtasks: [],
+      });
+
+      const prevCwd = process.cwd();
+      const showLogs: string[] = [];
+      const logSpy = vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+        showLogs.push(args.map((a) => String(a)).join(" "));
+      });
+      let stateShowExit = -1;
+      try {
+        process.chdir(mainDir);
+        stateShowExit = await runCliMain(["state", "show"]);
+      } finally {
+        logSpy.mockRestore();
+        process.chdir(prevCwd);
+      }
+      expect(stateShowExit).toBe(0);
+      expect(showLogs.join("\n")).toContain("Active Issue:      (none)");
 
       const stateRes = await rpc("resources/read", { uri: "lognexus://state" }, mainDir);
       expect(stateRes.error).toBeUndefined();
@@ -1063,14 +1100,6 @@ describe("MCP Server (JSON-RPC 2.0 over stdio)", () => {
       );
       expect((syncRes.result as ToolCallResult).isError).toBeFalsy();
       expect(existsSync(join(mainDir, ".lognexus", "state.json"))).toBe(false);
-
-      const stillBlockedGet = await rpc(
-        "tools/call",
-        { name: "lognexus_state_get", arguments: {} },
-        mainDir,
-      );
-      expect((stillBlockedGet.result as ToolCallResult).isError).toBe(true);
-      expect(toolText(stillBlockedGet.result as ToolCallResult)).toContain("SCOPE_UNSCOPED");
     });
   });
 });

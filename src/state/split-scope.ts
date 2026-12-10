@@ -667,7 +667,7 @@ function branchExistsLocally(cwd: string, branch: string): boolean {
   );
 }
 
-const HEX_COMMIT_SHA_REGEX = /^[0-9a-f]{40}$/i;
+const HEX_COMMIT_SHA_REGEX = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 
 function isAncestor(cwd: string, ancestorSha: string, descendant: string): boolean {
   if (!HEX_COMMIT_SHA_REGEX.test(ancestorSha)) {
@@ -786,7 +786,7 @@ function evaluateStaleness(
   if (!HEX_COMMIT_SHA_REGEX.test(state.baseSha)) {
     return {
       isStale: true,
-      staleReason: "Invalid baseSha in scope state (expected 40-hex commit SHA).",
+      staleReason: "Invalid baseSha in scope state (expected 40- or 64-hex commit SHA).",
     };
   }
   const branchRef = `refs/heads/${state.branch}`;

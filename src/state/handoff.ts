@@ -870,7 +870,9 @@ function buildScopeHandoffPayload(params: {
       : execGitSafe(["rev-parse", "--verify", "HEAD"], { cwd: ws.worktreeRoot }).stdout;
   const rawStateBaseSha = resolved.state?.baseSha?.trim();
   const validStateBaseSha =
-    rawStateBaseSha && /^[0-9a-f]{40}$/i.test(rawStateBaseSha) ? rawStateBaseSha : null;
+    rawStateBaseSha && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(rawStateBaseSha)
+      ? rawStateBaseSha
+      : null;
   const baseSha =
     validStateBaseSha ??
     execGitSafe(["merge-base", params.baseRef ?? "main", headSha], { cwd: ws.worktreeRoot }).stdout;
