@@ -1,0 +1,46 @@
+{
+  "$schema": "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
+  "generator": "LogNexus",
+  "version": "1.6.5",
+  "timestamp": "2026-12-10T15:40:17.125Z",
+  "issue": {
+    "id": 123,
+    "title": "feat(state,policy,commit): add multi-worktree Split-Scope engine, base-anchored AuditPolicySchema, and fail-closed MCP scope boundary",
+    "tier": "tier-2"
+  },
+  "subtask": {
+    "id": "T1",
+    "title": "Add ModelCanon v0.3.2 normalization, 64-hex OID guard, and R2-m1 NDJSON note sync",
+    "status": "completed",
+    "contract": {
+      "allowedFiles": [
+        "src/audit/audit.ts",
+        "src/telemetry/detector.ts",
+        "src/git/git-safe.ts",
+        "src/notes/ndjson-notes.ts",
+        "src/notes/notes.ts",
+        "src/state/handoff.ts",
+        "tests/audit.test.ts",
+        "tests/telemetry.test.ts",
+        "tests/ndjson-notes.test.ts",
+        "tests/ntfs-git-safe.test.ts",
+        "tests/handoff.test.ts"
+      ],
+      "forbiddenFiles": [
+        "src/mcp/tools.ts",
+        "src/cli.ts",
+        "src/index.ts",
+        "src/scaffold.ts",
+        "package.json",
+        "package-lock.json"
+      ],
+      "decisionBudget": "narrow",
+      "verificationCmd": "npm run lint && npm run build && npx vitest run tests/ndjson-notes.test.ts tests/audit.test.ts tests/ntfs-git-safe.test.ts tests/handoff.test.ts",
+      "assignee": "google/gemini-4-hydrogen-high (antigravity)"
+    },
+    "durationSec": 4
+  },
+  "tier": "tier-2",
+  "tierExplicit": false,
+  "author": "google/gemini-4-hydrogen-high (antigravity)"
+}
