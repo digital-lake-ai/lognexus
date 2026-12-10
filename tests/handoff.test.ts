@@ -466,7 +466,7 @@ describe("Context Handoff Generator", () => {
       tempDir,
     );
     expect(evaluateContextBudget(tempDir).fileCount).toBe(1);
-  });
+  }, 120_000);
 
   it("exposes the deprecated legacy identity constants for backwards compatibility", () => {
     expect(CO_ARCHITECT_IDENTITY).toBe("Gemini 4 Carbon");

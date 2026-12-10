@@ -1,3 +1,4 @@
+import { rejectNotesReference } from "../git/safe.js";
 import { SplitScopeError } from "../utils/ntfs-io.js";
 
 export interface BundleAuditorAnchor {
@@ -30,10 +31,23 @@ const DEFAULT_BASE_BRANCH = "main";
 const DEFAULT_NODE_VERSION = "22";
 const DEFAULT_NPM_PACKAGE = "@digital-lake/lognexus";
 
-const SAFE_BRANCH_REGEX = /^[A-Za-z0-9._/-]+$/;
-const SAFE_BUNDLE_PATH_REGEX = /^[A-Za-z0-9._/-]+$/;
+const SAFE_BRANCH_REGEX = /^[A-Za-z0-9._/][A-Za-z0-9._/-]*$/;
+const SAFE_BUNDLE_PATH_REGEX = /^[A-Za-z0-9._][A-Za-z0-9._/-]*$/;
 const SAFE_NODE_VERSION_REGEX = /^[0-9]+(?:\.[0-9]+)*$/;
-const SAFE_NPM_PACKAGE_REGEX = /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/;
+const SAFE_NPM_PACKAGE_REGEX = /^(?:@[a-z0-9~][a-z0-9-._~]*\/)?[a-z0-9~][a-z0-9-._~]*$/;
+
+function stripControlChars(raw: string): string {
+  let out = "";
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code >= 32 && code !== 127) {
+      out += raw[i];
+    } else if (code === 9 || code === 10 || code === 13) {
+      out += " ";
+    }
+  }
+  return out;
+}
 const GHA_PR_HEAD_SHA = ["$", "{{ github.event.pull_request.head.sha }}"].join("");
 const GHA_TARGET_REF = [
   "$",
@@ -50,13 +64,16 @@ const SHA512_INTEGRITY_REGEX = /^sha512-[A-Za-z0-9+/]{86}==$/;
 
 function validateBundlePath(rawPath: string): string {
   const normalized = rawPath.trim().replace(/\\/g, "/");
+  const segments = normalized.split("/");
   if (
     normalized === "" ||
+    normalized.startsWith("-") ||
     normalized.startsWith("/") ||
     normalized.endsWith("/") ||
     normalized.includes("//") ||
-    normalized.split("/").includes("..") ||
-    normalized.split("/").includes(".") ||
+    segments.includes("..") ||
+    segments.includes(".") ||
+    segments.some((seg) => seg.startsWith("-")) ||
     !SAFE_BUNDLE_PATH_REGEX.test(normalized)
   ) {
     throw new SplitScopeError(
@@ -108,16 +125,26 @@ export function validateAuditorAnchor(
 
 function validateSafeBranch(raw: string): string {
   const trimmed = raw.trim();
+  const segments = trimmed.split("/");
   if (
     trimmed === "" ||
+    trimmed.startsWith("-") ||
     trimmed.startsWith("/") ||
     trimmed.endsWith("/") ||
     trimmed.includes("..") ||
+    segments.some((seg) => seg === "" || seg.startsWith("-")) ||
     !SAFE_BRANCH_REGEX.test(trimmed)
   ) {
     throw new SplitScopeError("INVALID_CLI_ARGS", `Invalid CI baseBranch "${raw}".`);
   }
-  return trimmed;
+  try {
+    return rejectNotesReference(trimmed, "baseBranch");
+  } catch (err: unknown) {
+    throw new SplitScopeError(
+      "INVALID_CLI_ARGS",
+      err instanceof Error ? err.message : `Invalid CI baseBranch "${raw}".`,
+    );
+  }
 }
 
 /**
@@ -132,12 +159,12 @@ export function buildIsolatedAuditWorkflowYaml(options: BuildIsolatedAuditWorkfl
   if (!SAFE_NODE_VERSION_REGEX.test(nodeVersion)) {
     throw new SplitScopeError("INVALID_CLI_ARGS", `Invalid Node.js version "${nodeVersion}".`);
   }
-  const workflowName = (options.workflowName ?? DEFAULT_WORKFLOW_NAME)
-    .replace(/[\r\n]+/g, " ")
-    .trim();
+  const workflowName =
+    stripControlChars(options.workflowName ?? DEFAULT_WORKFLOW_NAME).trim() ||
+    DEFAULT_WORKFLOW_NAME;
 
   const headerLines = [
-    `name: ${workflowName}`,
+    `name: ${JSON.stringify(workflowName)}`,
     "",
     ...(validatedAnchor.mode === "npm"
       ? [
@@ -151,10 +178,10 @@ export function buildIsolatedAuditWorkflowYaml(options: BuildIsolatedAuditWorkfl
     "on:",
     "  pull_request:",
     "    branches:",
-    `      - ${baseBranch}`,
+    `      - ${JSON.stringify(baseBranch)}`,
     "  push:",
     "    branches:",
-    `      - ${baseBranch}`,
+    `      - ${JSON.stringify(baseBranch)}`,
     "",
     "permissions:",
     "  contents: read",
@@ -311,7 +338,13 @@ export function buildIsolatedAuditWorkflowYaml(options: BuildIsolatedAuditWorkfl
     "          set -euo pipefail",
     '          AUDITOR_DIR="$RUNNER_TEMP/lognexus-auditor"',
     '          mkdir -p "$AUDITOR_DIR"',
-    '          TARBALL=$(npm pack "$AUDITOR_PKG_SPEC" --pack-destination "$AUDITOR_DIR" --silent | tail -n 1)',
+    '          TARBALL=$(npm pack "$AUDITOR_PKG_SPEC" --ignore-scripts --pack-destination "$AUDITOR_DIR" --silent | tail -n 1)',
+    '          case "$TARBALL" in',
+    '            ""|-*|*/*)',
+    '              echo "[ERROR] Invalid tarball filename returned by npm pack: $TARBALL" >&2',
+    "              exit 1",
+    "              ;;",
+    "          esac",
     '          TARBALL_PATH="$AUDITOR_DIR/$TARBALL"',
     '          ACTUAL_SRI=$(node -e \'const fs=require("node:fs"),crypto=require("node:crypto");const d=crypto.createHash("sha512").update(fs.readFileSync(process.argv[1])).digest("base64");process.stdout.write("sha512-"+d);\' "$TARBALL_PATH")',
     '          if [ "$ACTUAL_SRI" != "$AUDITOR_SHA512" ]; then',
@@ -319,6 +352,7 @@ export function buildIsolatedAuditWorkflowYaml(options: BuildIsolatedAuditWorkfl
     "            exit 1",
     "          fi",
     '          tar -xzf "$TARBALL_PATH" -C "$AUDITOR_DIR"',
+    '          (cd "$AUDITOR_DIR/package" && npm install --omit=dev --ignore-scripts --no-audit --no-fund --no-package-lock)',
     '          echo "AUDITOR_BIN=$AUDITOR_DIR/package/dist/cli.js" >> "$GITHUB_ENV"',
     "",
     `      - name: Structural audit on open PR (pinned npm + sha512)`,

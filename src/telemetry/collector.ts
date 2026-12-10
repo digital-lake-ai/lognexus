@@ -1029,12 +1029,28 @@ function parseNonNegativeInt(value: unknown): number | null {
   return value;
 }
 
+function hasTaskTelemetryMetadata(record: ParsedNote): boolean {
+  return (
+    record.subtask !== undefined ||
+    record.issue !== undefined ||
+    record.tier !== undefined ||
+    record.swarm !== undefined ||
+    record.escalated !== undefined
+  );
+}
+
 function readParsedNote(sha: string, targetDir: string): ParsedNote | null {
   const rawNote = getNote(sha, { cwd: targetDir });
   if (rawNote === null || rawNote === "") return null;
   const parsed = parseNoteRecords<ParsedNote>(rawNote);
   if (parsed.malformedLines.length > 0 || parsed.records.length === 0) {
     return null;
+  }
+  for (let i = parsed.records.length - 1; i >= 0; i -= 1) {
+    const rec = parsed.records[i];
+    if (rec && hasTaskTelemetryMetadata(rec)) {
+      return rec;
+    }
   }
   return parsed.records[parsed.records.length - 1] ?? null;
 }

@@ -753,7 +753,7 @@ export function inferTierFromAuthor(identityStr?: string | null): AuthorTier | n
   }
 
   const rawHead = cleaned.split("(")[0].trim().toLowerCase();
-  let head = rawHead;
+  let head = rawHead.replace(/[\s_]+/g, "-");
   for (let i = 0; i < 2; i++) {
     const suffix = EFFORT_SUFFIXES.find(
       (candidate) => head.endsWith(candidate) && !shouldSkipEffortSuffix(head, candidate),

@@ -144,7 +144,19 @@ function parseNotePayload(note: string): {
   if (parsed.malformedLines.length > 0 || parsed.records.length === 0) {
     return empty;
   }
-  const record = parsed.records[parsed.records.length - 1];
+  let record = parsed.records[parsed.records.length - 1];
+  for (let i = parsed.records.length - 1; i >= 0; i -= 1) {
+    const candidate = parsed.records[i];
+    if (
+      candidate &&
+      (candidate.subtask !== undefined ||
+        candidate.issue !== undefined ||
+        candidate.tier !== undefined)
+    ) {
+      record = candidate;
+      break;
+    }
+  }
   if (!record) return empty;
   return {
     subtaskId: typeof record.subtask?.id === "string" ? record.subtask.id : null,

@@ -5,6 +5,7 @@ import * as path from "node:path";
 import * as readline from "node:readline/promises";
 import { loadAuditPolicyFromGitRef, resolveEffectiveSshsigRequirement } from "../audit/policy.js";
 import {
+  assertCleanCommitMetadata,
   classifyReviewPairing,
   evaluateReviewerSeparation,
   type ObservedReviewPairing,
@@ -17,8 +18,11 @@ import {
   resolveEnforcedGateFromRef,
   signTaskReview,
   TEST_TTY_BYPASS_SYMBOL,
+  validateSafeCommitishRef,
+  verifyBranchReviews,
 } from "../audit/sshsig-review.js";
 import { execGitSafe, type GitWorkspacePaths, resolveGitWorkspace } from "../git/git-safe.js";
+import { rejectNotesReference } from "../git/safe.js";
 import { LOGNEXUS_NOTES_REF, REVIEWS_NOTES_REF, syncNotes } from "../notes/ndjson-notes.js";
 import {
   compareTaskIdsNatural,
@@ -38,6 +42,7 @@ import {
   executeSafePrMerge,
   queryGitHubPullRequestHead,
   type RemotePullRequestHeadInfo,
+  validatePrRef,
 } from "./merge.js";
 
 export { formatSealDryRunHud } from "../ui/banner.js";
@@ -757,6 +762,7 @@ function collectRangeLineageAndGraph(
   ignoredRefPrefixes: readonly string[] = [],
 ): {
   commits: ParsedCommitMeta[];
+  mergeBase: string;
   plannedBy: string[];
   authors: string[];
   commitSubjects: string[];
@@ -859,7 +865,7 @@ function collectRangeLineageAndGraph(
     { cwd: worktreeRoot, allowNonZero: true },
   ).stdout;
 
-  return { commits, plannedBy, authors, commitSubjects, changedFiles, asciiGraph };
+  return { mergeBase, commits, plannedBy, authors, commitSubjects, changedFiles, asciiGraph };
 }
 
 /**
@@ -945,8 +951,19 @@ export async function executeSafeSeal(
   }
 
   const ws = resolveGitWorkspace(params.cwd);
-  const baseRef = params.baseRef ?? "main";
-  const remote = params.remote ?? "origin";
+  const baseRef = validateSafeCommitishRef(params.baseRef ?? "main", "baseRef");
+  let remote: string;
+  try {
+    remote = rejectNotesReference(params.remote ?? "origin", "remote");
+  } catch (err: unknown) {
+    throw new SplitScopeError(
+      "INVALID_CLI_ARGS",
+      err instanceof Error ? err.message : `Invalid remote "${params.remote ?? ""}".`,
+    );
+  }
+  if (params.prRef !== undefined) {
+    validatePrRef(params.prRef);
+  }
   const normalizedBaseBranch = baseRef
     .replace(/^refs\/heads\//, "")
     .replace(/^refs\/remotes\/[^/]+\//, "")
@@ -1070,28 +1087,46 @@ export async function executeSafeSeal(
     candidate.tipSha,
     policyAtBase.ignoredRefPrefixes,
   );
+  if (lineage.commits.length === 0) {
+    throw new SplitScopeError(
+      "REVIEW_INVALID_STATE",
+      `No commits ahead of ${trackingBaseRef} to seal on branch "${candidate.branch}".`,
+    );
+  }
   const parsedReviewer = parseAgentIdentity(candidate.pending.reviewer);
   const observedPairing = classifyReviewPairing(
     lineage.commits.flatMap((c) => c.authors),
     candidate.pending.reviewer,
   );
 
-  // M2 + P2: enforce authoritative base gate across EVERY commit BEFORE C-m6 hooks, confirmFn, or SSH passphrase!
+  // M2 + P2 + NB2: enforce clean commit metadata & authoritative base gate across EVERY commit BEFORE C-m6 hooks, confirmFn, or SSH passphrase!
   for (const commit of lineage.commits) {
-    if (commit.authors.length === 0) {
+    const cleanAuthor = assertCleanCommitMetadata(commit);
+    const sep = evaluateReviewerSeparation(cleanAuthor, candidate.pending.reviewer, enforcedGate);
+    if (sep.violated && sep.severity === "error") {
       throw new SplitScopeError(
         "REVIEW_GATE_VIOLATION",
-        `Commit ${commit.sha.slice(0, 7)} is missing a valid Authored-by trailer.`,
+        `Pre-flight merge gate (${enforcedGate} on ${normalizedBaseBranch}) rejected reviewer "${candidate.pending.reviewer}" against commit ${commit.sha.slice(0, 7)}: ${sep.message ?? "separation violation"}`,
       );
     }
-    for (const authorRaw of commit.authors) {
-      const sep = evaluateReviewerSeparation(authorRaw, candidate.pending.reviewer, enforcedGate);
-      if (sep.violated && sep.severity === "error") {
-        throw new SplitScopeError(
-          "REVIEW_GATE_VIOLATION",
-          `Pre-flight merge gate (${enforcedGate} on ${normalizedBaseBranch}) rejected reviewer "${candidate.pending.reviewer}" against commit ${commit.sha.slice(0, 7)}: ${sep.message ?? "separation violation"}`,
-        );
-      }
+  }
+  if (
+    requireSshsig &&
+    !candidate.pending.allRangeCommits &&
+    candidate.pending.taskBaseSha !== lineage.mergeBase
+  ) {
+    const priorCheck = await verifyBranchReviews({
+      cwd: ws.worktreeRoot,
+      baseRefOrSha: baseSha,
+      headRefOrSha: candidate.pending.taskBaseSha,
+      gateMode: enforcedGate,
+      env,
+    });
+    if (!priorCheck.valid) {
+      throw new SplitScopeError(
+        "REVIEW_VERIFICATION_FAILED",
+        `Prior commits before ${candidate.pending.taskBaseSha.slice(0, 7)} lack valid sshsig review attestations: ${priorCheck.errors.join("; ")}`,
+      );
     }
   }
 

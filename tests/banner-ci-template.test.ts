@@ -50,9 +50,9 @@ afterEach(async () => {
 });
 
 describe("Native ANSI Seal Banner/HUD (src/ui/banner.ts) & 2-Job CI Template (src/ci/workflow-template.ts)", () => {
-  it("sanitizes ANSI CSI/OSC escapes, control codes, and Unicode Bidi overrides", () => {
+  it("sanitizes ANSI CSI/OSC/DCS/APC escapes, control codes, U+2028/U+2029, and Unicode Bidi overrides", () => {
     const dirty =
-      "\u001b[31mred\u001b[0m\u001b]0;evil-title\u0007\u202espoof\u0000\tclean\u009b31m";
+      "\u001b[31mred\u001b[0m\u001b]0;evil-title\u0007\u001bP1$r0m\u001b\\\u001b_apc-hidden\u0007\u202espoof\u2028\u2029\u0000\tclean\u009b31m";
     expect(sanitizeTerminalText(dirty)).toBe("redspoof clean31m");
   });
 
@@ -269,5 +269,45 @@ describe("Native ANSI Seal Banner/HUD (src/ui/banner.ts) & 2-Job CI Template (sr
             : "";
     }
     expect(stderr).toContain("last touched at");
+  });
+
+  it("T7 (B6): rejects leading-dash inputs, quotes YAML name/branches safely, and installs npm runtime deps with --ignore-scripts", () => {
+    expect(() => validateAuditorAnchor({ mode: "bundle", bundlePath: "-evil.cjs" })).toThrowError(
+      SplitScopeError,
+    );
+    expect(() =>
+      validateAuditorAnchor({ mode: "bundle", bundlePath: "dir/-evil.cjs" }),
+    ).toThrowError(SplitScopeError);
+    expect(() =>
+      validateAuditorAnchor({
+        mode: "npm",
+        packageName: "-bad-pkg",
+        version: "1.7.0",
+        integrity: `sha512-${"A".repeat(86)}==`,
+      }),
+    ).toThrowError(SplitScopeError);
+    expect(() =>
+      buildIsolatedAuditWorkflowYaml({
+        baseBranch: "-main",
+        anchor: { mode: "bundle", bundlePath: ".lognexus/auditor/cli.cjs" },
+      }),
+    ).toThrowError(SplitScopeError);
+
+    const yaml = buildIsolatedAuditWorkflowYaml({
+      workflowName: "Audit: evil # [1]\ninjected: true",
+      baseBranch: "on",
+      anchor: {
+        mode: "npm",
+        version: "1.7.0",
+        integrity: `sha512-${"A".repeat(86)}==`,
+      },
+    });
+    expect(yaml).toContain('name: "Audit: evil # [1] injected: true"');
+    expect(yaml).toContain('- "on"');
+    expect(yaml).toContain(
+      '(cd "$AUDITOR_DIR/package" && npm install --omit=dev --ignore-scripts --no-audit --no-fund --no-package-lock)',
+    );
+    expect(yaml.indexOf("ACTUAL_SRI")).toBeLessThan(yaml.indexOf("tar -xzf"));
+    expect(yaml.indexOf("tar -xzf")).toBeLessThan(yaml.indexOf("npm install --omit=dev"));
   });
 });

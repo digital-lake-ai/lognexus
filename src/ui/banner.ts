@@ -139,14 +139,16 @@ const WORDMARK_LINES: readonly string[] = [
 ];
 
 const ESC = String.fromCharCode(27);
+const BEL = String.fromCharCode(7);
 const ANSI_RESET = `${ESC}[0m`;
 const ANSI_BOLD = `${ESC}[1m`;
 const ANSI_NORMAL_INTENSITY = `${ESC}[22m`;
 
-const CSI_ESCAPE_PATTERN = String.raw`${ESC}\[[0-?]*[ -/]*[@-~]`;
-const OSC_ESCAPE_PATTERN = String.raw`${ESC}\][^\x07${ESC}]*(?:\x07|${ESC}\\)`;
+const CSI_ESCAPE_PATTERN = `${ESC}\\[[0-?]*[ -/]*[@-~]`;
+const OSC_ESCAPE_PATTERN = `${ESC}\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\)`;
+const DCS_SOS_PM_APC_ESCAPE_PATTERN = `${ESC}[PX^_][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\)`;
 const ANSI_ESCAPE_SEQUENCE_REGEX = new RegExp(
-  `(?:${CSI_ESCAPE_PATTERN}|${OSC_ESCAPE_PATTERN})`,
+  `(?:${CSI_ESCAPE_PATTERN}|${OSC_ESCAPE_PATTERN}|${DCS_SOS_PM_APC_ESCAPE_PATTERN})`,
   "g",
 );
 
@@ -172,6 +174,7 @@ function readPackageVersion(): string {
 function isBidiOrControlCode(code: number): boolean {
   if (code < 32 || (code >= 0x7f && code <= 0x9f)) return true;
   if (code === 0x061c || code === 0x200e || code === 0x200f) return true;
+  if (code === 0x2028 || code === 0x2029) return true;
   if ((code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069)) return true;
   return false;
 }

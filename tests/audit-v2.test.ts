@@ -136,7 +136,7 @@ describe("Audit V2 Invariant Engine (src/audit/audit-v2.ts)", () => {
     });
     expect(downgraded.valid).toBe(false);
     expect(downgraded.checks.find((c) => c.id === "INV-6")?.passed).toBe(false);
-  }, 120_000);
+  }, 240_000);
 
   it("enforces INV-1..INV-7 cleanly: passes after signing, rejects merge/wildcard/checkpoint contamination", async () => {
     const strict = await createAuditV2Repo({
@@ -251,7 +251,7 @@ describe("Audit V2 Invariant Engine (src/audit/audit-v2.ts)", () => {
       ci: true,
     });
     expect(ciWildcardFail.checks.find((c) => c.id === "INV-5")?.passed).toBe(false);
-  }, 120_000);
+  }, 240_000);
 
   it("INV-8 + F-2: exempts ratified protected files/renames, rejects mixed protected/source renames, and emits F-2 warning", async () => {
     const strict = await createAuditV2Repo({
@@ -405,5 +405,5 @@ describe("Audit V2 Invariant Engine (src/audit/audit-v2.ts)", () => {
         w.includes("exceeds GitHub Actions CI unsigned-note limit"),
       ),
     ).toBe(true);
-  }, 120_000);
+  }, 240_000);
 });

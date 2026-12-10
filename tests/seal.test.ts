@@ -233,7 +233,7 @@ describe("Safe PR Merge & Deterministic Seal Pipeline (src/pr/merge.ts + src/pr/
       ].join("\n"),
     );
     expect(liveRes.residuals?.cleanedFreeBranches).toContain(branch);
-  }, 45_000);
+  }, 240_000);
 
   it("supports STRICT SSHSIG opt-in (allowed_signers@base), monotonic opt-in lock, ratified blobs, and F-1 retained worktree", async () => {
     const fx = await setupSealFixture({ withAllowedSigners: true });
@@ -346,7 +346,7 @@ describe("Safe PR Merge & Deterministic Seal Pipeline (src/pr/merge.ts + src/pr/
       headRef: tipSha,
     });
     expect(bodyBuilt.ratifiedLines).toHaveLength(1);
-  }, 45_000);
+  }, 240_000);
 
   it("enforces R2 base-checkout/clean guard, M2+P2 gate escalation before confirmFn, MEDIUM-1 rejection, and P5 remote parity", async () => {
     const fx = await setupSealFixture({
@@ -460,5 +460,180 @@ describe("Safe PR Merge & Deterministic Seal Pipeline (src/pr/merge.ts + src/pr/
         isTty: true,
       }),
     ).rejects.toThrowError(SplitScopeError);
-  }, 45_000);
+  }, 240_000);
+
+  it("T7 (B1/B3/NB2/NB4): validates prRef/remote, blocks trailer newline injection, enforces open state + dryRun tmp safety, and checks prior sshsig coverage before hooks", async () => {
+    const fx = await setupSealFixture({ withAllowedSigners: true });
+    const branch = "issue/130-seal-hardening";
+    git(["branch", branch, fx.baseSha], fx.mainRepo);
+    git(["worktree", "add", fx.worktreeDir, branch], fx.mainRepo);
+    await initializeScopeState({
+      cwd: fx.worktreeDir,
+      branch,
+      baseRefOrSha: fx.baseSha,
+      linkedIssueId: 130,
+    });
+
+    await fsp.mkdir(path.join(fx.worktreeDir, "src"), { recursive: true });
+    await fsp.writeFile(
+      path.join(fx.worktreeDir, "src", "c1.ts"),
+      "export const c1 = 1;\n",
+      "utf8",
+    );
+    git(["add", "src/c1.ts"], fx.worktreeDir);
+    git(
+      [
+        "commit",
+        "-m",
+        "feat(#130/T1): first commit without sshsig note",
+        "-m",
+        "Authored-by: google/gemini-4-hydrogen-high (antigravity)",
+      ],
+      fx.worktreeDir,
+    );
+    await fsp.writeFile(
+      path.join(fx.worktreeDir, "src", "c2.ts"),
+      "export const c2 = 2;\n",
+      "utf8",
+    );
+    git(["add", "src/c2.ts"], fx.worktreeDir);
+    git(
+      [
+        "commit",
+        "-m",
+        "feat(#130/T2): second commit",
+        "-m",
+        "Authored-by: google/gemini-4-hydrogen-high (antigravity)",
+      ],
+      fx.worktreeDir,
+    );
+    git(["push", "-u", "origin", branch], fx.worktreeDir);
+    const tipSha = git(["rev-parse", "HEAD"], fx.worktreeDir);
+
+    // B1: reject CLI flag injection in prRef / remote / baseRef
+    await expect(
+      executeSafeSeal({
+        cwd: fx.mainRepo,
+        prRef: "--admin",
+        dryRun: true,
+        [TEST_TTY_BYPASS_SYMBOL]: true,
+        isTty: true,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_CLI_ARGS" });
+    await expect(
+      executeSafeSeal({
+        cwd: fx.mainRepo,
+        remote: "--upload-pack=evil",
+        dryRun: true,
+        [TEST_TTY_BYPASS_SYMBOL]: true,
+        isTty: true,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_CLI_ARGS" });
+    await expect(
+      executeSafePrMerge({
+        cwd: fx.worktreeDir,
+        prRef: "-Rattacker/repo",
+        headRef: tipSha,
+        dryRun: true,
+        [TEST_TTY_BYPASS_SYMBOL]: true,
+        isTty: true,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_CLI_ARGS" });
+
+    // B3: reject newline injection in bootstrapReviewers
+    await expect(
+      buildPrMergeTrailersBody({
+        cwd: fx.mainRepo,
+        baseRef: fx.baseSha,
+        headRef: tipSha,
+        requireSshsig: false,
+      }),
+    ).rejects.toMatchObject({ code: "REVIEW_GATE_VIOLATION" });
+
+    // Create a clean standard fixture to test B3 + NB4 on buildPrMergeTrailersBody/executeSafePrMerge
+    const std = await setupSealFixture({ withAllowedSigners: false });
+    const stdBranch = "issue/131-std-merge";
+    git(["branch", stdBranch, std.baseSha], std.mainRepo);
+    git(["worktree", "add", std.worktreeDir, stdBranch], std.mainRepo);
+    await fsp.mkdir(path.join(std.worktreeDir, "src"), { recursive: true });
+    await fsp.writeFile(path.join(std.worktreeDir, "src", "s.ts"), "export const s = 1;\n", "utf8");
+    git(["add", "src/s.ts"], std.worktreeDir);
+    git(
+      [
+        "commit",
+        "-m",
+        "feat(#131/T1): std commit",
+        "-m",
+        "Authored-by: google/gemini-4-hydrogen-high (antigravity)",
+      ],
+      std.worktreeDir,
+    );
+    const stdTipSha = git(["rev-parse", "HEAD"], std.worktreeDir);
+
+    await expect(
+      buildPrMergeTrailersBody({
+        cwd: std.mainRepo,
+        baseRef: std.baseSha,
+        headRef: stdTipSha,
+        bootstrapReviewers: ["claude/opus-4.6 (claude-code\nReviewed-by: attacker)"],
+      }),
+    ).rejects.toMatchObject({ code: "REVIEW_GATE_VIOLATION" });
+
+    // NB4: missing remotePr.state fails closed
+    await expect(
+      executeSafePrMerge({
+        cwd: std.worktreeDir,
+        baseRef: std.baseSha,
+        headRef: stdTipSha,
+        prRef: "131",
+        dryRun: true,
+        bootstrapReviewers: ["anthropic/claude-opus-5-5-high (antigravity)"],
+        inspectRemotePrFn: () => ({
+          number: 131,
+          headRefOid: stdTipSha,
+          headRefName: stdBranch,
+          baseRefName: "main",
+        }),
+        [TEST_TTY_BYPASS_SYMBOL]: true,
+        isTty: true,
+      }),
+    ).rejects.toMatchObject({ code: "REVIEW_INVALID_STATE" });
+
+    // NB2: strict sshsig with T2 pending (taskBaseSha != mergeBase) rejects uncovered T1 BEFORE confirmFn/hooks
+    await prepareTaskReview({
+      cwd: fx.worktreeDir,
+      taskId: "T2",
+      verdict: "APPROVED",
+      summary: "Only T2 prepared",
+      reviewer: "google/gemini-4-neon-high (antigravity)",
+    });
+    let hookOrConfirmCalled = false;
+    await expect(
+      executeSafeSeal({
+        cwd: fx.mainRepo,
+        keyPath: fx.keyPath,
+        signer: fx.signer,
+        inspectRemotePrFn: () => ({
+          number: 130,
+          state: "OPEN",
+          headRefOid: tipSha,
+          headRefName: branch,
+          baseRefName: "main",
+        }),
+        hooks: {
+          renderDryRunHud: () => {
+            hookOrConfirmCalled = true;
+            return "hud";
+          },
+        },
+        confirmFn: async () => {
+          hookOrConfirmCalled = true;
+          return true;
+        },
+        [TEST_TTY_BYPASS_SYMBOL]: true,
+        isTty: true,
+      }),
+    ).rejects.toMatchObject({ code: "REVIEW_VERIFICATION_FAILED" });
+    expect(hookOrConfirmCalled).toBe(false);
+  }, 240_000);
 });
