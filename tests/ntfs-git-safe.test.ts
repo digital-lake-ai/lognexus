@@ -1,0 +1,248 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import * as fsp from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { execGitSafe, getSafeNullHooksPath, resolveGitWorkspace } from "../src/git/git-safe.js";
+import {
+  atomicWriteJson,
+  atomicWriteText,
+  isAgentOrNonInteractive,
+  isNtfsContentionError,
+  type LockPayload,
+  readJsonResilient,
+  readTextResilient,
+  renameResilient,
+  SplitScopeError,
+  sleep,
+  withScopeLock,
+} from "../src/utils/ntfs-io.js";
+
+const tempDirs: string[] = [];
+
+async function makeTempDir(prefix: string): Promise<string> {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function initTempGitRepo(dir: string): void {
+  execFileSync("git", ["init", "-b", "main"], { cwd: dir, stdio: "ignore", shell: false });
+  execFileSync("git", ["config", "user.name", "Test Bot"], {
+    cwd: dir,
+    stdio: "ignore",
+    shell: false,
+  });
+  execFileSync("git", ["config", "user.email", "test@example.com"], {
+    cwd: dir,
+    stdio: "ignore",
+    shell: false,
+  });
+}
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  for (const dir of tempDirs.splice(0, tempDirs.length)) {
+    await fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
+});
+
+describe("Resilient NTFS atomic I/O and mutex locking (src/utils/ntfs-io.ts)", () => {
+  it("writes and reads text and JSON atomically without leaving temp artifacts", async () => {
+    const dir = await makeTempDir("lognexus-ntfs-");
+    const textPath = path.join(dir, "nested", "note.txt");
+    const jsonPath = path.join(dir, "nested", "state.json");
+
+    expect(await readTextResilient(textPath)).toBeNull();
+    expect(await readJsonResilient(jsonPath)).toBeNull();
+
+    await atomicWriteText(textPath, "hello\n");
+    await atomicWriteJson(jsonPath, { count: 2, ok: true });
+
+    expect(await readTextResilient(textPath)).toBe("hello\n");
+    expect(await readJsonResilient<{ count: number; ok: boolean }>(jsonPath)).toEqual({
+      count: 2,
+      ok: true,
+    });
+
+    const entries = await fsp.readdir(path.join(dir, "nested"));
+    expect(entries.sort()).toEqual(["note.txt", "state.json"]);
+  });
+
+  it("retries transient EPERM/EACCES/EBUSY contention on rename and read", async () => {
+    const dir = await makeTempDir("lognexus-retry-");
+    const src = path.join(dir, "src.tmp");
+    const dest = path.join(dir, "dest.txt");
+    await fsp.writeFile(src, "payload", "utf8");
+
+    const origRename = fs.promises.rename.bind(fs.promises);
+    let renameCalls = 0;
+    vi.spyOn(fs.promises, "rename").mockImplementation(async (from, to) => {
+      renameCalls += 1;
+      if (renameCalls === 1) {
+        throw Object.assign(new Error("busy"), { code: "EBUSY" });
+      }
+      if (renameCalls === 2) {
+        throw Object.assign(new Error("perm"), { code: "EPERM" });
+      }
+      return origRename(from, to);
+    });
+
+    await renameResilient(src, dest, 1_500);
+    expect(renameCalls).toBe(3);
+
+    const origReadFile = fs.promises.readFile.bind(fs.promises);
+    let readCalls = 0;
+    vi.spyOn(fs.promises, "readFile").mockImplementation(async (p, opts) => {
+      readCalls += 1;
+      if (readCalls === 1) {
+        throw Object.assign(new Error("access"), { code: "EACCES" });
+      }
+      return origReadFile(p, opts as Parameters<typeof fs.promises.readFile>[1]);
+    });
+
+    expect(await readTextResilient(dest)).toBe("payload");
+    expect(readCalls).toBe(2);
+    expect(isNtfsContentionError({ code: "EPERM" })).toBe(true);
+    expect(isNtfsContentionError({ code: "ENOENT" })).toBe(false);
+  });
+
+  it("serializes 4 concurrent waiters under withScopeLock and cleans up token", async () => {
+    const dir = await makeTempDir("lognexus-lock-");
+    const lockPath = path.join(dir, "scope.lock");
+    let active = 0;
+    let maxActive = 0;
+    const order: number[] = [];
+
+    await Promise.all(
+      [1, 2, 3, 4].map((id) =>
+        withScopeLock(lockPath, "issue__119", `op-${id}`, async () => {
+          active += 1;
+          maxActive = Math.max(maxActive, active);
+          await sleep(15);
+          order.push(id);
+          active -= 1;
+        }),
+      ),
+    );
+
+    expect(maxActive).toBe(1);
+    expect(order).toHaveLength(4);
+    expect(await readTextResilient(lockPath)).toBeNull();
+  });
+
+  it("evicts expired dead-PID stale lock via .evict and throws LOCK_TIMEOUT on active foreign lock", async () => {
+    const dir = await makeTempDir("lognexus-stale-");
+    const lockPath = path.join(dir, "scope.lock");
+    const stalePayload: LockPayload = {
+      token: "dead-token",
+      pid: 999_999_999,
+      hostname: os.hostname(),
+      createdAtMs: Date.now() - 60_000,
+      scopeKey: "issue__119",
+      operation: "stale",
+    };
+    await fsp.writeFile(lockPath, `${JSON.stringify(stalePayload)}\n`, "utf8");
+
+    const result = await withScopeLock(lockPath, "issue__119", "fresh", async () => "acquired");
+    expect(result).toBe("acquired");
+    expect(await readTextResilient(`${lockPath}.evict`)).toBeNull();
+
+    const activePayload: LockPayload = {
+      token: "live-foreign-token",
+      pid: process.pid,
+      hostname: os.hostname(),
+      createdAtMs: Date.now(),
+      scopeKey: "issue__119",
+      operation: "busy",
+    };
+    await fsp.writeFile(lockPath, `${JSON.stringify(activePayload)}\n`, "utf8");
+
+    let caught: unknown;
+    try {
+      await withScopeLock(lockPath, "issue__119", "blocked", async () => "never", 120);
+    } catch (err: unknown) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(SplitScopeError);
+    expect((caught as SplitScopeError).code).toBe("LOCK_TIMEOUT");
+  });
+
+  it("detects non-interactive agent and CI environments safely", () => {
+    expect(isAgentOrNonInteractive({}, true)).toBe(false);
+    expect(isAgentOrNonInteractive({}, false)).toBe(true);
+    expect(isAgentOrNonInteractive({ LOGNEXUS_NONINTERACTIVE: "1" }, true)).toBe(true);
+    expect(isAgentOrNonInteractive({ CI: "true" }, true)).toBe(true);
+    expect(isAgentOrNonInteractive({ CLAUDECODE: "1" }, true)).toBe(true);
+    expect(isAgentOrNonInteractive({ ANTIGRAVITY_SESSION: "abc" }, true)).toBe(true);
+    expect(isAgentOrNonInteractive({ ANTIGRAVITY_EMPTY: "   " }, true)).toBe(false);
+  });
+});
+
+describe("Hermetic Git execution and worktree path resolution (src/git/git-safe.ts)", () => {
+  it("provides a verified empty 0700 hooks directory and flags polluted directories", async () => {
+    const emptyHooks = getSafeNullHooksPath();
+    const entries = await fsp.readdir(emptyHooks);
+    expect(entries).toEqual([]);
+
+    const tempProbe = path.join(emptyHooks, "rogue-hook-probe");
+    await fsp.writeFile(tempProbe, "exit 1\n", "utf8");
+    try {
+      expect(() => getSafeNullHooksPath()).toThrowError(SplitScopeError);
+    } finally {
+      await fsp.unlink(tempProbe).catch(() => undefined);
+    }
+  });
+
+  it("executes git hermetically ignoring failing repository hooks", async () => {
+    const repo = await makeTempDir("lognexus-git-hermetic-");
+    initTempGitRepo(repo);
+
+    await fsp.writeFile(path.join(repo, "README.md"), "# Init\n", "utf8");
+    execFileSync("git", ["add", "README.md"], { cwd: repo, stdio: "ignore", shell: false });
+
+    const preCommitHook = path.join(repo, ".git", "hooks", "pre-commit");
+    await fsp.writeFile(preCommitHook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+
+    const res = execGitSafe(["commit", "-m", "chore: test hermetic hooks bypass"], { cwd: repo });
+    expect(res.exitCode).toBe(0);
+
+    const bad = execGitSafe(["rev-parse", "--verify", "refs/heads/does-not-exist"], {
+      cwd: repo,
+      allowNonZero: true,
+    });
+    expect(bad.exitCode).not.toBe(0);
+    expect(() =>
+      execGitSafe(["rev-parse", "--verify", "refs/heads/does-not-exist"], { cwd: repo }),
+    ).toThrowError(SplitScopeError);
+  });
+
+  it("resolves primary and linked worktree paths accurately and fails on non-git dirs", async () => {
+    const nonGit = await makeTempDir("lognexus-non-git-");
+    expect(() => resolveGitWorkspace(nonGit)).toThrowError(SplitScopeError);
+
+    const repo = await makeTempDir("lognexus-wt-main-");
+    initTempGitRepo(repo);
+    await fsp.writeFile(path.join(repo, "file.txt"), "v1\n", "utf8");
+    execGitSafe(["add", "file.txt"], { cwd: repo });
+    execGitSafe(["commit", "-m", "feat: base"], { cwd: repo });
+
+    const primary = resolveGitWorkspace(repo);
+    expect(primary.isLinkedWorktree).toBe(false);
+    expect(primary.currentBranch).toBe("main");
+    expect(primary.headSha).toMatch(/^[0-9a-f]{40}$/);
+
+    const wtParent = await makeTempDir("lognexus-wt-linked-");
+    const wtDir = path.join(wtParent, "wt-1");
+    execGitSafe(["worktree", "add", "-b", "issue/119-test", wtDir, "main"], { cwd: repo });
+
+    const linked = resolveGitWorkspace(wtDir);
+    expect(linked.isLinkedWorktree).toBe(true);
+    expect(linked.currentBranch).toBe("issue/119-test");
+    expect(linked.gitCommonDir).toBe(primary.gitCommonDir);
+    expect(linked.gitDir).not.toBe(primary.gitDir);
+
+    execGitSafe(["worktree", "remove", "--force", wtDir], { cwd: repo });
+  });
+});
