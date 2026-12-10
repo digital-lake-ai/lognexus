@@ -1,0 +1,43 @@
+{
+  "$schema": "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
+  "generator": "LogNexus",
+  "version": "1.6.5",
+  "timestamp": "2026-12-10T11:30:09.861Z",
+  "issue": {
+    "id": 121,
+    "title": "feat(core,notes): add resilient NTFS/Git I/O primitives, unwired NDJSON dual-reader codec, and Biome 2.6.10 sync",
+    "tier": "tier-3"
+  },
+  "subtask": {
+    "id": "T1",
+    "title": "Add resilient NTFS atomic I/O, hermetic git-safe runner, and Biome 2.6.10 sync",
+    "status": "completed",
+    "contract": {
+      "allowedFiles": [
+        "src/utils/ntfs-io.ts",
+        "src/git/git-safe.ts",
+        "package.json",
+        "package-lock.json",
+        "biome.json",
+        "tests/ntfs-git-safe.test.ts"
+      ],
+      "forbiddenFiles": [
+        "src/mcp/tools.ts",
+        "src/cli.ts",
+        "src/index.ts",
+        "tests/packaging.test.ts",
+        "commands/**",
+        "skills/**",
+        ".claude-plugin/**"
+      ],
+      "decisionBudget": "narrow",
+      "verificationCmd": "npm run lint && npx vitest run tests/ntfs-git-safe.test.ts tests/git-safe.test.ts tests/packaging.test.ts",
+      "assignee": "google/gemini-4-hydrogen-high (antigravity)",
+      "isolation": "branch"
+    },
+    "durationSec": 29
+  },
+  "tier": "tier-2",
+  "tierExplicit": false,
+  "author": "google/gemini-4-hydrogen-high (antigravity)"
+}
