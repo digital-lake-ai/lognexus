@@ -1,0 +1,38 @@
+{
+  "$schema": "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
+  "generator": "LogNexus",
+  "version": "1.6.5",
+  "timestamp": "2026-12-10T15:52:33.511Z",
+  "issue": {
+    "id": 123,
+    "title": "feat(state,policy,commit): add multi-worktree Split-Scope engine, base-anchored AuditPolicySchema, and fail-closed MCP scope boundary",
+    "tier": "tier-2"
+  },
+  "subtask": {
+    "id": "T5",
+    "title": "Add safe PR merge helper and deterministic seal pipeline with post-gate render hooks",
+    "status": "completed",
+    "contract": {
+      "allowedFiles": [
+        "src/pr/merge.ts",
+        "src/pr/seal.ts",
+        "tests/seal.test.ts"
+      ],
+      "forbiddenFiles": [
+        "src/mcp/tools.ts",
+        "src/cli.ts",
+        "src/index.ts",
+        "src/scaffold.ts",
+        "package.json",
+        "package-lock.json"
+      ],
+      "decisionBudget": "narrow",
+      "verificationCmd": "npm run lint && npm run build && npx vitest run tests/seal.test.ts",
+      "assignee": "google/gemini-4-hydrogen-high (antigravity)"
+    },
+    "durationSec": 4
+  },
+  "tier": "tier-2",
+  "tierExplicit": false,
+  "author": "google/gemini-4-hydrogen-high (antigravity)"
+}
