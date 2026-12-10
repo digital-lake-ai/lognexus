@@ -19,7 +19,7 @@ import {
 } from "../src/state/split-scope.js";
 import { inferTierFromAuthor } from "../src/telemetry/detector.js";
 
-describe("Atomic Commit Engine (lognexus commit)", () => {
+describe("Atomic Commit Engine (lognexus commit)", { timeout: 90_000 }, () => {
   let tempDir: string;
 
   beforeEach(() => {

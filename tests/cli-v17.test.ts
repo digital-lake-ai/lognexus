@@ -3,7 +3,8 @@ import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { main } from "../src/cli.js";
+import { handleStatus, main } from "../src/cli.js";
+import type { EnforcedReviewGateMode, ReviewGateMode } from "../src/index.js";
 import { LOGNEXUS_NOTES_REF, readCommitNotes } from "../src/notes/ndjson-notes.js";
 import { attachNote } from "../src/notes/notes.js";
 
@@ -154,6 +155,34 @@ describe("LogNexus v1.7.0 CLI surface (src/cli.ts + src/cli-v17.ts)", () => {
       expect(await main(["handoff", "--show", "--json"])).toBe(0);
       expect(logs.join("\n")).toContain("Verify PR4 CLI focus");
 
+      // Scoped --prompt / --review from main must target the requested scope without creating .lognexus/handoff.md on main
+      git(["checkout", "main"], repo);
+      logs.length = 0;
+      expect(await main(["handoff", "--scope", "issue__127-cli-test", "--prompt"])).toBe(0);
+      expect(logs.join("\n")).toContain("#127");
+      expect(logs.join("\n")).toContain(branch);
+      logs.length = 0;
+      expect(
+        await main(["handoff", "--scope", "issue__127-cli-test", "--review", "--pr", "127"]),
+      ).toBe(0);
+      expect(logs.join("\n")).toContain(tipSha);
+      expect(logs.join("\n")).toContain("gh pr merge 127");
+      await expect(fsp.access(path.join(repo, ".lognexus", "handoff.md"))).rejects.toThrow();
+
+      // handleStatus(repo, ["--json"]) works even when process.cwd() is outside repo
+      process.chdir(root);
+      logs.length = 0;
+      expect(await handleStatus(repo, ["--json"])).toBe(0);
+      expect(JSON.parse(logs.join("\n")).kind).toBe("UNSCOPED");
+      process.chdir(repo);
+      git(["checkout", branch], repo);
+
+      // Exported ReviewGateMode keeps "auto" while EnforcedReviewGateMode narrows enforced modes
+      const configuredGateMode: ReviewGateMode = "auto";
+      const enforcedGateMode: EnforcedReviewGateMode = "intra-fleet";
+      expect(configuredGateMode).toBe("auto");
+      expect(enforcedGateMode).toBe("intra-fleet");
+
       logs.length = 0;
       expect(
         await main([
@@ -236,6 +265,9 @@ describe("LogNexus v1.7.0 CLI surface (src/cli.ts + src/cli-v17.ts)", () => {
         ]),
       ).toBe(0);
       expect(JSON.parse(logs.join("\n")).clean).toBe(true);
+
+      // Unknown v1 audit flag fails closed with exit code 1
+      expect(await main(["audit", "--unknown-flag"])).toBe(1);
 
       // Unsigned check-protected bypass flags MUST fail with exit code 1
       expect(await main(["check-protected", "--allow-system-paths"])).toBe(1);

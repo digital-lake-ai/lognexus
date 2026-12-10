@@ -529,7 +529,10 @@ export async function handleReviewCli(args: readonly string[]): Promise<number> 
 }
 
 /** CLI handler for `lognexus scope`. */
-export async function handleScopeCli(args: readonly string[]): Promise<number> {
+export async function handleScopeCli(
+  args: readonly string[],
+  cwd: string = process.cwd(),
+): Promise<number> {
   const sub = args[0]?.toLowerCase();
   const rest = args.slice(1);
 
@@ -547,7 +550,7 @@ export async function handleScopeCli(args: readonly string[]): Promise<number> {
           `Unexpected positional argument "${parsed.positional[0]}" for scope init.`,
         );
       }
-      const ws = resolveGitWorkspace(process.cwd());
+      const ws = resolveGitWorkspace(cwd);
       const branch = getLastFlagValue(parsed, "--branch") ?? ws.currentBranch;
       if (!branch) {
         throw new SplitScopeError(
@@ -566,7 +569,7 @@ export async function handleScopeCli(args: readonly string[]): Promise<number> {
         );
       }
       const res = await initializeScopeState({
-        cwd: process.cwd(),
+        cwd,
         branch,
         baseRefOrSha: getLastFlagValue(parsed, "--base") ?? "main",
         linkedIssueId,
@@ -588,7 +591,7 @@ export async function handleScopeCli(args: readonly string[]): Promise<number> {
         );
       }
       const scopes = await listActiveScopes({
-        cwd: process.cwd(),
+        cwd,
         baseBranch: getLastFlagValue(parsed, "--base") ?? "main",
       });
       if (parsed.booleans.has("--json")) {
@@ -622,7 +625,7 @@ export async function handleScopeCli(args: readonly string[]): Promise<number> {
         );
       }
       const explicitScope = getLastFlagValue(parsed, "--scope");
-      const res = await resolveScope({ cwd: process.cwd(), explicitScope });
+      const res = await resolveScope({ cwd, explicitScope });
       const nonInteractive = isAgentOrNonInteractive();
       if (res.kind === "UNSCOPED") {
         if (parsed.booleans.has("--json")) {
@@ -689,7 +692,7 @@ export async function handleScopeCli(args: readonly string[]): Promise<number> {
         throw new SplitScopeError("INVALID_SCOPE_KEY", "Usage: lognexus scope bind <scope>");
       }
       const binding = await bindWorktreeToScope({
-        cwd: process.cwd(),
+        cwd,
         scope: targetScope,
         pinnedSha: getLastFlagValue(parsed, "--pinned-sha"),
         reason: getLastFlagValue(parsed, "--reason"),
@@ -706,7 +709,7 @@ export async function handleScopeCli(args: readonly string[]): Promise<number> {
           "scope clear accepts no positional arguments.",
         );
       }
-      await clearWorktreeBinding(process.cwd());
+      await clearWorktreeBinding(cwd);
       console.log("[OK] Cleared worktree binding.");
       return 0;
     }
@@ -715,13 +718,13 @@ export async function handleScopeCli(args: readonly string[]): Promise<number> {
       const parsed = parseCliFlags(rest, new Set(["--scope"]), new Set(), "scope reset");
       let scopeId = getLastFlagValue(parsed, "--scope") ?? parsed.positional[0];
       if (!scopeId) {
-        const res = await resolveScope({ cwd: process.cwd() });
+        const res = await resolveScope({ cwd });
         if (res.kind !== "SCOPED") {
           throw new SplitScopeError("SCOPE_UNSCOPED", "No active scope to reset.");
         }
         scopeId = res.scopeKey;
       }
-      const archived = await resetScope({ cwd: process.cwd(), scope: scopeId });
+      const archived = await resetScope({ cwd, scope: scopeId });
       console.log(
         archived
           ? `[OK] Archived scope "${scopeId}" to ${archived}.`
@@ -745,7 +748,7 @@ export async function handleScopeCli(args: readonly string[]): Promise<number> {
         );
       }
       const res = await resolveScope({
-        cwd: process.cwd(),
+        cwd,
         explicitScope: getLastFlagValue(parsed, "--scope"),
       });
       if (res.kind !== "SCOPED") {
@@ -773,7 +776,7 @@ export async function handleScopeCli(args: readonly string[]): Promise<number> {
         );
       }
       const result = await gcOrphanScopes({
-        cwd: process.cwd(),
+        cwd,
         purge: parsed.booleans.has("--purge"),
         baseBranch: getLastFlagValue(parsed, "--base") ?? "main",
       });
@@ -822,6 +825,7 @@ export async function handlePrCli(args: readonly string[]): Promise<number> {
     requireSshsig: requireSshsigFlag ? true : noSshsigFlag ? false : undefined,
     signersFromRef: getLastFlagValue(parsed, "--signers-from"),
     bootstrapReviewers: parsed.values.get("--reviewer") ?? [],
+    quiet: parsed.booleans.has("--json"),
   });
 
   if (parsed.booleans.has("--json") || result.merged === false) {

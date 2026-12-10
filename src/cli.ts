@@ -27,7 +27,6 @@ import {
 } from "./notes/notes.js";
 import { initProject, parseTokenShieldMode, type TokenShieldMode } from "./scaffold.js";
 import {
-  generateContextHandoff,
   readScopeHandoff,
   renderCompactDispatchPrompt,
   renderContextHandoff,
@@ -188,7 +187,7 @@ Commands:
                (strict default; types applies only to Claude Code .claude/settings.json)
                (--enable-telemetry | --no-telemetry | --disable-telemetry) set local telemetry choice
   doctor [--mcp]  Check Git, GitHub CLI, rules/policy health, and optional --mcp client configs
-  status       Inspect current branch, active issue, and recommended tier
+  status       Inspect current branch, active issue, and recommended tier [--scope <k>] [--json]
   commit       Atomic commit with trailers, contract validation, and Git Note
   state        Manage persistent agent state (.lognexus/state.json)
   note         Manage Git Notes under refs/notes/lognexus (git-ai standard)
@@ -199,6 +198,7 @@ Commands:
   check-protected  Verify protected paths & signed blob ratifications in branch range
   review       Prepare, inspect, sign (ssh-keygen -Y), and verify task reviews
   scope        Manage Split-Scope v0.2 worktree scopes (init, list, status, gc)
+  gc           Garbage-collect merged or orphan Split-Scope directories (--base, --purge, --json)
   pr           Safe pull request merge (--merge / --no-ff) with provenance trailers
   telemetry    Opt-in performance monitoring, stack profiler and ROI report
   mcp          Start the LogNexus MCP server (stdio JSON-RPC 2.0) for native AI agents
@@ -228,6 +228,8 @@ Commit Command:
     -F, --file <file>               Read commit message from file
     --author "<identity>"           Author trailer (e.g. gemini/flash (antigravity))
     --reviewer "<identity>"         Optional reviewer trailer (e.g. google/gemini-4-neon-high (antigravity))
+    --planned-by "<identity>"       Optional master-plan provenance trailer
+    --scope <key>                   Target an explicit Split-Scope key
     --finish-task                   Mark active subtask as completed in state
     --stage-allowed                 Stage only working-tree files inside the active contract
     --allow-empty                   Allow creating empty commits
@@ -260,7 +262,8 @@ Note Subcommands:
                                     [--limit <n>] [--json] (strictly local, 0 network calls)
   lognexus note push [remote]       Push refs/notes/lognexus to remote (default: origin)
   lognexus note fetch [remote]      Fetch refs/notes/lognexus from remote
-  lognexus note sync [flags]        Merge & sync NDJSON notes (--normalize, --remote, --no-push)
+  lognexus note sync [flags]        Merge & sync NDJSON notes (--normalize, --remote <r>,
+                                    --ref <ref>, --no-push, --json)
 
 Timeline & Audit:
   lognexus timeline [base] [flags]  Print the Journey Timeline of the branch vs. base branch
@@ -270,15 +273,26 @@ Timeline & Audit:
                                     subtask file contracts and reviewer separation
                                     [--v2] [--ci] [--base <ref>] [--head <ref>] [--json]
                                     [--require-sshsig] [--signers-from <ref>] [--scope <k>]
+                                    [--max-files <n>] [--max-loc <n>]
                                     (exits with code 1 on errors)
-  lognexus check-protected [flags]  Verify system/policy protected files (--base, --head, --print-ratify)
+  lognexus check-protected [flags]  Verify system/policy protected files (--base <ref>,
+                                    --head <ref>, --signers-from <ref>, --print-ratify)
 
 Seal, Review & Split-Scope:
   lognexus seal [flags]             Deterministic closing gate (--dry-run, --json, --no-color,
-                                    --scope, --pr, --base, --remote, --key, --signer, --ratify)
-  lognexus review <subcmd>          prepare | show | sign | verify | status
+                                    --require-sshsig, --no-sshsig, --normalize-notes, --scope <k>,
+                                    --pr <ref>, --base <ref>, --remote <r>, --key <path>,
+                                    --signer <id>, --ratify <path>=<oid|DELETED>)
+  lognexus review <subcmd>          prepare | show | sign | verify | status (--task, --verdict,
+                                    --summary, --reviewer, --all-commits, --key, --signer, --ratify,
+                                    --base, --head, --signers-from, --scope, --json)
   lognexus scope <subcmd>           init | list | status | bind | clear | reset | refresh-guards | gc
-  lognexus pr merge [pr] [flags]    Deterministic --no-ff GitHub merge with provenance trailers
+                                    (--branch, --base, --linked-issue, --planned-by, --scope,
+                                    --pinned-sha, --reason, --purge, --json)
+  lognexus gc [flags]               Top-level alias for scope gc (--base, --purge, --json)
+  lognexus pr merge [pr] [flags]    Deterministic --no-ff GitHub merge (--pr <ref>, --base <ref>,
+                                    --head <ref>, --signers-from <ref>, --reviewer <id>, --dry-run,
+                                    --json, --require-sshsig, --no-sshsig, --no-delete-branch)
 
 Context Handoff:
   lognexus handoff                  Write .lognexus/handoff.md and print the cycle handoff
@@ -469,7 +483,7 @@ export async function handleStatus(
     args.some((a) => a.startsWith("--scope=")) ||
     args.includes("--json")
   ) {
-    return await handleScopeCli(["status", ...args]);
+    return await handleScopeCli(["status", ...args], targetDir);
   }
   printHeader();
   const st = getProjectStatus(targetDir);
@@ -954,8 +968,8 @@ async function handleHandoff(args: string[]) {
     }
   }
 
-  if (asReview && (asPrompt || asJson || asShow)) {
-    console.error("Cannot combine --review with --prompt, --json, or --show.\n");
+  if (asReview && (asPrompt || asJson || asShow || focus !== undefined)) {
+    console.error("Cannot combine --review with --prompt, --json, --show, or --focus.\n");
     process.exit(1);
   }
 
@@ -969,7 +983,10 @@ async function handleHandoff(args: string[]) {
     return;
   }
 
-  if (focus !== undefined || (scope !== undefined && !asReview && !asPrompt)) {
+  if (
+    (focus !== undefined && !asPrompt) ||
+    (scope !== undefined && !asReview && !asPrompt && !asJson)
+  ) {
     const writeRes = await writeScopeHandoff({
       cwd: process.cwd(),
       explicitScope: scope,
@@ -985,25 +1002,24 @@ async function handleHandoff(args: string[]) {
   }
 
   if (asReview) {
-    const handoff = writeContextHandoffFile();
+    const handoff = writeContextHandoffFile(process.cwd(), { scope });
     console.log(renderReviewDispatchPrompt(handoff, { prNumber, reviewer }));
     return;
   }
 
   if (asPrompt) {
-    const handoff = writeContextHandoffFile();
+    const handoff = writeContextHandoffFile(process.cwd(), { scope, focus });
     console.log(renderCompactDispatchPrompt(handoff));
     return;
   }
 
   if (asJson) {
-    const handoff = generateContextHandoff();
-    writeContextHandoffFile();
+    const handoff = writeContextHandoffFile(process.cwd(), { scope, focus });
     console.log(JSON.stringify(handoff, null, 2));
     return;
   }
 
-  const handoff = writeContextHandoffFile();
+  const handoff = writeContextHandoffFile(process.cwd(), { scope, focus });
   printHeader();
   console.log(renderContextHandoff(handoff));
 }
@@ -1065,6 +1081,10 @@ const AUDIT_V2_FLAGS = new Set([
 async function handleAudit(args: string[]): Promise<number> {
   if (args.some((arg) => AUDIT_V2_FLAGS.has(arg) || arg.includes("="))) {
     return await handleAuditV2Cli(args);
+  }
+  const unknownFlag = args.find((arg) => arg.startsWith("-"));
+  if (unknownFlag) {
+    throw new SplitScopeError("INVALID_CLI_ARGS", `Unknown option "${unknownFlag}" for audit.`);
   }
   const baseBranch = args.find((arg) => !arg.startsWith("-")) || "main";
   const result = auditBranch(baseBranch);

@@ -62,6 +62,7 @@ export interface ExecuteSafePrMergeParams {
   bootstrapReviewers?: readonly string[];
   inspectRemotePrFn?: (prRef?: string) => RemotePullRequestHeadInfo;
   ghMergeExecFn?: (ghArgs: string[], body: string) => void;
+  quiet?: boolean;
   env?: NodeJS.ProcessEnv;
   isTty?: boolean;
   [TEST_TTY_BYPASS_SYMBOL]?: boolean;
@@ -464,6 +465,23 @@ export async function executeSafePrMerge(
     await fsp.writeFile(bodyFile, Buffer.from(trailerPack.body, "utf8"));
     if (params.ghMergeExecFn) {
       params.ghMergeExecFn(ghArgs, trailerPack.body);
+    } else if (params.quiet) {
+      try {
+        execFileSync("gh", ghArgs, {
+          cwd: ws.worktreeRoot,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+          shell: false,
+        });
+      } catch (err: unknown) {
+        const stderr = (err as { stderr?: string | Buffer })?.stderr;
+        const msg = stderr
+          ? String(stderr).trim()
+          : err instanceof Error
+            ? err.message
+            : String(err);
+        throw new SplitScopeError("REVIEW_INVALID_STATE", `gh pr merge failed: ${msg}`);
+      }
     } else {
       execFileSync("gh", ghArgs, { cwd: ws.worktreeRoot, stdio: "inherit", shell: false });
     }

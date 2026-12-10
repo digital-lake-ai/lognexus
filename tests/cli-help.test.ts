@@ -526,4 +526,27 @@ describe("CLI init --protect-tokens parsing and notices", () => {
     expect(hasStandaloneHelpFlag(["seal", "--dry-run", "--help"])).toBe(true);
     expect(hasStandaloneHelpFlag(["note", "sync", "--normalize", "-h"])).toBe(true);
   });
+
+  it("documents v1.7.0 CLI commands and active flags in --help output", async () => {
+    const logs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((...parts: unknown[]) => {
+      logs.push(parts.map(String).join(" "));
+    });
+    expect(await main(["--help"])).toBe(0);
+    const usage = logs.join("\n");
+    for (const token of [
+      "gc",
+      "--planned-by",
+      "--scope",
+      "--signers-from",
+      "--max-files",
+      "--max-loc",
+      "--require-sshsig",
+      "--no-sshsig",
+      "--normalize-notes",
+      "--no-delete-branch",
+    ]) {
+      expect(usage).toContain(token);
+    }
+  });
 });

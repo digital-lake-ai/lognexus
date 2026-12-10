@@ -51,7 +51,7 @@ export {
   parseRoutingGatePolicy,
   prepareTaskReview,
   type ReviewAttestationV1,
-  type ReviewGateMode,
+  type ReviewGateMode as EnforcedReviewGateMode,
   type ReviewGatePolicy,
   type ReviewVerdict,
   readPendingReview,
