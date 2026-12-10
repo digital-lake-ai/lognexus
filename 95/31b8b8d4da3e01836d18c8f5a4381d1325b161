@@ -1,0 +1,47 @@
+{
+  "$schema": "https://lognexus.digital-lake.ai/schemas/git-note-v1.json",
+  "generator": "LogNexus",
+  "version": "1.6.5",
+  "timestamp": "2026-12-10T14:57:20.739Z",
+  "issue": {
+    "id": 123,
+    "title": "feat(state,policy,commit): add multi-worktree Split-Scope engine, base-anchored AuditPolicySchema, and fail-closed MCP scope boundary",
+    "tier": "tier-2"
+  },
+  "subtask": {
+    "id": "T7",
+    "title": "Fix B1 post-finish note corruption, B2 atomic commit fail-closed scope guard, B3 plannedBy validation & atomic init, and NB1-NB5",
+    "status": "completed",
+    "contract": {
+      "allowedFiles": [
+        "src/state/split-scope.ts",
+        "src/state/manager.ts",
+        "src/notes/attach.ts",
+        "src/commit.ts",
+        "src/state/handoff.ts",
+        "tests/commit.test.ts",
+        "tests/split-scope.test.ts",
+        "tests/handoff.test.ts"
+      ],
+      "forbiddenFiles": [
+        "src/mcp/tools.ts",
+        "src/cli.ts",
+        "src/index.ts",
+        "tests/packaging.test.ts",
+        "package.json",
+        "package-lock.json",
+        "commands/**",
+        "skills/**",
+        ".claude-plugin/**"
+      ],
+      "decisionBudget": "narrow",
+      "verificationCmd": "npm run lint && npm test && npm run build && npm run version:check",
+      "assignee": "google/gemini-4-hydrogen-high (antigravity)",
+      "isolation": "branch"
+    },
+    "durationSec": 417
+  },
+  "tier": "tier-2",
+  "tierExplicit": false,
+  "author": "google/gemini-4-hydrogen-high (antigravity)"
+}
