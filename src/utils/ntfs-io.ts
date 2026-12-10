@@ -156,6 +156,135 @@ function isProcessAlive(pid: number): boolean {
   }
 }
 
+const SLEEP_ARRAY = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSync(ms: number): void {
+  const duration = Math.max(1, Math.trunc(ms));
+  Atomics.wait(SLEEP_ARRAY, 0, 0, duration);
+}
+
+function readJsonSync<T>(filePath: string): T | null {
+  const deadline = Date.now() + 1_000;
+  let delayMs = 10;
+  while (true) {
+    try {
+      const raw = fs.readFileSync(filePath, "utf8");
+      return JSON.parse(raw) as T;
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return null;
+      if (!isNtfsContentionError(err) || Date.now() >= deadline) throw err;
+      sleepSync(delayMs);
+      delayMs = Math.min(delayMs * 2, 150);
+    }
+  }
+}
+
+function renameResilientSync(srcPath: string, destPath: string, timeoutMs = 2_000): void {
+  const deadline = Date.now() + timeoutMs;
+  let delayMs = 10;
+  while (true) {
+    try {
+      fs.renameSync(srcPath, destPath);
+      return;
+    } catch (err: unknown) {
+      if (!isNtfsContentionError(err) || Date.now() >= deadline) throw err;
+      sleepSync(Math.min(delayMs + Math.floor(Math.random() * 15), 200));
+      delayMs = Math.min(delayMs * 2, 200);
+    }
+  }
+}
+
+function isLockFileExpiredSync(lockPath: string, ttlMs: number): boolean {
+  let raw: string | null = null;
+  try {
+    raw = fs.readFileSync(lockPath, "utf8");
+  } catch {
+    return false;
+  }
+  let payload: LockPayload;
+  try {
+    payload = JSON.parse(raw) as LockPayload;
+  } catch {
+    try {
+      const stat = fs.statSync(lockPath);
+      return Date.now() - stat.mtimeMs > ttlMs;
+    } catch {
+      return false;
+    }
+  }
+  if (typeof payload.createdAtMs !== "number" || Date.now() - payload.createdAtMs <= ttlMs) {
+    return false;
+  }
+  return !(payload.hostname === os.hostname() && isProcessAlive(payload.pid));
+}
+
+function tryEvictStaleLockSync(lockFilePath: string): boolean {
+  if (!isLockFileExpiredSync(lockFilePath, LOCK_STALE_TTL_MS)) return false;
+
+  const evictLockPath = `${lockFilePath}.evict`;
+  const myEvictToken = randomBytes(8).toString("hex");
+  let evictFd: number | null = null;
+  try {
+    evictFd = fs.openSync(evictLockPath, "wx", 0o600);
+    const payload: LockPayload = {
+      token: myEvictToken,
+      pid: process.pid,
+      hostname: os.hostname(),
+      createdAtMs: Date.now(),
+      scopeKey: "evict",
+      operation: "evict",
+    };
+    fs.writeFileSync(evictFd, `${JSON.stringify(payload)}\n`, "utf8");
+    fs.fsyncSync(evictFd);
+    fs.closeSync(evictFd);
+    evictFd = null;
+  } catch (err: unknown) {
+    if (evictFd !== null) {
+      try {
+        fs.closeSync(evictFd);
+      } catch {
+        // Ignore close error.
+      }
+    }
+    if (
+      (err as NodeJS.ErrnoException | undefined)?.code === "EEXIST" &&
+      isLockFileExpiredSync(evictLockPath, EVICT_LOCK_TTL_MS)
+    ) {
+      const staleEvict = `${evictLockPath}.stale.${process.pid}.${randomBytes(4).toString("hex")}`;
+      try {
+        renameResilientSync(evictLockPath, staleEvict, 500);
+        fs.unlinkSync(staleEvict);
+      } catch {
+        // Another waiter rotated the expired evict lock.
+      }
+    }
+    return false;
+  }
+
+  try {
+    if (!isLockFileExpiredSync(lockFilePath, LOCK_STALE_TTL_MS)) return false;
+    const graveyardPath = `${lockFilePath}.stale.${process.pid}.${randomBytes(4).toString("hex")}`;
+    renameResilientSync(lockFilePath, graveyardPath, 500);
+    try {
+      fs.unlinkSync(graveyardPath);
+    } catch {
+      // Ignore cleanup failure.
+    }
+    return true;
+  } catch {
+    return false;
+  } finally {
+    try {
+      const current = readJsonSync<LockPayload>(evictLockPath);
+      if (current?.token === myEvictToken) {
+        fs.unlinkSync(evictLockPath);
+      }
+    } catch {
+      // Ignore release cleanup error.
+    }
+  }
+}
+
 async function isLockFileExpired(lockPath: string, ttlMs: number): Promise<boolean> {
   const raw = await readTextResilient(lockPath);
   if (raw === null) return false;
@@ -281,6 +410,74 @@ export async function withScopeLock<T>(
     const current = await readJsonResilient<LockPayload>(lockFilePath).catch(() => null);
     if (current?.token === myToken) {
       await fsp.unlink(lockFilePath).catch(() => undefined);
+    }
+  }
+}
+
+/** Synchronous exclusive `wx` lockfile wrapper matching `withScopeLock` for sync callers. */
+export function withScopeLockSync<T>(
+  lockFilePath: string,
+  scopeKey: string,
+  operation: string,
+  fn: () => T,
+  timeoutMs = 5_000,
+): T {
+  fs.mkdirSync(path.dirname(lockFilePath), { recursive: true });
+  const deadline = Date.now() + timeoutMs;
+  const myToken = randomBytes(8).toString("hex");
+  let delayMs = 20;
+  let acquired = false;
+
+  while (Date.now() < deadline) {
+    let fd: number | null = null;
+    try {
+      fd = fs.openSync(lockFilePath, "wx", 0o600);
+      const payload: LockPayload = {
+        token: myToken,
+        pid: process.pid,
+        hostname: os.hostname(),
+        createdAtMs: Date.now(),
+        scopeKey,
+        operation,
+      };
+      fs.writeFileSync(fd, `${JSON.stringify(payload)}\n`, "utf8");
+      fs.fsyncSync(fd);
+      fs.closeSync(fd);
+      fd = null;
+      acquired = true;
+      break;
+    } catch (err: unknown) {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // Ignore close error.
+        }
+      }
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (code !== "EEXIST" && !isNtfsContentionError(err)) throw err;
+      if (tryEvictStaleLockSync(lockFilePath)) continue;
+      sleepSync(Math.min(delayMs + Math.floor(Math.random() * 20), 250));
+      delayMs = Math.min(delayMs * 1.8, 250);
+    }
+  }
+
+  if (!acquired) {
+    throw new SplitScopeError(
+      "LOCK_TIMEOUT",
+      `Lock timeout for "${scopeKey}" after ${timeoutMs}ms (${lockFilePath}).`,
+    );
+  }
+  try {
+    return fn();
+  } finally {
+    try {
+      const current = readJsonSync<LockPayload>(lockFilePath);
+      if (current?.token === myToken) {
+        fs.unlinkSync(lockFilePath);
+      }
+    } catch {
+      // Ignore cleanup error.
     }
   }
 }

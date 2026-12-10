@@ -18,8 +18,40 @@ import {
 import {
   type ReviewAttestationV1,
   readRangeCommits,
+  validateSafeCommitishRef,
   verifyBranchReviews,
 } from "./sshsig-review.js";
+
+const HEX_COMMIT_SHA_REGEX = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+
+function refMatchesPrefixBoundary(refName: string, prefix: string): boolean {
+  const clean = prefix.replace(/\/+$/, "");
+  return clean !== "" && (refName === clean || refName.startsWith(`${clean}/`));
+}
+
+function isRefBoundaryBefore(ch: string): boolean {
+  return !/[A-Za-z0-9._/-]/.test(ch);
+}
+
+function isRefBoundaryAfter(ch: string): boolean {
+  return ch === "/" || !/[A-Za-z0-9._-]/.test(ch);
+}
+
+function containsRefPrefixToken(text: string, prefix: string): boolean {
+  const clean = prefix.replace(/\/+$/, "");
+  if (!clean) return false;
+  let searchFrom = 0;
+  while (searchFrom < text.length) {
+    const idx = text.indexOf(clean, searchFrom);
+    if (idx === -1) return false;
+    const beforeOk = idx === 0 || isRefBoundaryBefore(text.charAt(idx - 1));
+    const afterIdx = idx + clean.length;
+    const afterOk = afterIdx >= text.length || isRefBoundaryAfter(text.charAt(afterIdx));
+    if (beforeOk && afterOk) return true;
+    searchFrom = idx + clean.length;
+  }
+  return false;
+}
 
 export const CONTEXT_MAX_FILES = 6;
 export const CONTEXT_MAX_LOC = 1200;
@@ -125,7 +157,7 @@ function readCommitNumstat(
   const isProtected = (p: string): boolean =>
     Boolean(p) && matchesAnyGlob(p, protectedPatterns, { ignoreCase: true });
   const isRatifiedProtected = (p: string): boolean =>
-    Boolean(p) && p in ratifiedBlobs && isProtected(p);
+    Boolean(p) && Object.hasOwn(ratifiedBlobs, p) && isProtected(p);
 
   for (let i = 0; i < tokens.length; i += 1) {
     const entry = tokens[i];
@@ -183,19 +215,26 @@ function listIgnoredCheckpointRefs(
   for (const rawPrefix of prefixes) {
     const prefix = rawPrefix.trim();
     if (!prefix) continue;
-    const res = execGitSafe(["for-each-ref", "--format=%(objectname)", prefix], {
+    const clean = prefix.replace(/\/+$/, "");
+    if (!clean) continue;
+    const res = execGitSafe(["for-each-ref", "--format=%(objectname)%09%(refname)", clean], {
       cwd,
       allowNonZero: true,
     });
-    const objects =
-      res.exitCode === 0 && res.stdout
-        ? new Set(
-            res.stdout
-              .split(/\r?\n/)
-              .map((s) => s.trim())
-              .filter(Boolean),
-          )
-        : new Set<string>();
+    const objects = new Set<string>();
+    if (res.exitCode === 0 && res.stdout) {
+      for (const line of res.stdout.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const tabIdx = trimmed.indexOf("\t");
+        if (tabIdx === -1) continue;
+        const objectSha = trimmed.slice(0, tabIdx).trim();
+        const refName = trimmed.slice(tabIdx + 1).trim();
+        if (objectSha && refName && refMatchesPrefixBoundary(refName, prefix)) {
+          objects.add(objectSha);
+        }
+      }
+    }
     entries.push({ prefix, objects });
   }
   return entries;
@@ -216,8 +255,12 @@ function readCommitPlannedByTrailers(cwd: string, commitSha: string): string[] {
 /** Runs all 8 hardened Phase-2 invariants anchored strictly to `--base`. */
 export async function runAuditV2(params: AuditV2Params = {}): Promise<AuditV2Result> {
   const ws = resolveGitWorkspace(params.cwd);
-  const baseRef = params.baseRefOrSha ?? "main";
-  const headRef = params.headRefOrSha ?? "HEAD";
+  const baseRef = validateSafeCommitishRef(params.baseRefOrSha ?? "main", "baseRefOrSha");
+  const headRef = validateSafeCommitishRef(params.headRefOrSha ?? "HEAD", "headRefOrSha");
+  const signersRefValidated =
+    params.signersFromRef !== undefined
+      ? validateSafeCommitishRef(params.signersFromRef, "signersFromRef")
+      : undefined;
   const baseSha = execGitSafe(["rev-parse", "--verify", `${baseRef}^{commit}`], {
     cwd: ws.worktreeRoot,
   }).stdout;
@@ -232,16 +275,23 @@ export async function runAuditV2(params: AuditV2Params = {}): Promise<AuditV2Res
 
   const policyAtBase = loadAuditPolicyFromGitRef(baseSha, ws.worktreeRoot);
   const effectiveProtectedPatterns = resolveEffectiveProtectedPatterns(policyAtBase);
-  const signersAnchor = params.signersFromRef ?? baseSha;
-  const enforceSshsig = resolveEffectiveSshsigRequirement({
-    baseRef: signersAnchor,
+  const signersAnchor = signersRefValidated ?? baseSha;
+  const enforceAtBase = resolveEffectiveSshsigRequirement({
+    baseRef: baseSha,
     targetDir: ws.worktreeRoot,
     policyAtBase,
     explicitRequireSshsig: params.requireSshsig,
   });
+  const hasSignersAtBase = hasAllowedSignersAtGitRef(baseSha, ws.worktreeRoot);
+  const hasSignersAtRef =
+    signersAnchor !== baseSha
+      ? hasAllowedSignersAtGitRef(signersAnchor, ws.worktreeRoot)
+      : hasSignersAtBase;
+  const enforceSshsig = enforceAtBase || hasSignersAtRef;
   const hasSignersAnchor =
     Boolean(params.allowedSignersContent && params.allowedSignersContent.trim() !== "") ||
-    hasAllowedSignersAtGitRef(signersAnchor, ws.worktreeRoot);
+    hasSignersAtBase ||
+    hasSignersAtRef;
 
   const scopeRes = await resolveScope({
     cwd: ws.worktreeRoot,
@@ -258,14 +308,18 @@ export async function runAuditV2(params: AuditV2Params = {}): Promise<AuditV2Res
     );
   }
   if (scopeState?.baseSha) {
-    const stateAnc = execGitSafe(["merge-base", "--is-ancestor", scopeState.baseSha, headSha], {
-      cwd: ws.worktreeRoot,
-      allowNonZero: true,
-    });
-    if (stateAnc.exitCode !== 0) {
-      inv1Details.push(
-        `Scope state.baseSha (${scopeState.baseSha.slice(0, 7)}) is not an ancestor of HEAD (${headSha.slice(0, 7)}).`,
-      );
+    if (!HEX_COMMIT_SHA_REGEX.test(scopeState.baseSha)) {
+      inv1Details.push(`Scope state.baseSha "${scopeState.baseSha}" is not a valid commit SHA.`);
+    } else {
+      const stateAnc = execGitSafe(["merge-base", "--is-ancestor", scopeState.baseSha, headSha], {
+        cwd: ws.worktreeRoot,
+        allowNonZero: true,
+      });
+      if (stateAnc.exitCode !== 0) {
+        inv1Details.push(
+          `Scope state.baseSha (${scopeState.baseSha.slice(0, 7)}) is not an ancestor of HEAD (${headSha.slice(0, 7)}).`,
+        );
+      }
     }
   }
   if (params.ci && mergeBase) {
@@ -441,8 +495,8 @@ export async function runAuditV2(params: AuditV2Params = {}): Promise<AuditV2Res
     for (const entry of ignoredPrefixEntries) {
       if (
         entry.objects.has(commit.sha) ||
-        commit.subject.includes(entry.prefix) ||
-        commit.authors.some((a) => a.includes(entry.prefix))
+        containsRefPrefixToken(commit.subject, entry.prefix) ||
+        commit.authors.some((a) => containsRefPrefixToken(a, entry.prefix))
       ) {
         inv7Details.push(
           `Commit ${commit.sha.slice(0, 7)} is contaminated by ignored checkpoint ref prefix (${entry.prefix}).`,
@@ -544,7 +598,9 @@ export async function runAuditV2(params: AuditV2Params = {}): Promise<AuditV2Res
       !isFullBudget &&
       trustedScopeContract &&
       trustedScopeContract.allowedFiles.length > 0 &&
-      trustedScopeContract.allowedFiles.every((p) => !p.includes("*") && !p.includes("?"))
+      trustedScopeContract.allowedFiles.every(
+        (p) => !p.includes("*") && !p.includes("?") && !p.includes("{") && !p.endsWith("/"),
+      )
         ? trustedScopeContract.allowedFiles.length
         : 0;
     const effectiveMaxFiles = Math.max(maxFilesDefault, explicitLiteralCount);

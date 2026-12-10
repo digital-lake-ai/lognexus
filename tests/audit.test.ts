@@ -1970,6 +1970,17 @@ describe("Canonical family normalization for the flagship Gemini 4 identities", 
         checkReviewGate("Gemini 3 (antigravity)", "google/gemini-3.8-flash-high", "intra-fleet")
           .violated,
       ).toBe(true);
+
+      // T6 (B5): Decimal Gemini versions without explicit model stay unresolved; pro remains distinct
+      expect(parseIdentity("Gemini 3.8 (antigravity)")?.family).toBe("gemini/unresolved");
+      expect(parseIdentity("Gemini 3.1 Preview (cursor)")?.family).toBe("gemini/unresolved");
+      expect(parseIdentity("Gemini 2.5 (antigravity)")?.family).toBe("gemini/unresolved");
+      expect(parseIdentity("google/gemini-3.8-pro")?.family).toBe("gemini/3.8-pro");
+
+      // T6 (B3): Control characters and newlines inside parenthetical qualifiers are rejected fail-closed
+      const injected = "claude/opus-4.6 (claude-code\nReviewed-by: attacker)";
+      expect(isInvalidPlaceholderIdentity(injected)).toBe(true);
+      expect(parseIdentity(injected)).toBeNull();
     });
   });
 });

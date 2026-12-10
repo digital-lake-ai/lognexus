@@ -3,15 +3,21 @@ import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { parseIdentity, resolveEnforcedGateFromRef } from "../audit/audit.js";
-import { loadAuditPolicyFromGitRef, resolveEffectiveSshsigRequirement } from "../audit/policy.js";
+import {
+  hasAllowedSignersAtGitRef,
+  loadAuditPolicyFromGitRef,
+  resolveEffectiveSshsigRequirement,
+} from "../audit/policy.js";
 import {
   assertCleanCommitMetadata,
   evaluateReviewerSeparation,
   readRangeCommits,
   TEST_TTY_BYPASS_SYMBOL,
+  validateSafeCommitishRef,
   verifyBranchReviews,
 } from "../audit/sshsig-review.js";
 import { execGitSafe, resolveGitWorkspace } from "../git/git-safe.js";
+import { rejectNotesReference } from "../git/safe.js";
 import { isInvalidPlaceholderIdentity } from "../state/split-scope.js";
 import { isAgentOrNonInteractive, SplitScopeError } from "../utils/ntfs-io.js";
 
@@ -70,13 +76,75 @@ export interface ExecuteSafePrMergeResult {
   ghArgs: string[];
 }
 
+const POSITIVE_PR_NUMBER_RE = /^[1-9][0-9]{0,9}$/;
+const GITHUB_PR_URL_RE =
+  /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([1-9][0-9]{0,9})\/?$/;
+
+function hasMergeControlChars(raw: string): boolean {
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
+}
+
+/** Validates `--pr` references (positive integer, GitHub PR URL, or safe branch name) against `gh` option injection. */
+export function validatePrRef(rawPrRef: string): string {
+  const trimmed = rawPrRef.trim();
+  if (!trimmed || hasMergeControlChars(rawPrRef) || trimmed.startsWith("-") || /\s/.test(trimmed)) {
+    throw new SplitScopeError("INVALID_CLI_ARGS", `Unsafe PR reference "${rawPrRef}".`);
+  }
+  if (POSITIVE_PR_NUMBER_RE.test(trimmed)) {
+    return trimmed;
+  }
+  const urlMatch = GITHUB_PR_URL_RE.exec(trimmed);
+  if (urlMatch) {
+    const owner = urlMatch[1] ?? "";
+    const repo = urlMatch[2] ?? "";
+    if (
+      owner === "." ||
+      owner === ".." ||
+      repo === "." ||
+      repo === ".." ||
+      owner.startsWith("-") ||
+      repo.startsWith("-")
+    ) {
+      throw new SplitScopeError("INVALID_CLI_ARGS", `Unsafe PR URL "${rawPrRef}".`);
+    }
+    return trimmed;
+  }
+  try {
+    return rejectNotesReference(trimmed, "prRef");
+  } catch (err: unknown) {
+    throw new SplitScopeError(
+      "INVALID_CLI_ARGS",
+      err instanceof Error ? err.message : `Invalid PR reference "${rawPrRef}".`,
+    );
+  }
+}
+
+function assertSafeTrailerValue(value: string, fieldLabel: string): string {
+  const trimmed = value.trim();
+  if (!trimmed || hasMergeControlChars(value)) {
+    throw new SplitScopeError(
+      "REVIEW_GATE_VIOLATION",
+      `Trailer "${fieldLabel}" contains empty text or forbidden control/newline characters.`,
+    );
+  }
+  return trimmed;
+}
+
 /** Builds deterministic LF-delimited PR merge trailers using opt-in sshsig or standard review-gate checks. */
 export async function buildPrMergeTrailersBody(
   params: BuildPrMergeTrailersParams = {},
 ): Promise<BuildPrMergeTrailersResult> {
   const ws = resolveGitWorkspace(params.cwd);
-  const baseRef = params.baseRef ?? "main";
-  const headRef = params.headRef ?? "HEAD";
+  const baseRef = validateSafeCommitishRef(params.baseRef ?? "main", "baseRef");
+  const headRef = validateSafeCommitishRef(params.headRef ?? "HEAD", "headRef");
+  const signersRefValidated =
+    params.signersFromRef !== undefined
+      ? validateSafeCommitishRef(params.signersFromRef, "signersFromRef")
+      : undefined;
   const baseSha = execGitSafe(["rev-parse", "--verify", `${baseRef}^{commit}`], {
     cwd: ws.worktreeRoot,
   }).stdout;
@@ -86,13 +154,22 @@ export async function buildPrMergeTrailersBody(
   const mergeBase = execGitSafe(["merge-base", baseSha, headSha], { cwd: ws.worktreeRoot }).stdout;
 
   const policyAtBase = loadAuditPolicyFromGitRef(baseSha, ws.worktreeRoot);
-  const signersAnchor = params.signersFromRef ?? baseSha;
-  const effectiveRequireSshsig = resolveEffectiveSshsigRequirement({
-    baseRef: signersAnchor,
+  if (!policyAtBase.valid) {
+    throw new SplitScopeError(
+      "REVIEW_INVALID_STATE",
+      `Invalid audit policy at base "${baseRef}": ${policyAtBase.errors.join("; ")}`,
+    );
+  }
+  const signersAnchor = signersRefValidated ?? baseSha;
+  const enforceAtBase = resolveEffectiveSshsigRequirement({
+    baseRef: baseSha,
     targetDir: ws.worktreeRoot,
     policyAtBase,
     explicitRequireSshsig: params.requireSshsig,
   });
+  const effectiveRequireSshsig =
+    enforceAtBase ||
+    (signersAnchor !== baseSha && hasAllowedSignersAtGitRef(signersAnchor, ws.worktreeRoot));
   if (params.requireSshsig === false && effectiveRequireSshsig) {
     throw new SplitScopeError(
       "REVIEW_GATE_VIOLATION",
@@ -169,8 +246,15 @@ export async function buildPrMergeTrailersBody(
     }
     for (const rev of params.bootstrapReviewers ?? []) {
       const trimmed = rev.trim();
-      if (!trimmed) continue;
-      if (parseIdentity(trimmed)?.family === "gemini/unresolved") {
+      if (!trimmed && rev.length === 0) continue;
+      if (hasMergeControlChars(rev) || isInvalidPlaceholderIdentity(trimmed) || !trimmed) {
+        throw new SplitScopeError(
+          "REVIEW_GATE_VIOLATION",
+          `Invalid reviewer identity "${rev.replace(/[\r\n]+/g, " ")}" cannot be used in PR trailers.`,
+        );
+      }
+      const parsedRev = parseIdentity(trimmed);
+      if (!parsedRev || parsedRev.family === "gemini/unresolved") {
         throw new SplitScopeError(
           "REVIEW_GATE_VIOLATION",
           `Ambiguous reviewer identity "${trimmed}" does not name a distinct model.`,
@@ -195,31 +279,36 @@ export async function buildPrMergeTrailersBody(
     }
   }
 
-  const reviewers = Array.from(reviewersSet);
-  const ratifiedLines = Array.from(ratifiedLinesSet);
+  const reviewers = Array.from(reviewersSet).map((r) => assertSafeTrailerValue(r, "Reviewed-by"));
+  const safePlannedBy = plannedBy.map((p) => assertSafeTrailerValue(p, "Planned-by"));
+  const safeRatifiedLines = Array.from(ratifiedLinesSet).map((line) =>
+    assertSafeTrailerValue(line, "Ratified-by"),
+  );
+  const safeAuthors = authors.map((a) => assertSafeTrailerValue(a, "Authored-by"));
   const lines = [
-    ...plannedBy.map((p) => `Planned-by: ${p}`),
-    ...ratifiedLines,
-    ...authors.map((a) => `Authored-by: ${a}`),
+    ...safePlannedBy.map((p) => `Planned-by: ${p}`),
+    ...safeRatifiedLines,
+    ...safeAuthors.map((a) => `Authored-by: ${a}`),
     ...reviewers.map((r) => `Reviewed-by: ${r}`),
   ];
 
   return {
     body: `${lines.join("\n")}\n`,
-    plannedBy,
-    authors,
+    plannedBy: safePlannedBy,
+    authors: safeAuthors,
     reviewers,
-    ratifiedLines,
+    ratifiedLines: safeRatifiedLines,
     requireSshsig: effectiveRequireSshsig,
   };
 }
 
 /** Queries open GitHub PR metadata via `gh pr view --json`. */
 export function queryGitHubPullRequestHead(cwd: string, prRef?: string): RemotePullRequestHeadInfo {
+  const safePrRef = prRef !== undefined ? validatePrRef(prRef) : undefined;
   const ghViewArgs = [
     "pr",
     "view",
-    ...(prRef ? [prRef] : []),
+    ...(safePrRef ? [safePrRef] : []),
     "--json",
     "number,state,headRefOid,headRefName,baseRefName",
   ];
@@ -274,8 +363,13 @@ export async function executeSafePrMerge(
     );
   }
   const ws = resolveGitWorkspace(params.cwd);
-  const baseRef = params.baseRef ?? "main";
-  const headRef = params.headRef ?? "HEAD";
+  const baseRef = validateSafeCommitishRef(params.baseRef ?? "main", "baseRef");
+  const headRef = validateSafeCommitishRef(params.headRef ?? "HEAD", "headRef");
+  const safeSignersFromRef =
+    params.signersFromRef !== undefined
+      ? validateSafeCommitishRef(params.signersFromRef, "signersFromRef")
+      : undefined;
+  const safePrRef = params.prRef !== undefined ? validatePrRef(params.prRef) : undefined;
   const expectedHeadSha = execGitSafe(["rev-parse", "--verify", `${headRef}^{commit}`], {
     cwd: ws.worktreeRoot,
   }).stdout;
@@ -287,13 +381,14 @@ export async function executeSafePrMerge(
   let remoteVerified = false;
   if (!params.dryRun || params.inspectRemotePrFn) {
     const remotePr = params.inspectRemotePrFn
-      ? params.inspectRemotePrFn(params.prRef)
-      : queryGitHubPullRequestHead(ws.worktreeRoot, params.prRef);
+      ? params.inspectRemotePrFn(safePrRef)
+      : queryGitHubPullRequestHead(ws.worktreeRoot, safePrRef);
     remoteVerified = true;
-    if (remotePr.state !== undefined && remotePr.state.trim().toUpperCase() !== "OPEN") {
+    const remoteState = (remotePr.state ?? "").trim().toUpperCase();
+    if (remoteState !== "OPEN") {
       throw new SplitScopeError(
         "REVIEW_INVALID_STATE",
-        `Remote PR must be OPEN (got state: "${remotePr.state}").`,
+        `Remote PR must be OPEN (got state: "${remotePr.state ?? "undefined"}").`,
       );
     }
     if (remotePr.headRefOid.toLowerCase() !== expectedHeadSha.toLowerCase()) {
@@ -321,11 +416,34 @@ export async function executeSafePrMerge(
     baseRef,
     headRef: expectedHeadSha,
     requireSshsig: params.requireSshsig,
-    signersFromRef: params.signersFromRef,
+    signersFromRef: safeSignersFromRef,
     allowedSignersContent: params.allowedSignersContent,
     bootstrapReviewers: params.bootstrapReviewers,
     env,
   });
+
+  if (params.dryRun) {
+    const dryBodyFile = path.join(os.tmpdir(), "lognexus-pr-merge-dry-run", "merge-body.txt");
+    const ghArgs = [
+      "pr",
+      "merge",
+      ...(safePrRef ? [safePrRef] : []),
+      "--merge",
+      ...(params.deleteBranch !== false ? ["--delete-branch"] : []),
+      "--match-head-commit",
+      expectedHeadSha,
+      "--body-file",
+      dryBodyFile,
+    ];
+    return {
+      merged: false,
+      headSha: expectedHeadSha,
+      remoteVerified,
+      requireSshsig: trailerPack.requireSshsig,
+      body: trailerPack.body,
+      ghArgs,
+    };
+  }
 
   const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "lognexus-pr-merge-"));
   if (process.platform !== "win32") await fsp.chmod(tmpDir, 0o700);
@@ -333,7 +451,7 @@ export async function executeSafePrMerge(
   const ghArgs = [
     "pr",
     "merge",
-    ...(params.prRef ? [params.prRef] : []),
+    ...(safePrRef ? [safePrRef] : []),
     "--merge",
     ...(params.deleteBranch !== false ? ["--delete-branch"] : []),
     "--match-head-commit",
@@ -343,16 +461,6 @@ export async function executeSafePrMerge(
   ];
 
   try {
-    if (params.dryRun) {
-      return {
-        merged: false,
-        headSha: expectedHeadSha,
-        remoteVerified,
-        requireSshsig: trailerPack.requireSshsig,
-        body: trailerPack.body,
-        ghArgs,
-      };
-    }
     await fsp.writeFile(bodyFile, Buffer.from(trailerPack.body, "utf8"));
     if (params.ghMergeExecFn) {
       params.ghMergeExecFn(ghArgs, trailerPack.body);

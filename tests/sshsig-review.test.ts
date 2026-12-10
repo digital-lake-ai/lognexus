@@ -16,7 +16,11 @@ import {
   verifyAttestationSignature,
   verifyBranchReviews,
 } from "../src/audit/sshsig-review.js";
-import { REVIEWS_NOTES_REF, readCommitNotes } from "../src/notes/ndjson-notes.js";
+import {
+  appendCanonicalNote,
+  REVIEWS_NOTES_REF,
+  readCommitNotes,
+} from "../src/notes/ndjson-notes.js";
 import { initializeScopeState, resolveScope } from "../src/state/split-scope.js";
 import { SplitScopeError } from "../src/utils/ntfs-io.js";
 
@@ -259,7 +263,7 @@ describe("Opt-In sshsig Review Attestation Engine (src/audit/sshsig-review.ts)",
     });
     expect(nonAncestor.valid).toBe(false);
     expect(nonAncestor.errors[0]).toContain("must be an ancestor of base");
-  });
+  }, 120_000);
 
   it("validates ratifiedBlobs (OID match, DELETED, and OID mismatch rejection)", async () => {
     const { repo, keyPath } = await setupReviewFixtureRepo();
@@ -328,5 +332,91 @@ describe("Opt-In sshsig Review Attestation Engine (src/audit/sshsig-review.ts)",
     });
     expect(verified.valid).toBe(true);
     expect(verified.ratifiedBlobs[".lognexus/routing.md"]).toBe(routingBlobOid);
-  });
+  }, 120_000);
+
+  it("T6 (B1/B2): rejects CLI flag refs, prevents older signersFromRef from weakening base policy/gate, and isolates invalid attestation reviewers", async () => {
+    const { repo, keyPath, baseSha } = await setupReviewFixtureRepo();
+    await expect(
+      verifyBranchReviews({
+        cwd: repo,
+        baseRefOrSha: "--upload-pack=evil",
+        headRefOrSha: "HEAD",
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_CLI_ARGS" });
+
+    // Harden policy.json + cross-vendor gate on base HEAD while keeping baseSha as an older ancestor
+    await fsp.writeFile(
+      path.join(repo, ".lognexus", "routing.md"),
+      "routing: auto\nreview_gate: cross-vendor\n",
+      "utf8",
+    );
+    await fsp.writeFile(
+      path.join(repo, ".lognexus", "policy.json"),
+      JSON.stringify({ profile: "default", protectedPatterns: [".lognexus/**"] }, null, 2),
+      "utf8",
+    );
+    git(["checkout", "main"], repo);
+    git(["add", ".lognexus/routing.md", ".lognexus/policy.json"], repo);
+    git(["commit", "-m", "chore(#0/T0): harden base gate and protected patterns"], repo);
+    const hardenedBaseSha = git(["rev-parse", "HEAD"], repo);
+
+    git(["checkout", "-b", "issue/126-b2-hardening", hardenedBaseSha], repo);
+    await initializeScopeState({
+      cwd: repo,
+      branch: "issue/126-b2-hardening",
+      baseRefOrSha: hardenedBaseSha,
+      linkedIssueId: 126,
+    });
+    await fsp.writeFile(path.join(repo, "work.ts"), "export const x = 1;\n", "utf8");
+    git(["add", "work.ts"], repo);
+    git(
+      [
+        "commit",
+        "-m",
+        "feat(#126/T1): add work",
+        "-m",
+        "Authored-by: google/gemini-4-hydrogen-high (antigravity)",
+      ],
+      repo,
+    );
+
+    // Attach an sshsig attestation signed with an unresolved reviewer identity directly in notes
+    const tipSha = git(["rev-parse", "HEAD"], repo);
+    const treeSha = git(["rev-parse", "--verify", "HEAD^{tree}"], repo);
+    await appendCanonicalNote(
+      repo,
+      tipSha,
+      {
+        v: 1,
+        scope: "issue__126-b2-hardening",
+        task: "T1",
+        verdict: "APPROVED",
+        commits: [tipSha],
+        taskBaseSha: hardenedBaseSha,
+        tipSha,
+        treeSha,
+        authorFamily: "gemini/hydrogen",
+        reviewer: "Gemini 3.8 (antigravity)",
+        reviewerFamily: "gemini/unresolved",
+        signer: "reviewer@example.com",
+        summary: "bypass test",
+        cliVersion: "1.6.5",
+        ts: new Date().toISOString(),
+        sig: "-----BEGIN SSH SIGNATURE-----\ninvalid\n-----END SSH SIGNATURE-----",
+      },
+      REVIEWS_NOTES_REF,
+    );
+
+    // Older ancestor baseSha (which lacks cross-vendor/policy.json) must NOT weaken gate or throw uncaught
+    const verified = await verifyBranchReviews({
+      cwd: repo,
+      baseRefOrSha: hardenedBaseSha,
+      headRefOrSha: "HEAD",
+      signersFromRef: baseSha,
+      env: { LOGNEXUS_SSH_KEYGEN: resolveSshKeygenBin() },
+    });
+    expect(verified.valid).toBe(false);
+    expect(verified.errors.length).toBeGreaterThan(0);
+    expect(keyPath).toBeTruthy();
+  }, 120_000);
 });

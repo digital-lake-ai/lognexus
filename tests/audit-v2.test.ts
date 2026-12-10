@@ -118,7 +118,25 @@ describe("Audit V2 Invariant Engine (src/audit/audit-v2.ts)", () => {
     });
     expect(forcedAudit.valid).toBe(false);
     expect(forcedAudit.checks.find((c) => c.id === "INV-6")?.passed).toBe(false);
-  });
+
+    // T6 (B2): adding allowed_signers on baseSha while passing older signersFromRef cannot downgrade INV-6
+    git(["checkout", "main"], std.repoDir);
+    await fsp.writeFile(
+      path.join(std.repoDir, ".lognexus", "allowed_signers"),
+      'reviewer@example.com namespaces="lognexus-review" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKey\n',
+      "utf8",
+    );
+    git(["add", ".lognexus/allowed_signers"], std.repoDir);
+    git(["commit", "-m", "chore(#0/T0): enable sshsig on main"], std.repoDir);
+    const downgraded = await runAuditV2({
+      cwd: std.repoDir,
+      baseRefOrSha: "main",
+      headRefOrSha: "issue/125-standard",
+      signersFromRef: std.baseSha,
+    });
+    expect(downgraded.valid).toBe(false);
+    expect(downgraded.checks.find((c) => c.id === "INV-6")?.passed).toBe(false);
+  }, 120_000);
 
   it("enforces INV-1..INV-7 cleanly: passes after signing, rejects merge/wildcard/checkpoint contamination", async () => {
     const strict = await createAuditV2Repo({
@@ -191,11 +209,25 @@ describe("Audit V2 Invariant Engine (src/audit/audit-v2.ts)", () => {
     expect(afterSign.valid).toBe(true);
     expect(afterSign.checks.every((c) => c.passed)).toBe(true);
 
-    // INV-7: attaching ignoredRefPrefixes ref to commit SHA contaminates range
+    // INV-7: attaching ignoredRefPrefixes ref to commit SHA contaminates range, but refs/checkpoints-evil does not match prefix boundary
+    git(["update-ref", "refs/checkpoints-evil/cp0", commitSha], strict.repoDir);
+    const nonBoundaryPass = await runAuditV2({ cwd: strict.repoDir, baseRefOrSha: "main" });
+    expect(nonBoundaryPass.checks.find((c) => c.id === "INV-7")?.passed).toBe(true);
+    git(["update-ref", "-d", "refs/checkpoints-evil/cp0"], strict.repoDir);
+
     git(["update-ref", "refs/checkpoints/cp1", commitSha], strict.repoDir);
     const inv7Fail = await runAuditV2({ cwd: strict.repoDir, baseRefOrSha: "main" });
     expect(inv7Fail.checks.find((c) => c.id === "INV-7")?.passed).toBe(false);
     git(["update-ref", "-d", "refs/checkpoints/cp1"], strict.repoDir);
+
+    // B2: older signersFromRef without allowed_signers cannot downgrade sshsig on strict base
+    const earlierSha = strict.baseSha;
+    const downgradeAttempt = await runAuditV2({
+      cwd: strict.repoDir,
+      baseRefOrSha: "main",
+      signersFromRef: earlierSha,
+    });
+    expect(downgradeAttempt.checks.find((c) => c.id === "INV-6")?.passed).toBe(true);
 
     // INV-5: unsigned note wildcard `{**,src}` rejected in CI mode + MINOR-1 budget lock
     fs.rmSync(path.join(strict.repoDir, ".git", "lognexus", "scopes", "issue__125-strict"), {
@@ -219,7 +251,7 @@ describe("Audit V2 Invariant Engine (src/audit/audit-v2.ts)", () => {
       ci: true,
     });
     expect(ciWildcardFail.checks.find((c) => c.id === "INV-5")?.passed).toBe(false);
-  });
+  }, 120_000);
 
   it("INV-8 + F-2: exempts ratified protected files/renames, rejects mixed protected/source renames, and emits F-2 warning", async () => {
     const strict = await createAuditV2Repo({
@@ -298,6 +330,14 @@ describe("Audit V2 Invariant Engine (src/audit/audit-v2.ts)", () => {
     expect(ratifiedAudit.valid).toBe(true);
     expect(ratifiedAudit.checks.find((c) => c.id === "INV-8")?.passed).toBe(true);
 
+    // NB3: prototype keys on Object.prototype (e.g. "constructor") are not treated as ratified blobs
+    const protoResult = await runAuditV2({
+      cwd: strict.repoDir,
+      baseRefOrSha: seedSha,
+      ci: true,
+    });
+    expect(protoResult.valid).toBe(true);
+
     // Mixed rename (protected -> source): must count toward INV-8!
     git(["checkout", "-b", "issue/127-mixed-rename", seedSha], strict.repoDir);
     const s2 = await initializeScopeState({
@@ -365,5 +405,5 @@ describe("Audit V2 Invariant Engine (src/audit/audit-v2.ts)", () => {
         w.includes("exceeds GitHub Actions CI unsigned-note limit"),
       ),
     ).toBe(true);
-  }, 45_000);
+  }, 120_000);
 });

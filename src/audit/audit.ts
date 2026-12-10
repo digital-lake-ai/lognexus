@@ -218,9 +218,16 @@ const UNRESOLVED_MODIFIER_TOKENS = new Set([
   "vscode",
   "vs",
   "4",
+  "4.0",
   "3",
+  "3.0",
   "3.1",
+  "3.5",
   "3.8",
+  "2",
+  "2.0",
+  "2.5",
+  "1.5",
   "preview",
   "cursor",
   "windsurf",
@@ -231,14 +238,35 @@ const UNRESOLVED_MODIFIER_TOKENS = new Set([
   "codex",
 ]);
 
+function isAsciiDigit(code: number): boolean {
+  return code >= 48 && code <= 57;
+}
+
+function hasIdentityControlChars(raw: string): boolean {
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code < 32 || code === 127) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function tokenizeIdentityAlphaNum(raw: string): string[] {
   const lower = raw.toLowerCase();
   const tokens: string[] = [];
   let start = -1;
   for (let i = 0; i < lower.length; i += 1) {
     const code = lower.charCodeAt(i);
-    const isAlphaNum = (code >= 97 && code <= 122) || (code >= 48 && code <= 57);
-    if (isAlphaNum) {
+    const isAlphaNum = (code >= 97 && code <= 122) || isAsciiDigit(code);
+    const isInternalNumericDot =
+      code === 46 &&
+      start !== -1 &&
+      i > 0 &&
+      i + 1 < lower.length &&
+      isAsciiDigit(lower.charCodeAt(i - 1)) &&
+      isAsciiDigit(lower.charCodeAt(i + 1));
+    if (isAlphaNum || isInternalNumericDot) {
       if (start === -1) start = i;
     } else if (start !== -1) {
       tokens.push(lower.slice(start, i));
@@ -260,6 +288,7 @@ function tokenizeIdentityAlphaNum(raw: string): string[] {
  */
 export function isInvalidPlaceholderIdentity(raw?: string | null): boolean {
   if (raw == null) return false;
+  if (hasIdentityControlChars(raw)) return true;
   let current = raw.trim().toLowerCase();
   if (current === "") return false;
   if (current.includes("<") || current.includes(">")) {
@@ -582,7 +611,7 @@ function resolveAmbiguousCollision(
 }
 
 function parseIdentityInternal(value: string | null, depth: number): Identity | null {
-  if (value === null) return null;
+  if (value === null || hasIdentityControlChars(value)) return null;
 
   const trimmedValue = value.trim();
   if (trimmedValue === "") return null;

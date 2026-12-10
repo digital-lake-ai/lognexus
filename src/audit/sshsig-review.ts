@@ -5,6 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import * as readline from "node:readline/promises";
 import { execGitSafe, resolveGitWorkspace } from "../git/git-safe.js";
+import { rejectNotesReference } from "../git/safe.js";
 import {
   appendCanonicalNote,
   canonicalizeJson,
@@ -112,6 +113,39 @@ export interface ParsedCommitMeta {
 }
 
 const TASK_ID_REGEX = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const FULL_COMMIT_HEX_SHA_REGEX = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+const BOUNDED_PARENT_TRAVERSAL_SUFFIX_RE = /^(.+?)((?:[~^][0-9]{0,4}){1,4})$/;
+
+function hasRefControlChars(raw: string): boolean {
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
+}
+
+/** Validates a branch name, ref, SHA, or bounded parent traversal (`ref^1`, `HEAD~2`) against option/notes injection. */
+export function validateSafeCommitishRef(rawRef: string, field = "reference"): string {
+  const trimmed = rawRef.trim();
+  if (!trimmed || hasRefControlChars(rawRef) || trimmed.startsWith("-") || /\s/.test(trimmed)) {
+    throw new SplitScopeError("INVALID_CLI_ARGS", `Unsafe Git ${field} "${rawRef}".`);
+  }
+  const match = BOUNDED_PARENT_TRAVERSAL_SUFFIX_RE.exec(trimmed);
+  const basePart = match ? (match[1] ?? "") : trimmed;
+  const suffix = match ? (match[2] ?? "") : "";
+  if (!basePart || suffix.length > 16) {
+    throw new SplitScopeError("INVALID_CLI_ARGS", `Unsafe Git ${field} "${rawRef}".`);
+  }
+  try {
+    const safeBase = rejectNotesReference(basePart, field);
+    return `${safeBase}${suffix}`;
+  } catch (err: unknown) {
+    throw new SplitScopeError(
+      "INVALID_CLI_ARGS",
+      err instanceof Error ? err.message : `Invalid ${field} "${rawRef}".`,
+    );
+  }
+}
 let cachedPackageVersion: string | null = null;
 
 function readPackageVersion(): string {
@@ -473,6 +507,24 @@ function revalidatePendingAgainstGit(
       "Pending review metadata does not match Git history; re-run review prepare.",
     );
   }
+  if (
+    !FULL_COMMIT_HEX_SHA_REGEX.test(pending.tipSha) ||
+    !FULL_COMMIT_HEX_SHA_REGEX.test(pending.taskBaseSha) ||
+    !Array.isArray(pending.commits) ||
+    pending.commits.some((sha) => !FULL_COMMIT_HEX_SHA_REGEX.test(sha))
+  ) {
+    throw new SplitScopeError(
+      "REVIEW_INVALID_STATE",
+      "Pending review metadata contains malformed commit SHA; re-run review prepare.",
+    );
+  }
+  const reviewerParsed = parseAgentIdentity(pending.reviewer);
+  if (reviewerParsed.family === "gemini/unresolved") {
+    throw new SplitScopeError(
+      "REVIEW_GATE_VIOLATION",
+      `Ambiguous reviewer identity "${pending.reviewer}" does not name a distinct runtime model.`,
+    );
+  }
   const branchTipRes = execGitSafe(["rev-parse", "--verify", `refs/heads/${branch}`], {
     cwd: worktreeRoot,
     allowNonZero: true,
@@ -547,11 +599,18 @@ function revalidatePendingAgainstGit(
   const recomputedAuthorFamilies = new Set<string>();
   for (const meta of expectedCommits) {
     const authorRaw = assertCleanCommitMetadata(meta);
+    const authorParsed = parseAgentIdentity(authorRaw);
+    if (authorParsed.family === "gemini/unresolved") {
+      throw new SplitScopeError(
+        "REVIEW_GATE_VIOLATION",
+        `Ambiguous Authored-by identity "${authorRaw}" in "${meta.sha.slice(0, 7)}".`,
+      );
+    }
     const sep = evaluateReviewerSeparation(authorRaw, pending.reviewer, effectiveGateMode);
     if (sep.violated && sep.severity === "error") {
       throw new SplitScopeError("REVIEW_GATE_VIOLATION", sep.message ?? "Review-gate violation.");
     }
-    recomputedAuthorFamilies.add(parseAgentIdentity(authorRaw).family);
+    recomputedAuthorFamilies.add(authorParsed.family);
   }
 
   if (
@@ -831,17 +890,18 @@ export async function verifyBranchReviews(params: {
 }): Promise<BranchVerificationResult> {
   const ws = resolveGitWorkspace(params.cwd);
   const sshKeygenBin = resolveSshKeygenBin(params.env);
-  const baseRef = params.baseRefOrSha ?? "main";
-  const effectiveSignersRef = params.signersFromRef ?? baseRef;
+  const baseRef = validateSafeCommitishRef(params.baseRefOrSha ?? "main", "baseRefOrSha");
+  const headRef = validateSafeCommitishRef(params.headRefOrSha ?? "HEAD", "headRefOrSha");
+  const effectiveSignersRef =
+    params.signersFromRef !== undefined
+      ? validateSafeCommitishRef(params.signersFromRef, "signersFromRef")
+      : baseRef;
   const baseSha = execGitSafe(["rev-parse", "--verify", `${baseRef}^{commit}`], {
     cwd: ws.worktreeRoot,
   }).stdout;
-  const headSha = execGitSafe(
-    ["rev-parse", "--verify", `${params.headRefOrSha ?? "HEAD"}^{commit}`],
-    {
-      cwd: ws.worktreeRoot,
-    },
-  ).stdout;
+  const headSha = execGitSafe(["rev-parse", "--verify", `${headRef}^{commit}`], {
+    cwd: ws.worktreeRoot,
+  }).stdout;
   const signersCommitSha = execGitSafe(
     ["rev-parse", "--verify", `${effectiveSignersRef}^{commit}`],
     {
@@ -870,13 +930,10 @@ export async function verifyBranchReviews(params: {
   }
 
   const mergeBase = execGitSafe(["merge-base", baseSha, headSha], { cwd: ws.worktreeRoot }).stdout;
-  const gateMode = resolveEffectiveGateModeFromRef(
-    ws.worktreeRoot,
-    signersCommitSha,
-    params.gateMode,
-  );
-  const policyAtSignersRef = loadAuditPolicyFromGitRef(signersCommitSha, ws.worktreeRoot);
-  const protectedPatterns = resolveEffectiveProtectedPatterns(policyAtSignersRef);
+  // B2: Policy, gate mode, and protectedPatterns remain anchored to baseSha (never weakened by signersFromRef).
+  const gateMode = resolveEffectiveGateModeFromRef(ws.worktreeRoot, baseSha, params.gateMode);
+  const policyAtBase = loadAuditPolicyFromGitRef(baseSha, ws.worktreeRoot);
+  const protectedPatterns = resolveEffectiveProtectedPatterns(policyAtBase);
 
   const signersText = loadAllowedSignersText(ws.worktreeRoot, {
     signersCommitSha,
@@ -907,6 +964,9 @@ export async function verifyBranchReviews(params: {
   }
 
   const errors: string[] = [];
+  if (!policyAtBase.valid) {
+    errors.push(...policyAtBase.errors);
+  }
   const commitAuthorMap = new Map<string, string>();
   for (const commit of commits) {
     try {
@@ -953,14 +1013,29 @@ export async function verifyBranchReviews(params: {
         continue;
       }
       let allSeparated = true;
-      for (const coveredSha of att.commits) {
-        const author = commitAuthorMap.get(coveredSha);
-        if (!author) continue;
-        const sep = evaluateReviewerSeparation(author, att.reviewer, gateMode);
-        if (sep.violated && sep.severity === "error") {
-          errors.push(`Review gate violation on ${coveredSha.slice(0, 7)}: ${sep.message}`);
+      try {
+        const reviewerParsed = parseAgentIdentity(att.reviewer);
+        if (reviewerParsed.family === "gemini/unresolved") {
+          errors.push(
+            `Ambiguous reviewer identity "${att.reviewer}" on ${commit.sha.slice(0, 7)}.`,
+          );
           allSeparated = false;
+        } else {
+          for (const coveredSha of att.commits) {
+            const author = commitAuthorMap.get(coveredSha);
+            if (!author) continue;
+            const sep = evaluateReviewerSeparation(author, att.reviewer, gateMode);
+            if (sep.violated && sep.severity === "error") {
+              errors.push(`Review gate violation on ${coveredSha.slice(0, 7)}: ${sep.message}`);
+              allSeparated = false;
+            }
+          }
         }
+      } catch (err: unknown) {
+        errors.push(
+          `Invalid reviewer attestation on ${commit.sha.slice(0, 7)}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        allSeparated = false;
       }
       if (!allSeparated) continue;
       for (const coveredSha of att.commits) coveredCommits.add(coveredSha);

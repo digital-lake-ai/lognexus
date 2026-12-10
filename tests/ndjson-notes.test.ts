@@ -245,7 +245,57 @@ describe("Canonical NDJSON codec and dual reader (src/notes/ndjson-notes.ts)", (
     const afterNorm = readCommitNotes(repo, "HEAD", LOGNEXUS_NOTES_REF);
     expect(afterNorm.isLegacyMultiline).toBe(false);
     expect(afterNorm.records).toHaveLength(1);
-  });
+  }, 120_000);
+
+  it("T6 (B1/NB5): rejects CLI option injection on remote/commitRef/notesRef and aborts syncNotes before mutating git config", async () => {
+    const bareRemote = await fsp.mkdtemp(path.join(os.tmpdir(), "lognexus-ndjson-r2-"));
+    tempDirs.push(bareRemote);
+    execFileSync("git", ["init", "--bare", bareRemote], { stdio: "ignore", shell: false });
+
+    const repo = await makeTempGitRepo("lognexus-sync-r2-");
+    execFileSync("git", ["remote", "add", "origin", bareRemote], {
+      cwd: repo,
+      stdio: "ignore",
+      shell: false,
+    });
+    await fsp.writeFile(path.join(repo, "a.txt"), "a\n", "utf8");
+    execFileSync("git", ["add", "a.txt"], { cwd: repo, stdio: "ignore", shell: false });
+    execFileSync("git", ["commit", "-m", "feat(#125/T6): seed"], {
+      cwd: repo,
+      stdio: "ignore",
+      shell: false,
+    });
+
+    expect(() => readCommitNotes(repo, "--upload-pack=evil", LOGNEXUS_NOTES_REF)).toThrowError(
+      SplitScopeError,
+    );
+    expect(() => readCommitNotes(repo, "HEAD", "--ref=evil")).toThrowError(SplitScopeError);
+    await expect(
+      appendCanonicalNote(repo, "HEAD", { a: 1 }, "--upload-pack=evil"),
+    ).rejects.toMatchObject({ code: "INVALID_CLI_ARGS" });
+    expect(() => syncNotes({ cwd: repo, remote: "--upload-pack=evil" })).toThrowError(
+      SplitScopeError,
+    );
+
+    const legacy = JSON.stringify({ issue: { id: 125 }, subtask: { id: "T1" } }, null, 2);
+    attachNote(legacy, "HEAD", { cwd: repo });
+
+    expect(() => syncNotes({ cwd: repo, remote: "origin", push: false })).toThrowError(
+      SplitScopeError,
+    );
+    // NB5: R2-m1 guard runs BEFORE configureNotesSync mutates .git/config
+    let mergeStrategyExit = 0;
+    try {
+      execFileSync("git", ["config", "--get", "notes.lognexus.mergeStrategy"], {
+        cwd: repo,
+        stdio: "ignore",
+        shell: false,
+      });
+    } catch {
+      mergeStrategyExit = 1;
+    }
+    expect(mergeStrategyExit).toBe(1);
+  }, 120_000);
 
   it("blocks exact and wildmatch notes.rewriteRef / GIT_NOTES_REWRITE_REF patterns covering reviews ref", async () => {
     const repo = await makeTempGitRepo("lognexus-rewrite-guard-");

@@ -3,7 +3,75 @@ import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import { execGitSafe, resolveGitWorkspace } from "../git/git-safe.js";
-import { atomicWriteText, SplitScopeError, withScopeLock } from "../utils/ntfs-io.js";
+import { rejectNotesReference, validateGitReference } from "../git/safe.js";
+import {
+  atomicWriteText,
+  SplitScopeError,
+  withScopeLock,
+  withScopeLockSync,
+} from "../utils/ntfs-io.js";
+
+const BOUNDED_PARENT_TRAVERSAL_SUFFIX_RE = /^(.+?)((?:[~^][0-9]{0,4}){1,4})$/;
+
+function hasControlChars(raw: string): boolean {
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
+}
+
+function validateNotesRefInput(notesRef: string): string {
+  const trimmed = notesRef.trim();
+  if (!trimmed || hasControlChars(notesRef) || trimmed.startsWith("-")) {
+    throw new SplitScopeError("INVALID_CLI_ARGS", `Unsafe Git notes ref "${notesRef}".`);
+  }
+  try {
+    return validateGitReference(trimmed);
+  } catch (err: unknown) {
+    throw new SplitScopeError(
+      "INVALID_CLI_ARGS",
+      err instanceof Error ? err.message : `Invalid notes ref "${notesRef}".`,
+    );
+  }
+}
+
+function validateRemoteInput(remote: string): string {
+  const trimmed = remote.trim();
+  if (!trimmed || hasControlChars(remote) || trimmed.startsWith("-")) {
+    throw new SplitScopeError("INVALID_CLI_ARGS", `Unsafe Git remote "${remote}".`);
+  }
+  try {
+    return rejectNotesReference(trimmed, "remote");
+  } catch (err: unknown) {
+    throw new SplitScopeError(
+      "INVALID_CLI_ARGS",
+      err instanceof Error ? err.message : `Invalid remote "${remote}".`,
+    );
+  }
+}
+
+function validateCommitishInput(commitRef: string, field = "commitRef"): string {
+  const trimmed = commitRef.trim();
+  if (!trimmed || hasControlChars(commitRef) || trimmed.startsWith("-") || /\s/.test(trimmed)) {
+    throw new SplitScopeError("INVALID_CLI_ARGS", `Unsafe Git ${field} "${commitRef}".`);
+  }
+  const match = BOUNDED_PARENT_TRAVERSAL_SUFFIX_RE.exec(trimmed);
+  const basePart = match ? (match[1] ?? "") : trimmed;
+  const suffix = match ? (match[2] ?? "") : "";
+  if (!basePart || suffix.length > 16) {
+    throw new SplitScopeError("INVALID_CLI_ARGS", `Unsafe Git ${field} "${commitRef}".`);
+  }
+  try {
+    const safeBase = rejectNotesReference(basePart, field);
+    return `${safeBase}${suffix}`;
+  } catch (err: unknown) {
+    throw new SplitScopeError(
+      "INVALID_CLI_ARGS",
+      err instanceof Error ? err.message : `Invalid ${field} "${commitRef}".`,
+    );
+  }
+}
 
 export const LOGNEXUS_NOTES_REF = "refs/notes/lognexus";
 export const REVIEWS_NOTES_REF = "refs/notes/lognexus-reviews";
@@ -148,8 +216,10 @@ export function readCommitNotes<T = Record<string, unknown>>(
   notesRef: string = LOGNEXUS_NOTES_REF,
   options?: ParseNoteRecordsOptions,
 ): ParsedNotesResult<T> {
-  const sha = execGitSafe(["rev-parse", "--verify", `${commitRef}^{commit}`], { cwd }).stdout;
-  const shown = execGitSafe(["notes", `--ref=${notesRef}`, "show", sha], {
+  const safeCommitRef = validateCommitishInput(commitRef);
+  const safeNotesRef = validateNotesRefInput(notesRef);
+  const sha = execGitSafe(["rev-parse", "--verify", `${safeCommitRef}^{commit}`], { cwd }).stdout;
+  const shown = execGitSafe(["notes", `--ref=${safeNotesRef}`, "show", sha], {
     cwd,
     allowNonZero: true,
   });
@@ -241,20 +311,22 @@ export async function appendCanonicalNote(
   notesRef: string = LOGNEXUS_NOTES_REF,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<string> {
+  const safeCommitRef = validateCommitishInput(commitRef);
+  const safeNotesRef = validateNotesRefInput(notesRef);
   const ws = resolveGitWorkspace(cwd);
   assertReviewsNotRewritable(ws.worktreeRoot, env);
-  const sha = execGitSafe(["rev-parse", "--verify", `${commitRef}^{commit}`], {
+  const sha = execGitSafe(["rev-parse", "--verify", `${safeCommitRef}^{commit}`], {
     cwd: ws.worktreeRoot,
   }).stdout;
   const lockPath = path.join(ws.gitCommonDir, "lognexus", "notes.lock");
   const newLine = canonicalizeJson(record);
 
-  await withScopeLock(lockPath, "notes", `append:${notesRef}`, async () => {
-    const existing = readCommitNotes<Record<string, unknown>>(ws.worktreeRoot, sha, notesRef);
+  await withScopeLock(lockPath, "notes", `append:${safeNotesRef}`, async () => {
+    const existing = readCommitNotes<Record<string, unknown>>(ws.worktreeRoot, sha, safeNotesRef);
     if (existing.malformedLines.length > 0) {
       throw new SplitScopeError(
         "NOTES_MALFORMED",
-        `Refusing to overwrite ${notesRef} on ${sha.slice(0, 7)}: found ${existing.malformedLines.length} malformed line(s).`,
+        `Refusing to overwrite ${safeNotesRef} on ${sha.slice(0, 7)}: found ${existing.malformedLines.length} malformed line(s).`,
       );
     }
     const dedup = new Set<string>(existing.records.map((rec) => canonicalizeJson(rec)));
@@ -266,7 +338,7 @@ export async function appendCanonicalNote(
     );
     try {
       await atomicWriteText(tmpFile, `${Array.from(dedup).join("\n")}\n`);
-      execGitSafe(["notes", `--ref=${notesRef}`, "add", "-f", "-F", tmpFile, sha], {
+      execGitSafe(["notes", `--ref=${safeNotesRef}`, "add", "-f", "-F", tmpFile, sha], {
         cwd: ws.worktreeRoot,
       });
     } finally {
@@ -308,10 +380,11 @@ function assertNoLegacyMultilineInRefSync(cwd: string, notesRef: string): void {
   }
 }
 
-/** Normalizes legacy multi-line JSON notes into single-line canonical NDJSON before `cat_sort_uniq` merge. */
-export function normalizeLegacyNotesInRefSync(cwd: string, notesRef: string): number {
-  const ws = resolveGitWorkspace(cwd);
-  const listed = execGitSafe(["notes", `--ref=${notesRef}`, "list"], {
+function normalizeLegacyNotesInRefUnlockedSync(
+  ws: ReturnType<typeof resolveGitWorkspace>,
+  safeNotesRef: string,
+): number {
+  const listed = execGitSafe(["notes", `--ref=${safeNotesRef}`, "list"], {
     cwd: ws.worktreeRoot,
     allowNonZero: true,
   });
@@ -324,7 +397,7 @@ export function normalizeLegacyNotesInRefSync(cwd: string, notesRef: string): nu
   for (const line of listed.stdout.split(/\r?\n/)) {
     const annotatedSha = line.trim().split(/\s+/)[1];
     if (!annotatedSha) continue;
-    const shown = execGitSafe(["notes", `--ref=${notesRef}`, "show", annotatedSha], {
+    const shown = execGitSafe(["notes", `--ref=${safeNotesRef}`, "show", annotatedSha], {
       cwd: ws.worktreeRoot,
       allowNonZero: true,
     });
@@ -333,7 +406,7 @@ export function normalizeLegacyNotesInRefSync(cwd: string, notesRef: string): nu
     if (parsed.malformedLines.length > 0) {
       throw new SplitScopeError(
         "NOTES_MALFORMED",
-        `Cannot normalize ${notesRef} on ${annotatedSha.slice(0, 7)}: found ${parsed.malformedLines.length} malformed line(s).`,
+        `Cannot normalize ${safeNotesRef} on ${annotatedSha.slice(0, 7)}: found ${parsed.malformedLines.length} malformed line(s).`,
       );
     }
     if (parsed.records.length === 0) continue;
@@ -347,7 +420,7 @@ export function normalizeLegacyNotesInRefSync(cwd: string, notesRef: string): nu
     );
     try {
       fs.writeFileSync(tmpFile, canonicalContent, { encoding: "utf8", mode: 0o600 });
-      execGitSafe(["notes", `--ref=${notesRef}`, "add", "-f", "-F", tmpFile, annotatedSha], {
+      execGitSafe(["notes", `--ref=${safeNotesRef}`, "add", "-f", "-F", tmpFile, annotatedSha], {
         cwd: ws.worktreeRoot,
       });
       rewritten += 1;
@@ -360,6 +433,16 @@ export function normalizeLegacyNotesInRefSync(cwd: string, notesRef: string): nu
     }
   }
   return rewritten;
+}
+
+/** Normalizes legacy multi-line JSON notes into single-line canonical NDJSON before `cat_sort_uniq` merge. */
+export function normalizeLegacyNotesInRefSync(cwd: string, notesRef: string): number {
+  const safeNotesRef = validateNotesRefInput(notesRef);
+  const ws = resolveGitWorkspace(cwd);
+  const lockPath = path.join(ws.gitCommonDir, "lognexus", "notes.lock");
+  return withScopeLockSync(lockPath, "notes", `normalize:${safeNotesRef}`, () =>
+    normalizeLegacyNotesInRefUnlockedSync(ws, safeNotesRef),
+  );
 }
 
 function resolveSelectedNoteNames(refs?: readonly string[]): NoteName[] {
@@ -377,6 +460,47 @@ function resolveSelectedNoteNames(refs?: readonly string[]): NoteName[] {
   return selected;
 }
 
+function configureNotesSyncUnlocked(
+  ws: ReturnType<typeof resolveGitWorkspace>,
+  safeRemote: string,
+  env: NodeJS.ProcessEnv,
+  options?: { normalize?: boolean },
+): number {
+  assertReviewsNotRewritable(ws.worktreeRoot, env);
+  let normalizedCount = 0;
+  if (options?.normalize) {
+    normalizedCount = normalizeLegacyNotesInRefUnlockedSync(ws, LOGNEXUS_NOTES_REF);
+  }
+
+  for (const name of NOTE_NAMES) {
+    execGitSafe(["config", `notes.${name}.mergeStrategy`, "cat_sort_uniq"], {
+      cwd: ws.worktreeRoot,
+    });
+  }
+
+  const hasRemote =
+    execGitSafe(["remote", "get-url", safeRemote], {
+      cwd: ws.worktreeRoot,
+      allowNonZero: true,
+    }).exitCode === 0;
+  if (hasRemote) {
+    for (const name of NOTE_NAMES) {
+      const refspec = `+refs/notes/${name}:refs/notes/remotes/${safeRemote}/${name}`;
+      execGitSafe(
+        [
+          "config",
+          "--replace-all",
+          `remote.${safeRemote}.fetch`,
+          refspec,
+          `^\\+?refs/notes/${name}:`,
+        ],
+        { cwd: ws.worktreeRoot },
+      );
+    }
+  }
+  return normalizedCount;
+}
+
 /** Configures idempotent `cat_sort_uniq` note merge rules and enforces `notes.rewriteRef` safety. */
 export function configureNotesSync(
   cwd: string,
@@ -384,39 +508,26 @@ export function configureNotesSync(
   env: NodeJS.ProcessEnv = process.env,
   options?: { normalize?: boolean },
 ): number {
-  assertReviewsNotRewritable(cwd, env);
-  let normalizedCount = 0;
-  if (options?.normalize) {
-    normalizedCount = normalizeLegacyNotesInRefSync(cwd, LOGNEXUS_NOTES_REF);
-  }
-
-  for (const name of NOTE_NAMES) {
-    execGitSafe(["config", `notes.${name}.mergeStrategy`, "cat_sort_uniq"], { cwd });
-  }
-
-  const hasRemote =
-    execGitSafe(["remote", "get-url", remote], { cwd, allowNonZero: true }).exitCode === 0;
-  if (hasRemote) {
-    for (const name of NOTE_NAMES) {
-      const refspec = `+refs/notes/${name}:refs/notes/remotes/${remote}/${name}`;
-      execGitSafe(
-        ["config", "--replace-all", `remote.${remote}.fetch`, refspec, `^\\+?refs/notes/${name}:`],
-        { cwd },
-      );
-    }
-  }
-  return normalizedCount;
+  const safeRemote = validateRemoteInput(remote);
+  const ws = resolveGitWorkspace(cwd);
+  const lockPath = path.join(ws.gitCommonDir, "lognexus", "notes.lock");
+  return withScopeLockSync(lockPath, "notes", `configure:${safeRemote}`, () =>
+    configureNotesSyncUnlocked(ws, safeRemote, env, options),
+  );
 }
 
-function listRemoteExistingNotes(cwd: string, remote: string): Set<string> {
-  const res = execGitSafe(["ls-remote", "--refs", remote, LOGNEXUS_NOTES_REF, REVIEWS_NOTES_REF], {
-    cwd,
-    allowNonZero: true,
-  });
+function listRemoteExistingNotes(cwd: string, safeRemote: string): Set<string> {
+  const res = execGitSafe(
+    ["ls-remote", "--refs", safeRemote, LOGNEXUS_NOTES_REF, REVIEWS_NOTES_REF],
+    {
+      cwd,
+      allowNonZero: true,
+    },
+  );
   if (res.exitCode !== 0) {
     throw new SplitScopeError(
       "NOTES_SYNC_FAILED",
-      `ls-remote failed for "${remote}": ${res.stderr}`,
+      `ls-remote failed for "${safeRemote}": ${res.stderr}`,
     );
   }
   const found = new Set<string>();
@@ -429,12 +540,12 @@ function listRemoteExistingNotes(cwd: string, remote: string): Set<string> {
 }
 
 function fetchAndMergeRemoteNotes(
-  cwd: string,
-  remote: string,
+  ws: ReturnType<typeof resolveGitWorkspace>,
+  safeRemote: string,
   selectedNames: readonly NoteName[],
   normalize: boolean,
 ): { fetched: string[]; merged: string[]; normalizedCount: number } {
-  const remotePresent = listRemoteExistingNotes(cwd, remote);
+  const remotePresent = listRemoteExistingNotes(ws.worktreeRoot, safeRemote);
   const fetched: string[] = [];
   const merged: string[] = [];
   let normalizedCount = 0;
@@ -442,24 +553,26 @@ function fetchAndMergeRemoteNotes(
   for (const name of selectedNames) {
     if (!remotePresent.has(name)) continue;
     const targetRef = `refs/notes/${name}`;
-    const remoteTrackingRef = `refs/notes/remotes/${remote}/${name}`;
-    execGitSafe(["fetch", "--no-tags", remote, `+${targetRef}:${remoteTrackingRef}`], { cwd });
+    const remoteTrackingRef = `refs/notes/remotes/${safeRemote}/${name}`;
+    execGitSafe(["fetch", "--no-tags", safeRemote, `+${targetRef}:${remoteTrackingRef}`], {
+      cwd: ws.worktreeRoot,
+    });
     fetched.push(targetRef);
     const verified = execGitSafe(["show-ref", "--verify", "--quiet", remoteTrackingRef], {
-      cwd,
+      cwd: ws.worktreeRoot,
       allowNonZero: true,
     });
     if (verified.exitCode === 0) {
       // R2-m1 pre-merge guard: inspect local and remote blobs before `cat_sort_uniq`.
       if (name === "lognexus" && normalize) {
-        normalizedCount += normalizeLegacyNotesInRefSync(cwd, LOGNEXUS_NOTES_REF);
-        normalizedCount += normalizeLegacyNotesInRefSync(cwd, remoteTrackingRef);
+        normalizedCount += normalizeLegacyNotesInRefUnlockedSync(ws, LOGNEXUS_NOTES_REF);
+        normalizedCount += normalizeLegacyNotesInRefUnlockedSync(ws, remoteTrackingRef);
       } else {
-        assertNoLegacyMultilineInRefSync(cwd, targetRef);
-        assertNoLegacyMultilineInRefSync(cwd, remoteTrackingRef);
+        assertNoLegacyMultilineInRefSync(ws.worktreeRoot, targetRef);
+        assertNoLegacyMultilineInRefSync(ws.worktreeRoot, remoteTrackingRef);
       }
       execGitSafe(["notes", `--ref=${name}`, "merge", "-s", "cat_sort_uniq", remoteTrackingRef], {
-        cwd,
+        cwd: ws.worktreeRoot,
       });
       merged.push(targetRef);
     }
@@ -487,7 +600,7 @@ function listLocalExistingNoteRefs(cwd: string, selectedNames: readonly NoteName
  */
 export function syncNotes(options: SyncNotesOptions = {}): SyncNotesResult {
   const ws = resolveGitWorkspace(options.cwd);
-  const remote = options.remote ?? "origin";
+  const safeRemote = validateRemoteInput(options.remote ?? "origin");
   const shouldPush = options.push !== false;
   const normalize = options.normalize === true;
   const selectedNames = resolveSelectedNoteNames(options.refs);
@@ -495,60 +608,70 @@ export function syncNotes(options: SyncNotesOptions = {}): SyncNotesResult {
 
   assertReviewsNotRewritable(ws.worktreeRoot, env);
 
-  if (
-    execGitSafe(["remote", "get-url", remote], { cwd: ws.worktreeRoot, allowNonZero: true })
-      .exitCode !== 0
-  ) {
-    if (selectedNames.includes("lognexus")) {
-      if (normalize) {
-        const normalizedCount = normalizeLegacyNotesInRefSync(ws.worktreeRoot, LOGNEXUS_NOTES_REF);
-        return { remoteExists: false, fetched: [], merged: [], pushed: [], normalizedCount };
+  const lockPath = path.join(ws.gitCommonDir, "lognexus", "notes.lock");
+  return withScopeLockSync(lockPath, "notes", `sync:${safeRemote}`, () => {
+    if (
+      execGitSafe(["remote", "get-url", safeRemote], {
+        cwd: ws.worktreeRoot,
+        allowNonZero: true,
+      }).exitCode !== 0
+    ) {
+      if (selectedNames.includes("lognexus")) {
+        if (normalize) {
+          const normalizedCount = normalizeLegacyNotesInRefUnlockedSync(ws, LOGNEXUS_NOTES_REF);
+          return { remoteExists: false, fetched: [], merged: [], pushed: [], normalizedCount };
+        }
+        assertNoLegacyMultilineInRefSync(ws.worktreeRoot, LOGNEXUS_NOTES_REF);
       }
+      if (selectedNames.includes("lognexus-reviews")) {
+        assertNoLegacyMultilineInRefSync(ws.worktreeRoot, REVIEWS_NOTES_REF);
+      }
+      return { remoteExists: false, fetched: [], merged: [], pushed: [], normalizedCount: 0 };
+    }
+
+    // R2-m1 pre-mutation guard: reject legacy multi-line notes before modifying git config.
+    if (selectedNames.includes("lognexus") && !normalize) {
       assertNoLegacyMultilineInRefSync(ws.worktreeRoot, LOGNEXUS_NOTES_REF);
     }
-    return { remoteExists: false, fetched: [], merged: [], pushed: [], normalizedCount: 0 };
-  }
-
-  let normalizedCount = configureNotesSync(ws.worktreeRoot, remote, env, { normalize });
-  if (selectedNames.includes("lognexus") && !normalize) {
-    assertNoLegacyMultilineInRefSync(ws.worktreeRoot, LOGNEXUS_NOTES_REF);
-  }
-  if (selectedNames.includes("lognexus-reviews")) {
-    assertNoLegacyMultilineInRefSync(ws.worktreeRoot, REVIEWS_NOTES_REF);
-  }
-  const initial = fetchAndMergeRemoteNotes(ws.worktreeRoot, remote, selectedNames, normalize);
-  const fetched = [...initial.fetched];
-  const merged = [...initial.merged];
-  normalizedCount += initial.normalizedCount;
-
-  if (!shouldPush) {
-    return { remoteExists: true, fetched, merged, pushed: [], normalizedCount };
-  }
-
-  const localRefs = listLocalExistingNoteRefs(ws.worktreeRoot, selectedNames);
-  if (localRefs.length === 0) {
-    return { remoteExists: true, fetched, merged, pushed: [], normalizedCount };
-  }
-
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const pushRes = execGitSafe(["push", remote, ...localRefs], {
-      cwd: ws.worktreeRoot,
-      allowNonZero: true,
-    });
-    if (pushRes.exitCode === 0) {
-      return { remoteExists: true, fetched, merged, pushed: localRefs, normalizedCount };
+    if (selectedNames.includes("lognexus-reviews")) {
+      assertNoLegacyMultilineInRefSync(ws.worktreeRoot, REVIEWS_NOTES_REF);
     }
-    if (attempt === 2) {
-      throw new SplitScopeError(
-        "NOTES_SYNC_FAILED",
-        `Failed to push notes to "${remote}": ${pushRes.stderr}`,
-      );
-    }
-    const retrySync = fetchAndMergeRemoteNotes(ws.worktreeRoot, remote, selectedNames, normalize);
-    normalizedCount += retrySync.normalizedCount;
-    for (const ref of retrySync.fetched) if (!fetched.includes(ref)) fetched.push(ref);
-    for (const ref of retrySync.merged) if (!merged.includes(ref)) merged.push(ref);
-  }
 
-  return { remoteExists: true, fetched, merged, pushed: [], normalizedCount };
+    let normalizedCount = configureNotesSyncUnlocked(ws, safeRemote, env, { normalize });
+    const initial = fetchAndMergeRemoteNotes(ws, safeRemote, selectedNames, normalize);
+    const fetched = [...initial.fetched];
+    const merged = [...initial.merged];
+    normalizedCount += initial.normalizedCount;
+
+    if (!shouldPush) {
+      return { remoteExists: true, fetched, merged, pushed: [], normalizedCount };
+    }
+
+    const localRefs = listLocalExistingNoteRefs(ws.worktreeRoot, selectedNames);
+    if (localRefs.length === 0) {
+      return { remoteExists: true, fetched, merged, pushed: [], normalizedCount };
+    }
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const pushRes = execGitSafe(["push", safeRemote, ...localRefs], {
+        cwd: ws.worktreeRoot,
+        allowNonZero: true,
+      });
+      if (pushRes.exitCode === 0) {
+        return { remoteExists: true, fetched, merged, pushed: localRefs, normalizedCount };
+      }
+      if (attempt === 2) {
+        throw new SplitScopeError(
+          "NOTES_SYNC_FAILED",
+          `Failed to push notes to "${safeRemote}": ${pushRes.stderr}`,
+        );
+      }
+      const retrySync = fetchAndMergeRemoteNotes(ws, safeRemote, selectedNames, normalize);
+      normalizedCount += retrySync.normalizedCount;
+      for (const ref of retrySync.fetched) if (!fetched.includes(ref)) fetched.push(ref);
+      for (const ref of retrySync.merged) if (!merged.includes(ref)) merged.push(ref);
+    }
+
+    return { remoteExists: true, fetched, merged, pushed: [], normalizedCount };
+  });
 }
