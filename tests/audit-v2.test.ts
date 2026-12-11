@@ -128,11 +128,30 @@ describe("Audit V2 Invariant Engine (src/audit/audit-v2.ts)", () => {
     );
     git(["add", ".lognexus/allowed_signers"], std.repoDir);
     git(["commit", "-m", "chore(#0/T0): enable sshsig on main"], std.repoDir);
+    // Without --ci or --require-sshsig, INV-6 stays opt-in even when allowed_signers exists on base
+    const optInLocal = await runAuditV2({
+      cwd: std.repoDir,
+      baseRefOrSha: "main",
+      headRefOrSha: "issue/125-standard",
+      signersFromRef: std.baseSha,
+    });
+    expect(optInLocal.valid).toBe(true);
+    expect(optInLocal.checks.find((c) => c.id === "INV-6")?.passed).toBe(true);
+    expect(
+      optInLocal.warnings.some((w) =>
+        w.includes(
+          "sshsig review gate not yet enforced (pass --require-sshsig or --ci before merge).",
+        ),
+      ),
+    ).toBe(true);
+
+    // T6 (B2): adding allowed_signers on baseSha while passing older signersFromRef cannot downgrade INV-6 in CI mode
     const downgraded = await runAuditV2({
       cwd: std.repoDir,
       baseRefOrSha: "main",
       headRefOrSha: "issue/125-standard",
       signersFromRef: std.baseSha,
+      ci: true,
     });
     expect(downgraded.valid).toBe(false);
     expect(downgraded.checks.find((c) => c.id === "INV-6")?.passed).toBe(false);
@@ -186,9 +205,32 @@ describe("Audit V2 Invariant Engine (src/audit/audit-v2.ts)", () => {
     );
     const commitSha = git(["rev-parse", "HEAD"], strict.repoDir);
 
-    const beforeSign = await runAuditV2({ cwd: strict.repoDir, baseRefOrSha: "main" });
-    expect(beforeSign.valid).toBe(false);
-    expect(beforeSign.checks.find((c) => c.id === "INV-6")?.passed).toBe(false);
+    const beforeSignOptIn = await runAuditV2({ cwd: strict.repoDir, baseRefOrSha: "main" });
+    expect(beforeSignOptIn.valid).toBe(true);
+    expect(beforeSignOptIn.checks.find((c) => c.id === "INV-6")?.passed).toBe(true);
+    expect(
+      beforeSignOptIn.warnings.some((w) =>
+        w.includes(
+          "sshsig review gate not yet enforced (pass --require-sshsig or --ci before merge).",
+        ),
+      ),
+    ).toBe(true);
+
+    const beforeSignCi = await runAuditV2({
+      cwd: strict.repoDir,
+      baseRefOrSha: "main",
+      ci: true,
+    });
+    expect(beforeSignCi.valid).toBe(false);
+    expect(beforeSignCi.checks.find((c) => c.id === "INV-6")?.passed).toBe(false);
+
+    const beforeSignForced = await runAuditV2({
+      cwd: strict.repoDir,
+      baseRefOrSha: "main",
+      requireSshsig: true,
+    });
+    expect(beforeSignForced.valid).toBe(false);
+    expect(beforeSignForced.checks.find((c) => c.id === "INV-6")?.passed).toBe(false);
 
     await prepareTaskReview({
       cwd: strict.repoDir,
@@ -226,6 +268,7 @@ describe("Audit V2 Invariant Engine (src/audit/audit-v2.ts)", () => {
       cwd: strict.repoDir,
       baseRefOrSha: "main",
       signersFromRef: earlierSha,
+      ci: true,
     });
     expect(downgradeAttempt.checks.find((c) => c.id === "INV-6")?.passed).toBe(true);
 

@@ -287,11 +287,11 @@ export async function runAuditV2(params: AuditV2Params = {}): Promise<AuditV2Res
     signersAnchor !== baseSha
       ? hasAllowedSignersAtGitRef(signersAnchor, ws.worktreeRoot)
       : hasSignersAtBase;
-  const enforceSshsig = enforceAtBase || hasSignersAtRef;
+  const sshsigConfigured = enforceAtBase || hasSignersAtRef;
+  const enforceSshsig = Boolean(params.ci || params.requireSshsig) && sshsigConfigured;
   const hasSignersAnchor =
     Boolean(params.allowedSignersContent && params.allowedSignersContent.trim() !== "") ||
-    hasSignersAtBase ||
-    hasSignersAtRef;
+    sshsigConfigured;
 
   const scopeRes = await resolveScope({
     cwd: ws.worktreeRoot,
@@ -517,20 +517,29 @@ export async function runAuditV2(params: AuditV2Params = {}): Promise<AuditV2Res
   let ratifiedBlobs: Record<string, string> = {};
   if (mergeBase && commits.length > 0) {
     if (enforceSshsig || hasSignersAnchor) {
-      const reviewCheck = await verifyBranchReviews({
-        cwd: ws.worktreeRoot,
-        baseRefOrSha: baseRef,
-        headRefOrSha: headSha,
-        signersFromRef: params.signersFromRef,
-        allowedSignersContent: params.allowedSignersContent,
-        env: params.env,
-      });
-      ratifiedBlobs = reviewCheck.ratifiedBlobs;
-      if (enforceSshsig && !reviewCheck.valid) {
-        inv6Details.push(...reviewCheck.errors);
-      } else if (!enforceSshsig && !reviewCheck.valid) {
+      try {
+        const reviewCheck = await verifyBranchReviews({
+          cwd: ws.worktreeRoot,
+          baseRefOrSha: baseRef,
+          headRefOrSha: headSha,
+          signersFromRef: params.signersFromRef,
+          allowedSignersContent: params.allowedSignersContent,
+          env: params.env,
+        });
+        ratifiedBlobs = reviewCheck.ratifiedBlobs;
+        if (enforceSshsig && !reviewCheck.valid) {
+          inv6Details.push(...reviewCheck.errors);
+        } else if (!enforceSshsig && !reviewCheck.valid) {
+          warnings.push(
+            "sshsig review gate not yet enforced (pass --require-sshsig or --ci before merge).",
+          );
+        }
+      } catch (err) {
+        if (enforceSshsig) {
+          throw err;
+        }
         warnings.push(
-          "sshsig review gate not yet enforced (pass --require-sshsig or configure allowed_signers before merge).",
+          "sshsig review gate not yet enforced (pass --require-sshsig or --ci before merge).",
         );
       }
     } else {

@@ -422,6 +422,25 @@ describe("Safe PR Merge & Deterministic Seal Pipeline (src/pr/merge.ts + src/pr/
     git(["commit", "-m", "chore: tighten gate to cross-vendor on main"], fx.mainRepo);
     git(["push", "origin", "main"], fx.mainRepo);
 
+    // Dry-run surfaces pendingMetadataDrift & [AVISO PENDING DRIFT] instead of throwing before HUD
+    const driftDryRun = await executeSafeSeal({
+      cwd: fx.mainRepo,
+      dryRun: true,
+      inspectRemotePrFn: () => ({
+        number: 129,
+        state: "OPEN",
+        headRefOid: tipSha,
+        headRefName: branch,
+        baseRefName: "main",
+      }),
+      [TEST_TTY_BYPASS_SYMBOL]: true,
+      isTty: false,
+      env: { ...process.env, NO_COLOR: "1" },
+    });
+    expect(driftDryRun.dryRun).toBe(true);
+    expect(driftDryRun.pendingMetadataDrift).toBe(true);
+    expect(driftDryRun.renderedHud).toContain("[AVISO PENDING DRIFT]");
+
     let confirmCalled = false;
     await expect(
       executeSafeSeal({

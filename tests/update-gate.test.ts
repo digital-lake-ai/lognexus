@@ -234,11 +234,11 @@ describe("CLI entrypoint guard", () => {
     expect(isDirectCliExecution(cliPath)).toBe(true);
   });
 
-  it("recognises lognexus launcher shims by name and rejects foreign cli.* paths", () => {
-    expect(isDirectCliExecution("/usr/local/bin/lognexus")).toBe(true);
-    expect(isDirectCliExecution("C:\\repo\\node_modules\\.bin\\lognexus.cmd")).toBe(true);
-    expect(isDirectCliExecution("/usr/local/bin/lognexus.ps1")).toBe(true);
-    expect(isDirectCliExecution("C:\\Program Files\\nodejs\\lognexus.exe")).toBe(true);
+  it("enforces strict realpathSync equality and rejects foreign lognexus or cli.* entrypoints", () => {
+    expect(isDirectCliExecution("/usr/local/bin/lognexus")).toBe(false);
+    expect(isDirectCliExecution("C:\\repo\\node_modules\\.bin\\lognexus.cmd")).toBe(false);
+    expect(isDirectCliExecution("/usr/local/bin/lognexus.ps1")).toBe(false);
+    expect(isDirectCliExecution("C:\\Program Files\\nodejs\\lognexus.exe")).toBe(false);
 
     expect(isDirectCliExecution("/consumer/dist/cli.cjs")).toBe(false);
     expect(isDirectCliExecution("C:\\consumer\\dist\\cli.cjs")).toBe(false);
@@ -246,6 +246,24 @@ describe("CLI entrypoint guard", () => {
     expect(isDirectCliExecution("C:\\repo\\dist\\cli.js")).toBe(false);
     expect(isDirectCliExecution("/consumer/dist/cli.mjs")).toBe(false);
     expect(isDirectCliExecution("/consumer/src/cli.ts")).toBe(false);
+
+    const sandbox = mkdtempSync(join(tmpdir(), "lognexus-realpath-guard-"));
+    try {
+      const foreignShim = join(sandbox, "lognexus");
+      writeFileSync(foreignShim, "#!/usr/bin/env node\n", "utf8");
+      expect(isDirectCliExecution(foreignShim)).toBe(false);
+
+      const cliPath = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
+      const symlinkPath = join(sandbox, "lognexus-link");
+      try {
+        symlinkSync(cliPath, symlinkPath, "file");
+        expect(isDirectCliExecution(symlinkPath)).toBe(true);
+      } catch {
+        // Windows without Developer Mode may forbid file symlinks; junction/realpath already covered.
+      }
+    } finally {
+      rmSync(sandbox, { recursive: true, force: true });
+    }
   });
 
   it("ignores unrelated scripts and libraries", () => {
