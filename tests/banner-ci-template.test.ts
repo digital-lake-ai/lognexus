@@ -182,6 +182,28 @@ describe("Native ANSI Seal Banner/HUD (src/ui/banner.ts) & 2-Job CI Template (sr
     expect(npmYaml).toContain(`sha512-${"A".repeat(86)}==`);
     expect(npmYaml).toContain("npx lognexus seal (--no-ff)");
     expect(npmYaml).not.toContain("npm run ship");
+
+    const prMatch =
+      /Structural audit on open PR[\s\S]*?run: \|\n([\s\S]*?)\n\s+- name: First-parent/.exec(
+        npmYaml,
+      );
+    expect(prMatch).not.toBeNull();
+    const prHeadShaExpr = ["$", "{{ github.event.pull_request.head.sha }}"].join("");
+    const npmPrScript = prMatch?.[1] ?? "";
+    expect(npmPrScript).toContain(
+      `node "$AUDITOR_BIN" audit --base "origin/main" --head "${prHeadShaExpr}"`,
+    );
+    expect(npmPrScript).not.toContain("--ci");
+    expect(npmPrScript).not.toContain("--signers-from");
+    expect(npmPrScript).not.toContain("check-protected");
+
+    const shC = ["$", "{C}"].join("");
+    expect(npmYaml).toContain(
+      `node "$AUDITOR_BIN" audit --base "${shC}^1" --head "${shC}^2" --ci --signers-from "${shC}^1"`,
+    );
+    expect(npmYaml).toContain(
+      `node "$AUDITOR_BIN" check-protected --base "${shC}^1" --head "${shC}^2" --signers-from "${shC}^1"`,
+    );
   });
 
   it("I22-M1/N6/N7/N9: bundle-mode CI template detects deleted auditor on PR and enforces --no-ff push topology", async () => {
@@ -202,7 +224,20 @@ describe("Native ANSI Seal Banner/HUD (src/ui/banner.ts) & 2-Job CI Template (sr
         bundleYaml,
       );
     expect(match).not.toBeNull();
+    const prHeadShaExpr = ["$", "{{ github.event.pull_request.head.sha }}"].join("");
     const prScript = (match?.[1] ?? "").replace(/^ {10}/gm, "");
+    expect(prScript).toContain(
+      `node "$AUDITOR_BIN" audit --base "origin/main" --head "${prHeadShaExpr}"`,
+    );
+    expect(prScript).not.toContain("--ci");
+    expect(prScript).not.toContain("--signers-from");
+    expect(prScript).not.toContain("check-protected");
+    expect(bundleYaml).toContain(
+      `node "$AUDITOR_BIN" audit --base "${shC}^1" --head "${shC}^2" --ci --signers-from "${shC}^1"`,
+    );
+    expect(bundleYaml).toContain(
+      `node "$AUDITOR_BIN" check-protected --base "${shC}^1" --head "${shC}^2" --signers-from "${shC}^1"`,
+    );
 
     const repo = await makeTempDir("lognexus-ci-bash-");
     execFileSync("git", ["init", "-b", "main"], { cwd: repo, stdio: "ignore", shell: false });

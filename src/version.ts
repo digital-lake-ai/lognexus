@@ -2,19 +2,25 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-/** Launcher shim basenames created by npm/npx/pip wrappers for LogNexus. */
-export const LOGNEXUS_BIN_SHIM_REGEX = /^lognexus(?:\.cmd|\.ps1|\.exe)?$/i;
+let cachedCliVersion: string | null = null;
 
 /**
  * Resolves the active `@digital-lake/lognexus` package version without importing CLI handlers.
  */
 export function getCliVersion(): string {
+  if (cachedCliVersion !== null) {
+    return cachedCliVersion;
+  }
   try {
     const pkgPath = join(dirname(fileURLToPath(import.meta.url)), "..", "package.json");
     if (existsSync(pkgPath)) {
       const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { version?: unknown };
-      if (typeof pkg.version === "string" && pkg.version.length > 0) {
-        return pkg.version;
+      if (typeof pkg.version === "string") {
+        const trimmed = pkg.version.trim();
+        if (trimmed.length > 0) {
+          cachedCliVersion = trimmed;
+          return cachedCliVersion;
+        }
       }
     }
   } catch {
@@ -24,10 +30,10 @@ export function getCliVersion(): string {
 }
 
 /**
- * True only when `moduleUrl` is the direct Node entrypoint or invoked via a `lognexus` shim.
+ * True only when `moduleUrl` and `argv1` resolve via `realpathSync` to the exact same file.
  *
- * When `realpathSync` does not match, third-party files such as `cli.js`, `cli.cjs`,
- * `cli.mjs`, or `cli.ts` must return `false`.
+ * Unresolvable paths and third-party scripts (including foreign `lognexus`, `cli.js`,
+ * `cli.cjs`, `cli.mjs`, or `cli.ts`) always return `false`.
  */
 export function isDirectModuleExecution(
   moduleUrl: string,
@@ -38,15 +44,10 @@ export function isDirectModuleExecution(
   }
 
   try {
-    if (realpathSync(fileURLToPath(moduleUrl)) === realpathSync(resolve(argv1))) {
-      return true;
-    }
+    return realpathSync(fileURLToPath(moduleUrl)) === realpathSync(resolve(argv1));
   } catch {
-    // Unresolvable path (virtual FS or removed shim): fall through to the launcher shim check.
+    return false;
   }
-
-  const base = argv1.split(/[\\/]/).pop() ?? "";
-  return LOGNEXUS_BIN_SHIM_REGEX.test(base);
 }
 
 /**
