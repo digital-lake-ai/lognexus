@@ -7,10 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [1.7.0] - 2026-12-10
+## [1.7.0] - 2026-12-11
 
 ### Summary
-A major governance, sealing, Split-Scope, and canonical NDJSON release (`#115`/`#116` PR `#118`, `#121` PR `#122`, `#123` PR `#124`, `#125` PR `#126`, `#127`). Introduces Split-Scope v0.2 per-branch state isolation under `<git-common-dir>/lognexus/scopes/<scopeKey>/`, base-anchored drift and audit enforcement, the deterministic `lognexus seal` close pipeline (`--dry-run` with native ANSI HUD `src/ui/banner.ts` and opt-in `sshsig` human attestation), full v1.7.0 CLI subcommands (`seal`, `check-protected`, `review`, `scope`, `gc`, `pr merge`, `note sync`, `audit --v2/--ci`), 1-line canonical NDJSON Git Notes (`refs/notes/lognexus`), ModelCanon `v0.3.2` sync with proactive `Gemini 4 Argon` EOL retirement ahead of `2026-12-15`, expanded TypeScript public API in `src/index.ts`, and **TDQS Grade A in Security & Schema Integrity** (`0` modifications to `src/mcp/tools.ts`, `"lognexusPolicy.minCriticalVersion": "0.0.0"`, `Policy Version: 2.0.0`).
+A major governance, sealing, Split-Scope, and canonical NDJSON release (`#115`/`#116` PR `#118`, `#121` PR `#122`, `#123` PR `#124`, `#125` PR `#126`, `#127` PR `#128`, `#129`). Introduces Split-Scope v0.2 per-branch state isolation under `<git-common-dir>/lognexus/scopes/<scopeKey>/`, base-anchored drift and audit enforcement, the deterministic `lognexus seal` close pipeline (`--dry-run` with native ANSI HUD `src/ui/banner.ts`, opt-in `sshsig` human attestation, and non-invasive clean-cycle GitHub Star Prompt), full v1.7.0 CLI subcommands (`seal`, `check-protected`, `review`, `scope`, `gc`, `pr merge`, `note sync`, `audit --v2/--ci`, `handoff --prompt --defer-commit`, `state set-task --id/--title`), 1-line canonical NDJSON Git Notes (`refs/notes/lognexus`), ModelCanon `v0.4.0` bilateral sync (proactive `Gemini 4 Argon` EOL retirement ahead of `2026-12-15` + multi-vendor anti-spoofing), expanded TypeScript public API in `src/index.ts`, 3-channel idempotent release workflow, and **TDQS Grade A in Security & Schema Integrity** (`0` modifications to `src/mcp/tools.ts`, `"lognexusPolicy.minCriticalVersion": "0.0.0"`, `Policy Version: 2.0.0`).
 
 ### BREAKING / MIGRATION
 - **Canonical 1-Line NDJSON Git Notes Writer (`refs/notes/lognexus`):** `attachCurrentStateToCommit()` and `executeScopedCommit()` now write compact single-line canonical JSON (`canonicalizeJson()`) to `refs/notes/lognexus` via `attachNote()` instead of pretty-printed multiline JSON objects, while `appendCanonicalNote()` appends and deduplicates multi-record canonical NDJSON entries (`src/notes/attach.ts`, `src/commit.ts`, `src/notes/ndjson-notes.ts`).
@@ -21,6 +21,8 @@ A major governance, sealing, Split-Scope, and canonical NDJSON release (`#115`/`
 ### Added
 - **Deterministic Closing Pipeline & Native ANSI HUD (`lognexus seal`, `src/pr/seal.ts`, `src/ui/banner.ts`):**
   - Added `lognexus seal` (`executeSafeSeal`, `SealRenderHooks`, `formatSealDryRunHud`) with `--dry-run` / `--dry-run --json` / `--no-color`, native zero-dependency truecolor/256 ANSI HUD (`src/ui/banner.ts`), worktree cleanliness checks, residual cleanup reporting, and opt-in `sshsig` attestation (enabled only when `.lognexus/allowed_signers` or `requireSshsig: true` is configured on base, or `--require-sshsig`).
+  - Added earned Clean-Cycle GitHub Star Prompt (`src/ui/star-prompt.ts`) triggered only after a 100% clean multi-task governed cycle closes into `main` in interactive human TTY sessions, stored in Zero-PII `~/.lognexus/user-prefs.json` (`3`-cycle / `14`-day snooze cooldown, `2`-prompt cap, permanent dismiss across repositories, and strict opt-out under MCP/CI/agents/`DO_NOT_TRACK`).
+  - Added `lognexus handoff --prompt --defer-commit`, opt-in `offline: true` `fetch()` dispatch guard, `lognexus state set-task --id / --title` flag aliases, `CommitOptions.cwd` alias, and expanded `decisionBudget: "none"` declarative manifest exemptions (`seed.json`, `*-seed.json`, `__init__.py`, etc.).
 - **Split-Scope Engine & NTFS/Git-Safe Infrastructure (`src/state/split-scope.ts`, `src/utils/ntfs-io.ts`, `src/git/git-safe.ts`, `src/notes/ndjson-notes.ts`):**
   - Added `lognexus scope` (`init`, `list`, `status`, `bind`, `clear`, `reset`, `refresh-guards`, `gc`) and top-level `lognexus gc`, scoped `handoff --scope/--focus/--show`, and `AMBIGUOUS_DETACHED_SCOPE` exit code `2` handling.
   - Added NTFS resilient locks and atomic writes (`withScopeLockSync`, `atomicWriteTextSync`), null-hooks Git execution helpers, and fail-closed NDJSON note sync/merge (`lognexus note sync`).
@@ -29,13 +31,13 @@ A major governance, sealing, Split-Scope, and canonical NDJSON release (`#115`/`
   - Exported the full `1.7.0` programmatic API from `src/index.ts`.
 
 ### Changed
-- **ModelCanon v0.3.2 & `Gemini 4 Argon` EOL Retirement (`commands/`, `skills/`, `NOTICE.md`):**
+- **ModelCanon v0.4.0 & `Gemini 4 Argon` EOL Retirement (`commands/`, `skills/`, `NOTICE.md`, `.github/workflows/release.yml`):**
   - Synced active orchestrator/reviewer recommendations ahead of the `2026-12-15` `Gemini 4 Argon` shutdown (`commands/` and `skills/` updated to `Gemini 4 Neon` and `Gemini 4 Carbon`), while preserving historical `gemini/argon` provenance in `src/audit/audit.ts` and `src/telemetry/detector.ts`.
-  - Synchronized `1.7.0` across all 7 version surfaces, `docs/TELEMETRY_PRIVACY.md`, `site/index.html`, and `site/llms.txt`.
+  - Synchronized `1.7.0` across all 7 version surfaces, `docs/TELEMETRY_PRIVACY.md`, `site/index.html`, and `site/llms.txt`, and upgraded `.github/workflows/release.yml` with `workflow_dispatch` and independent 3-channel fail-closed HTTP `200`/`404` probes (`tag_exists`, `npm_exists`, `pypi_exists` + `skip-existing: true`).
 
 ### Security
 - **Review-Gate, Injection & Base-Anchor Hardening (`#115` PR `#118`, `#125` PR `#126`):**
-  - Closed unnamed orchestrator self-approval bypass (`gemini/unresolved`) across commit/review/merge/audit gates.
+  - Closed unnamed orchestrator and ModelCanon `v0.4.0` `G5` anti-spoofing bypasses: bare multi-vendor harnesses (`Cursor`, `VS Code`, `Windsurf`, `Zed`, `Codex`, `Copilot`, `Aider`, `Roo`) are rejected as placeholders, and bare vendor/client identities (`Claude`, `Claude Code`, `OpenAI (codex)`, `DeepSeek (VS Code)`, `gemini/unresolved`) normalize to `<vendor>/unresolved` with symmetric separation blocks across commit, review, audit, and merge gates.
   - Enforced strict Git/CLI reference validation (`validateGitReference`, `rejectNotesReference`, `validatePrRef`), newline/control-character rejection on PR trailers (`merge.ts`), terminal escape sequence sanitization (`banner.ts`), and monotonic `baseSha`-anchored policy and `sshsig` verification.
   - **TDQS Grade A intact:** `0` modifications to `src/mcp/tools.ts`; `"lognexusPolicy.minCriticalVersion": "0.0.0"` and `Policy Version: 2.0.0` preserved.
 

@@ -242,6 +242,7 @@ State Subcommands:
   lognexus state [show]             Display current active issue and task state
   lognexus state sync               Sync state from current Git branch & GitHub
   lognexus state set-task <id> [t]  Set active subtask (e.g. lognexus state set-task T1 "Add schema")
+                                    [--id <id>] [--title "<t>"]
                                     [--assignee "<identity>"] [--tier <tier-1|tier-2|tier-3>]
                                     [--isolation <subagent|swarm|worktree|branch|shared>]
                                     [--swarm-workers <n>] [--swarm-posts <n>]
@@ -298,6 +299,7 @@ Context Handoff:
   lognexus handoff                  Write .lognexus/handoff.md and print the cycle handoff
     --json                          Emit the ContextHandoff JSON (no banner)
     --prompt                        Render the compact dispatch prompt for the next agent
+    --defer-commit                  Require --prompt: defer git commit to the Tier-1 orchestrator
     --review                        Render the Cross-Vendor / Independent Review prompt
     --pr <num>                      Pull request number to embed in --review output
     --reviewer <id>                 Reviewer identity to embed in --review output
@@ -589,7 +591,7 @@ export async function handleState(args: string[], targetDir: string = process.cw
     }
 
     case "set-task": {
-      if (!args[1]) {
+      if (args.length < 2) {
         console.error(
           "Error: Subtask ID is required (e.g. lognexus state set-task T1 'Add schema')\n",
         );
@@ -910,6 +912,7 @@ async function handleNote(args: string[]): Promise<number> {
 async function handleHandoff(args: string[]) {
   let asJson = false;
   let asPrompt = false;
+  let deferCommit = false;
   let asReview = false;
   let asShow = false;
   let prNumber: number | undefined;
@@ -923,6 +926,8 @@ async function handleHandoff(args: string[]) {
       asJson = true;
     } else if (arg === "--prompt" || arg === "--compact-prompt") {
       asPrompt = true;
+    } else if (arg === "--defer-commit") {
+      deferCommit = true;
     } else if (arg === "--review") {
       asReview = true;
     } else if (arg === "--show") {
@@ -968,6 +973,11 @@ async function handleHandoff(args: string[]) {
     }
   }
 
+  if (deferCommit && !asPrompt) {
+    console.error("--defer-commit requires --prompt.\n");
+    process.exit(1);
+  }
+
   if (asReview && (asPrompt || asJson || asShow || focus !== undefined)) {
     console.error("Cannot combine --review with --prompt, --json, --show, or --focus.\n");
     process.exit(1);
@@ -1009,7 +1019,7 @@ async function handleHandoff(args: string[]) {
 
   if (asPrompt) {
     const handoff = writeContextHandoffFile(process.cwd(), { scope, focus });
-    console.log(renderCompactDispatchPrompt(handoff));
+    console.log(renderCompactDispatchPrompt(handoff, { deferCommit }));
     return;
   }
 
@@ -1512,6 +1522,7 @@ const VALUE_TAKING_FLAGS = new Set([
   "--file",
   "--author",
   "--reviewer",
+  "--id",
   "--title",
   "--allowed",
   "--forbidden",

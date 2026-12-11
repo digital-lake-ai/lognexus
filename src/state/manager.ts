@@ -562,6 +562,8 @@ function parseNonNegativeInt(raw: string, flag: string): number {
 
 export function parseSetTaskArgs(args: string[]): ParsedSetTaskArgs {
   const positional: string[] = [];
+  let flagTaskId: string | undefined;
+  let flagTitle: string | undefined;
   let tier: ActiveIssueState["tier"] | undefined;
   let allowedFiles: string[] | undefined;
   let forbiddenFiles: string[] | undefined;
@@ -578,8 +580,34 @@ export function parseSetTaskArgs(args: string[]): ParsedSetTaskArgs {
       positional.push(arg);
       continue;
     }
+    if (arg.startsWith("--id=")) {
+      const val = arg.slice("--id=".length).trim();
+      if (!val || val.startsWith("--")) {
+        throw new Error("Missing value for --id.");
+      }
+      flagTaskId = val;
+      continue;
+    }
+    if (arg.startsWith("--title=")) {
+      const val = arg.slice("--title=".length).trim();
+      if (!val || val.startsWith("--")) {
+        throw new Error("Missing value for --title.");
+      }
+      flagTitle = val;
+      continue;
+    }
 
     switch (arg) {
+      case "--id": {
+        flagTaskId = readFlagValue(args, index, arg).trim();
+        index += 1;
+        break;
+      }
+      case "--title": {
+        flagTitle = readFlagValue(args, index, arg).trim();
+        index += 1;
+        break;
+      }
       case "--tier": {
         const value = readFlagValue(args, index, arg);
         if (!(TIERS as string[]).includes(value)) {
@@ -653,7 +681,28 @@ export function parseSetTaskArgs(args: string[]): ParsedSetTaskArgs {
     }
   }
 
-  const [taskId, ...titleTokens] = positional;
+  let taskId: string | undefined;
+  let title: string;
+  if (flagTaskId !== undefined) {
+    taskId = flagTaskId;
+    if (flagTitle !== undefined) {
+      if (positional.length > 0) {
+        throw new Error(
+          `Unexpected positional arguments with --id and --title: '${positional.join(" ")}'.`,
+        );
+      }
+      title = flagTitle;
+    } else {
+      title = positional.join(" ");
+    }
+  } else {
+    const [posId, ...titleTokens] = positional;
+    taskId = posId;
+    if (flagTitle !== undefined && titleTokens.length > 0) {
+      throw new Error(`Cannot combine --title with positional title '${titleTokens.join(" ")}'.`);
+    }
+    title = flagTitle ?? titleTokens.join(" ");
+  }
   if (!taskId) {
     throw new Error("Subtask ID is required (e.g. lognexus state set-task T1 'Add schema').");
   }
@@ -684,7 +733,7 @@ export function parseSetTaskArgs(args: string[]): ParsedSetTaskArgs {
 
   return {
     taskId,
-    title: titleTokens.join(" "),
+    title,
     contract,
     tier,
   };

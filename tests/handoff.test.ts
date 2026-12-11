@@ -459,6 +459,9 @@ describe("Context Handoff Generator", () => {
           "pyproject.toml",
           "server.json",
           ".claude-plugin/plugin.json",
+          "seed.json",
+          "modelcanon-seed.json",
+          "python/lognexus_mcp/__init__.py",
           "src/cli.ts",
         ],
         decisionBudget: "none",
@@ -467,6 +470,35 @@ describe("Context Handoff Generator", () => {
     );
     expect(evaluateContextBudget(tempDir).fileCount).toBe(1);
   }, 120_000);
+
+  it("supports conditional fetch guard (L2) and --defer-commit mode (L3) in renderCompactDispatchPrompt", () => {
+    setSubtask(
+      "T3",
+      "Build live seed",
+      {
+        allowedFiles: ["src/seed.ts"],
+        forbiddenFiles: ["src/mcp/tools.ts"],
+        decisionBudget: "narrow",
+        assignee: "google/gemini-4-hydrogen-high (antigravity)",
+      },
+      tempDir,
+    );
+    const handoff = generateContextHandoff(tempDir);
+
+    const standardPrompt = renderCompactDispatchPrompt(handoff);
+    expect(standardPrompt).not.toContain("fetch()");
+    expect(standardPrompt).toContain(
+      'Sign every commit with `--author "google/gemini-4-hydrogen-high (antigravity)"`',
+    );
+
+    const offlinePrompt = renderCompactDispatchPrompt(handoff, { offline: true });
+    expect(offlinePrompt).toContain("0 `fetch()` calls");
+
+    const deferredPrompt = renderCompactDispatchPrompt(handoff, { deferCommit: true });
+    expect(deferredPrompt).toContain("Defer commit (`--defer-commit`)");
+    expect(deferredPrompt).toContain("Do NOT run `git commit`");
+    expect(deferredPrompt).not.toContain("fetch()");
+  });
 
   it("exposes the deprecated legacy identity constants for backwards compatibility", () => {
     expect(CO_ARCHITECT_IDENTITY).toBe("Gemini 4 Carbon");

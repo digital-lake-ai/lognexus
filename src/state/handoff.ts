@@ -330,6 +330,14 @@ export const DECLARATIVE_RELEASE_MANIFESTS = new Set([
   "server.json",
   "tauri.conf.json",
   "dockerfile",
+  "seed.json",
+  "gemini-extension.json",
+  "manifest.json",
+  "jsr.json",
+  "deno.json",
+  "__init__.py",
+  "version.ts",
+  "version.py",
 ]);
 
 export function evaluateContextBudget(
@@ -358,8 +366,10 @@ export function evaluateContextBudget(
     }
     if (exemptReleaseManifests) {
       const normalized = file.replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase();
+      const base = basename(normalized);
       if (
-        DECLARATIVE_RELEASE_MANIFESTS.has(basename(normalized)) ||
+        DECLARATIVE_RELEASE_MANIFESTS.has(base) ||
+        base.endsWith("-seed.json") ||
         normalized === ".claude-plugin/plugin.json"
       ) {
         return false;
@@ -605,7 +615,10 @@ export function renderContextHandoff(handoff: ContextHandoff): string {
  * Renders the short dispatch block an orchestrator pastes to the implementer, so the
  * full specification stays in the plan file instead of being inlined into the chat.
  */
-export function renderCompactDispatchPrompt(handoff: ContextHandoff): string {
+export function renderCompactDispatchPrompt(
+  handoff: ContextHandoff,
+  options?: { deferCommit?: boolean; offline?: boolean },
+): string {
   const issueTag = handoff.issue ? `Issue #${handoff.issue.id}` : "active issue";
   const branch = handoff.issue?.branch ?? "current scoped branch";
   const planRef = handoff.planFile ?? ".lognexus/handoff.md";
@@ -626,13 +639,23 @@ export function renderCompactDispatchPrompt(handoff: ContextHandoff): string {
   const forbidden = handoff.contract?.forbiddenFiles ?? [];
   const forbiddenGuard =
     forbidden.length > 0 ? `0 changes in ${forbidden.map((f) => `\`${f}\``).join(", ")}, ` : "";
+  const commitInstruction = options?.deferCommit
+    ? "2. Defer commit (`--defer-commit`): modify only `allowedFiles` and run verification commands; leave working-tree edits uncommitted for the Tier-1 orchestrator to audit `git diff` and commit."
+    : `2. Sign every commit with \`--author "${author}"\`${authorHint} and \`--finish-task\`.`;
+  const guardLine =
+    options?.offline === true
+      ? `3. Governance guards: ${forbiddenGuard}0 \`fetch()\` calls, and strict \`{ shell: false }\`.`
+      : `3. Governance guards: ${forbiddenGuard}strict \`{ shell: false }\` subprocess execution, and zero out-of-contract file edits.`;
+  const closingInstruction = options?.deferCommit
+    ? "5. Do NOT run `git commit`, do NOT write `Reviewed-by:` trailers, do NOT run `git push`, and do NOT open a PR. Run verification commands when done."
+    : "5. Do NOT write `Reviewed-by:` trailers, do NOT run `git push`, and do NOT open a PR. Run `npm test && npm run build && npx lognexus audit main` when done.";
   return [
     `Execute ${issueTag} (${taskRef}) on branch \`${branch}\`.`,
     `1. Read ${formattedTargets} first (do not inline specs in chat).`,
-    `2. Sign every commit with \`--author "${author}"\`${authorHint} and \`--finish-task\`.`,
-    `3. Governance guards: ${forbiddenGuard}0 \`fetch()\` calls, and strict \`{ shell: false }\`.`,
+    commitInstruction,
+    guardLine,
     `4. Assistant vs. Contract boundary: operate freely with your native IDE/assistant capabilities during conversation and exploration, but once executing the active subtask contract, strictly obey LogNexus contract governance (\`allowedFiles\`, \`forbiddenFiles\`, \`decisionBudget\`, and verification).`,
-    `5. Do NOT write \`Reviewed-by:\` trailers, do NOT run \`git push\`, and do NOT open a PR. Run \`npm test && npm run build && npx lognexus audit main\` when done.`,
+    closingInstruction,
   ].join("\n");
 }
 

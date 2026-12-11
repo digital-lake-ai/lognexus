@@ -27,6 +27,7 @@ import {
   resolveScope,
   SYSTEM_PROTECTED_PATTERNS,
 } from "./state/split-scope.js";
+import { maybePromptGitHubStar } from "./ui/star-prompt.js";
 import { isAgentOrNonInteractive, SplitScopeError } from "./utils/ntfs-io.js";
 
 interface ParsedFlags {
@@ -230,6 +231,20 @@ export async function handleSealCli(
           `[WARN] Dirty worktree retained (${wt.worktreePath}); inspect changes before removing.`,
         );
       }
+    }
+  }
+  if (result.merged) {
+    try {
+      await maybePromptGitHubStar({
+        cwd: process.cwd(),
+        baseRef: result.baseBranch,
+        tipSha: result.tipSha,
+        branch: result.branch,
+        scopeKey: result.scopeKey,
+        env: effectiveEnv,
+      });
+    } catch {
+      // Non-invasive star prompt must never fail a completed seal.
     }
   }
   return 0;

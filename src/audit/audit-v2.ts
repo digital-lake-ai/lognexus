@@ -399,7 +399,7 @@ export async function runAuditV2(params: AuditV2Params = {}): Promise<AuditV2Res
       if (
         commit.authors.length !== 1 ||
         isInvalidPlaceholderIdentity(commit.authors[0]) ||
-        parseIdentity(commit.authors[0] ?? null)?.family === "gemini/unresolved"
+        parseIdentity(commit.authors[0] ?? null)?.family.endsWith("/unresolved")
       ) {
         inv3Details.push(
           `Commit ${commit.sha.slice(0, 7)} must have exactly 1 valid Authored-by trailer.`,

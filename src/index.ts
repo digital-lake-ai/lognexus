@@ -342,6 +342,24 @@ export {
   sanitizeTerminalText,
 } from "./ui/banner.js";
 export {
+  type CleanCycleEvaluation,
+  evaluateCleanCycleForStar,
+  LOGNEXUS_GITHUB_URL,
+  type MaybePromptGitHubStarParams,
+  type MaybePromptGitHubStarResult,
+  maybePromptGitHubStar,
+  readUserPrefs,
+  resolveUserPrefsPath,
+  STAR_MAX_PROMPTS,
+  STAR_PROMPT_TIMEOUT_MS,
+  STAR_SNOOZE_CLEAN_CYCLES,
+  STAR_SNOOZE_COOLDOWN_MS,
+  type StarPromptAction,
+  type StarPromptPrefs,
+  type StarPromptStatus,
+  type UserPrefsV1,
+} from "./ui/star-prompt.js";
+export {
   acceptTerms,
   checkUpdateGate,
   compareVersions,

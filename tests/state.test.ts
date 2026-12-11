@@ -460,6 +460,32 @@ describe("parseSetTaskArgs", () => {
     );
     expect(() => parseSetTaskArgs(["T1", "--swarm-posts"])).toThrow(/Missing value/);
   });
+
+  it("accepts --id and --title flag aliases (space and =) in parseSetTaskArgs (L4a)", () => {
+    const spaceForm = parseSetTaskArgs([
+      "--id",
+      "T4",
+      "--title",
+      "Sync release manifests",
+      "--tier",
+      "tier-2",
+      "--budget",
+      "none",
+    ]);
+    expect(spaceForm.taskId).toBe("T4");
+    expect(spaceForm.title).toBe("Sync release manifests");
+    expect(spaceForm.tier).toBe("tier-2");
+    expect(spaceForm.contract?.decisionBudget).toBe("none");
+
+    const eqForm = parseSetTaskArgs(["--id=T5", "--title=Verify seed"]);
+    expect(eqForm.taskId).toBe("T5");
+    expect(eqForm.title).toBe("Verify seed");
+
+    expect(() => parseSetTaskArgs(["--id", "T4", "Title word", "--title", "Other"])).toThrow(
+      /Unexpected positional/,
+    );
+    expect(() => parseSetTaskArgs(["T4", "Word", "--title", "Other"])).toThrow(/Cannot combine/);
+  });
 });
 
 describe("syncStateFromGit — cross-issue reset", () => {

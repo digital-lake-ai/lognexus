@@ -64,36 +64,37 @@ afterEach(async () => {
   }
 });
 
+async function setupCliV17Repo() {
+  const root = await makeTempDir("lognexus-cli-v17-");
+  const origin = path.join(root, "origin.git");
+  const repo = path.join(root, "repo");
+  git(["init", "--bare", origin], root);
+  await fsp.mkdir(path.join(repo, ".lognexus"), { recursive: true });
+  git(["init", "-b", "main"], repo);
+  git(["config", "user.name", "Cli Tester"], repo);
+  git(["config", "user.email", "tester@example.com"], repo);
+  git(["config", "commit.gpgsign", "false"], repo);
+  git(["remote", "add", "origin", origin], repo);
+  await fsp.writeFile(
+    path.join(repo, ".lognexus", "routing.md"),
+    "routing: auto\nreview_gate: intra-fleet\n",
+    "utf8",
+  );
+  await fsp.writeFile(path.join(repo, "README.md"), "# Seed\n", "utf8");
+  git(["add", "-A"], repo);
+  git(["commit", "-m", "chore(#0/T0): seed base"], repo);
+  git(["push", "-u", "origin", "main"], repo);
+  const baseSha = git(["rev-parse", "HEAD"], repo);
+
+  const branch = "issue/127-cli-test";
+  git(["checkout", "-b", branch, baseSha], repo);
+  return { root, repo, baseSha, branch };
+}
+
 describe("LogNexus v1.7.0 CLI surface (src/cli.ts + src/cli-v17.ts)", () => {
-  it("supports scope init/list/status/gc, handoff --focus/--show, review prepare/show/status, audit v2 & check-protected ^1/^2, and seal --dry-run", async () => {
-    const root = await makeTempDir("lognexus-cli-v17-");
-    const origin = path.join(root, "origin.git");
-    const repo = path.join(root, "repo");
-    git(["init", "--bare", origin], root);
-    await fsp.mkdir(path.join(repo, ".lognexus"), { recursive: true });
-    git(["init", "-b", "main"], repo);
-    git(["config", "user.name", "Cli Tester"], repo);
-    git(["config", "user.email", "tester@example.com"], repo);
-    git(["config", "commit.gpgsign", "false"], repo);
-    git(["remote", "add", "origin", origin], repo);
-    await fsp.writeFile(
-      path.join(repo, ".lognexus", "routing.md"),
-      "routing: auto\nreview_gate: intra-fleet\n",
-      "utf8",
-    );
-    await fsp.writeFile(path.join(repo, "README.md"), "# Seed\n", "utf8");
-    git(["add", "-A"], repo);
-    git(["commit", "-m", "chore(#0/T0): seed base"], repo);
-    git(["push", "-u", "origin", "main"], repo);
-    const baseSha = git(["rev-parse", "HEAD"], repo);
-
-    const branch = "issue/127-cli-test";
-    git(["checkout", "-b", branch, baseSha], repo);
-
+  it("supports scope init/list/status, handoff --focus/--show/--scope, handleStatus(targetDir), and ReviewGateMode exports", async () => {
+    const { root, repo, branch } = await setupCliV17Repo();
     const prevCwd = process.cwd();
-    const savedEnv = { ...process.env };
-    const prevTty = process.stdin.isTTY;
-
     const logs: string[] = [];
     const errs: string[] = [];
     vi.spyOn(console, "log").mockImplementation((...parts: unknown[]) => {
@@ -118,7 +119,6 @@ describe("LogNexus v1.7.0 CLI surface (src/cli.ts + src/cli-v17.ts)", () => {
         ]),
       ).toBe(0);
 
-      // Register task + commit with Planned-by / Authored-by
       expect(
         await main([
           "state",
@@ -174,14 +174,66 @@ describe("LogNexus v1.7.0 CLI surface (src/cli.ts + src/cli-v17.ts)", () => {
       logs.length = 0;
       expect(await handleStatus(repo, ["--json"])).toBe(0);
       expect(JSON.parse(logs.join("\n")).kind).toBe("UNSCOPED");
-      process.chdir(repo);
-      git(["checkout", branch], repo);
 
       // Exported ReviewGateMode keeps "auto" while EnforcedReviewGateMode narrows enforced modes
       const configuredGateMode: ReviewGateMode = "auto";
       const enforcedGateMode: EnforcedReviewGateMode = "intra-fleet";
       expect(configuredGateMode).toBe("auto");
       expect(enforcedGateMode).toBe("intra-fleet");
+    } finally {
+      process.chdir(prevCwd);
+    }
+  }, 180_000);
+
+  it("supports review prepare/show/status, seal --dry-run, audit ^1/^2, check-protected ^1/^2, gc, and detached HEAD exit 2", async () => {
+    const { repo, baseSha, branch } = await setupCliV17Repo();
+    const prevCwd = process.cwd();
+    const savedEnv = { ...process.env };
+    const prevTty = process.stdin.isTTY;
+
+    const logs: string[] = [];
+    const errs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((...parts: unknown[]) => {
+      logs.push(parts.map(String).join(" "));
+    });
+    vi.spyOn(console, "error").mockImplementation((...parts: unknown[]) => {
+      errs.push(parts.map(String).join(" "));
+    });
+
+    try {
+      process.chdir(repo);
+      expect(
+        await main([
+          "scope",
+          "init",
+          "--branch",
+          branch,
+          "--linked-issue",
+          "127",
+          "--planned-by",
+          "google/gemini-4-carbon-high (antigravity)",
+        ]),
+      ).toBe(0);
+      expect(
+        await main([
+          "state",
+          "set-task",
+          "T1",
+          "Add CLI test target",
+          "--allowed",
+          "src/target.ts",
+          "--tier",
+          "tier-2",
+        ]),
+      ).toBe(0);
+      await fsp.mkdir(path.join(repo, "src"), { recursive: true });
+      await fsp.writeFile(path.join(repo, "src", "target.ts"), "export const x = 1;\n", "utf8");
+      execSync(
+        'git add src/target.ts && git commit -m "feat(#127/T1): add target" -m "Planned-by: google/gemini-4-carbon-high (antigravity)" -m "Authored-by: google/gemini-4-hydrogen-high (antigravity)"',
+        { cwd: repo, stdio: "ignore" },
+      );
+      git(["push", "-u", "origin", branch], repo);
+      const tipSha = git(["rev-parse", "HEAD"], repo);
 
       logs.length = 0;
       expect(
@@ -307,7 +359,7 @@ describe("LogNexus v1.7.0 CLI surface (src/cli.ts + src/cli-v17.ts)", () => {
       }
       process.chdir(prevCwd);
     }
-  }, 120_000);
+  }, 180_000);
 
   it("enforces R2-m1 NOTES_LEGACY_MULTILINE on note sync and normalizes with --normalize", async () => {
     const repo = await makeTempDir("lognexus-note-sync-cli-");
@@ -347,5 +399,5 @@ describe("LogNexus v1.7.0 CLI surface (src/cli.ts + src/cli-v17.ts)", () => {
     } finally {
       process.chdir(prevCwd);
     }
-  }, 120_000);
+  }, 180_000);
 });
