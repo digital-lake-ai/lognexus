@@ -1,10 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { checkReviewGate, extractTrailers } from "../audit/audit.js";
-import { getCliVersion } from "../cli.js";
 import { validateGitReference } from "../git/safe.js";
 import { resolveRoutingProfile } from "../routing/profile.js";
 import { loadState } from "../state/manager.js";
 import type { LognexusState } from "../state/schema.js";
+import { getCliVersion } from "../version.js";
 import { canonicalizeJson } from "./ndjson-notes.js";
 import { attachNote, type NoteOptions } from "./notes.js";
 

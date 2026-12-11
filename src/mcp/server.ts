@@ -1,5 +1,5 @@
 import { createInterface } from "node:readline";
-import { getCliVersion } from "../cli.js";
+import { getCliVersion } from "../version.js";
 import { getMcpPrompt, listMcpPrompts, McpPromptError, type PromptResult } from "./prompts.js";
 import { listMcpResources, McpResourceError, readMcpResource } from "./resources.js";
 import {

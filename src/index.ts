@@ -76,17 +76,13 @@ export {
   validateAuditorAnchor,
 } from "./ci/workflow-template.js";
 export {
-  getCliVersion,
-  isDirectCliExecution,
-  type ParsedCommitArgs,
-  parseCommitArgs,
-} from "./cli.js";
-export {
   type CommitOptions,
   type CommitResult,
   executeAtomicCommit,
   executeScopedCommit,
   inferDefaultTier,
+  type ParsedCommitArgs,
+  parseCommitArgs,
   type ScopedCommitParams,
   type ScopedCommitResult,
   type ScopedCommitTier,
@@ -392,3 +388,7 @@ export {
   withScopeLock,
   withScopeLockSync,
 } from "./utils/ntfs-io.js";
+export {
+  getCliVersion,
+  isDirectCliExecution,
+} from "./version.js";
