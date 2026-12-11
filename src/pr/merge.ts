@@ -255,7 +255,7 @@ export async function buildPrMergeTrailersBody(
         );
       }
       const parsedRev = parseIdentity(trimmed);
-      if (!parsedRev || parsedRev.family === "gemini/unresolved") {
+      if (!parsedRev || parsedRev.family.endsWith("/unresolved")) {
         throw new SplitScopeError(
           "REVIEW_GATE_VIOLATION",
           `Ambiguous reviewer identity "${trimmed}" does not name a distinct model.`,

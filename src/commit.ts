@@ -78,6 +78,8 @@ export interface CommitOptions {
   scope?: string;
   finishTask?: boolean;
   targetDir?: string;
+  /** Alias for `targetDir` when callers pass working directory as `cwd`. */
+  cwd?: string;
   allowEmpty?: boolean;
   /** Explicit routing tier override; defaults to the tier inferred from the author. */
   tier?: AuthorTier;
@@ -310,7 +312,7 @@ function listStagedFiles(cwd: string): string[] {
 }
 
 export function executeAtomicCommit(options: CommitOptions): CommitResult {
-  const cwd = options.targetDir ?? process.cwd();
+  const cwd = options.targetDir ?? options.cwd ?? process.cwd();
   const trimmedMessage = options.message?.trim();
 
   if (!trimmedMessage) {
@@ -357,7 +359,7 @@ export function executeAtomicCommit(options: CommitOptions): CommitResult {
   if (
     explicitAuthor &&
     (isInvalidPlaceholderIdentity(explicitAuthor) ||
-      parseIdentity(explicitAuthor)?.family === "gemini/unresolved")
+      parseIdentity(explicitAuthor)?.family.endsWith("/unresolved"))
   ) {
     recordReviewGateBlock(cwd);
     throw new Error(
@@ -381,7 +383,7 @@ export function executeAtomicCommit(options: CommitOptions): CommitResult {
 
   if (
     isInvalidPlaceholderIdentity(author) ||
-    parseIdentity(author)?.family === "gemini/unresolved"
+    parseIdentity(author)?.family.endsWith("/unresolved")
   ) {
     recordReviewGateBlock(cwd);
     throw new Error(
@@ -394,7 +396,7 @@ export function executeAtomicCommit(options: CommitOptions): CommitResult {
     explicitPlannedBy &&
     (isInvalidPlaceholderIdentity(explicitPlannedBy) ||
       isInvalidScopePlaceholder(explicitPlannedBy) ||
-      parseIdentity(explicitPlannedBy)?.family === "gemini/unresolved")
+      parseIdentity(explicitPlannedBy)?.family.endsWith("/unresolved"))
   ) {
     recordReviewGateBlock(cwd);
     throw new SplitScopeError(
@@ -410,7 +412,7 @@ export function executeAtomicCommit(options: CommitOptions): CommitResult {
       `Invalid placeholder identity for reviewer: '${reviewer}'. Specify your exact runtime model identity (e.g. 'anthropic/claude-opus-5-5 (claude-code)').`,
     );
   }
-  if (reviewer && parseIdentity(reviewer)?.family === "gemini/unresolved") {
+  if (reviewer && parseIdentity(reviewer)?.family.endsWith("/unresolved")) {
     recordReviewGateBlock(cwd);
     throw new Error(
       `Ambiguous identity for reviewer: '${reviewer}'. Specify your exact canonical model identity.`,
@@ -526,7 +528,7 @@ export function executeAtomicCommit(options: CommitOptions): CommitResult {
     if (
       isInvalidPlaceholderIdentity(plannedVal) ||
       isInvalidScopePlaceholder(plannedVal) ||
-      parseIdentity(plannedVal)?.family === "gemini/unresolved"
+      parseIdentity(plannedVal)?.family.endsWith("/unresolved")
     ) {
       recordReviewGateBlock(cwd);
       throw new SplitScopeError(
@@ -737,7 +739,7 @@ function buildFinalScopedCommitMessage(
       isInvalidPlaceholderIdentity(existingVal) ||
       isInvalidScopePlaceholder(existingVal) ||
       !hasValidAuthorFormat(existingVal) ||
-      parseIdentity(existingVal)?.family === "gemini/unresolved"
+      parseIdentity(existingVal)?.family.endsWith("/unresolved")
     ) {
       throw new SplitScopeError(
         "REVIEW_GATE_VIOLATION",
@@ -759,7 +761,7 @@ function buildFinalScopedCommitMessage(
     if (
       isInvalidPlaceholderIdentity(plannedVal) ||
       isInvalidScopePlaceholder(plannedVal) ||
-      parseIdentity(plannedVal)?.family === "gemini/unresolved"
+      parseIdentity(plannedVal)?.family.endsWith("/unresolved")
     ) {
       throw new SplitScopeError(
         "REVIEW_GATE_VIOLATION",
@@ -881,7 +883,7 @@ export async function executeScopedCommit(params: ScopedCommitParams): Promise<S
     isInvalidPlaceholderIdentity(trimmedAuthor) ||
     isInvalidScopePlaceholder(trimmedAuthor) ||
     !hasValidAuthorFormat(trimmedAuthor) ||
-    parseIdentity(trimmedAuthor)?.family === "gemini/unresolved"
+    parseIdentity(trimmedAuthor)?.family.endsWith("/unresolved")
   ) {
     throw new SplitScopeError(
       "REVIEW_GATE_VIOLATION",
@@ -893,7 +895,7 @@ export async function executeScopedCommit(params: ScopedCommitParams): Promise<S
     params.plannedBy !== undefined &&
     (isInvalidPlaceholderIdentity(params.plannedBy) ||
       isInvalidScopePlaceholder(params.plannedBy) ||
-      parseIdentity(params.plannedBy)?.family === "gemini/unresolved")
+      parseIdentity(params.plannedBy)?.family.endsWith("/unresolved"))
   ) {
     throw new SplitScopeError(
       "REVIEW_GATE_VIOLATION",
@@ -906,7 +908,7 @@ export async function executeScopedCommit(params: ScopedCommitParams): Promise<S
     effectivePlannedBy &&
     (isInvalidPlaceholderIdentity(effectivePlannedBy) ||
       isInvalidScopePlaceholder(effectivePlannedBy) ||
-      parseIdentity(effectivePlannedBy)?.family === "gemini/unresolved")
+      parseIdentity(effectivePlannedBy)?.family.endsWith("/unresolved"))
   ) {
     throw new SplitScopeError(
       "REVIEW_GATE_VIOLATION",

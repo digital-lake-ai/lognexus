@@ -306,7 +306,7 @@ export function assertCleanCommitMetadata(commit: ParsedCommitMeta): string {
   const author = commit.authors[0] as string;
   if (
     isInvalidPlaceholderIdentity(author) ||
-    parseIdentity(author)?.family === "gemini/unresolved"
+    parseIdentity(author)?.family.endsWith("/unresolved")
   ) {
     throw new SplitScopeError(
       "REVIEW_GATE_VIOLATION",
@@ -354,7 +354,7 @@ export async function prepareTaskReview(params: {
   );
   const ws = resolved.workspace;
   const reviewerId = parseAgentIdentity(params.reviewer);
-  if (reviewerId.family === "gemini/unresolved") {
+  if (reviewerId.family.endsWith("/unresolved")) {
     throw new SplitScopeError(
       "REVIEW_GATE_VIOLATION",
       `Ambiguous reviewer identity "${params.reviewer}" does not name a distinct runtime model.`,
@@ -519,7 +519,7 @@ function revalidatePendingAgainstGit(
     );
   }
   const reviewerParsed = parseAgentIdentity(pending.reviewer);
-  if (reviewerParsed.family === "gemini/unresolved") {
+  if (reviewerParsed.family.endsWith("/unresolved")) {
     throw new SplitScopeError(
       "REVIEW_GATE_VIOLATION",
       `Ambiguous reviewer identity "${pending.reviewer}" does not name a distinct runtime model.`,
@@ -600,7 +600,7 @@ function revalidatePendingAgainstGit(
   for (const meta of expectedCommits) {
     const authorRaw = assertCleanCommitMetadata(meta);
     const authorParsed = parseAgentIdentity(authorRaw);
-    if (authorParsed.family === "gemini/unresolved") {
+    if (authorParsed.family.endsWith("/unresolved")) {
       throw new SplitScopeError(
         "REVIEW_GATE_VIOLATION",
         `Ambiguous Authored-by identity "${authorRaw}" in "${meta.sha.slice(0, 7)}".`,
@@ -1015,7 +1015,7 @@ export async function verifyBranchReviews(params: {
       let allSeparated = true;
       try {
         const reviewerParsed = parseAgentIdentity(att.reviewer);
-        if (reviewerParsed.family === "gemini/unresolved") {
+        if (reviewerParsed.family.endsWith("/unresolved")) {
           errors.push(
             `Ambiguous reviewer identity "${att.reviewer}" on ${commit.sha.slice(0, 7)}.`,
           );

@@ -238,6 +238,38 @@ const UNRESOLVED_MODIFIER_TOKENS = new Set([
   "codex",
 ]);
 
+const MULTI_VENDOR_HARNESS_TOKENS = new Set([
+  "cursor",
+  "windsurf",
+  "zed",
+  "codex",
+  "copilot",
+  "vscode",
+  "vs",
+  "aider",
+  "roo",
+]);
+
+const MODEL_NAME_PRESERVED_MODIFIERS = new Set(["max", "thinking", "reasoning"]);
+const NON_NUMERIC_UNRESOLVED_MODIFIERS = new Set(
+  Array.from(UNRESOLVED_MODIFIER_TOKENS).filter(
+    (token) => !/^\d+(?:\.\d+)?$/.test(token) && !MODEL_NAME_PRESERVED_MODIFIERS.has(token),
+  ),
+);
+
+const NON_GEMINI_VENDOR_GROUPS: ReadonlyArray<{
+  provider: string;
+  vendorTokens: ReadonlySet<string>;
+}> = [
+  { provider: "claude", vendorTokens: new Set(["claude", "anthropic"]) },
+  { provider: "openai", vendorTokens: new Set(["openai", "chatgpt"]) },
+  { provider: "deepseek", vendorTokens: new Set(["deepseek"]) },
+  { provider: "qwen", vendorTokens: new Set(["qwen", "alibaba", "dashscope"]) },
+  { provider: "kimi", vendorTokens: new Set(["kimi", "moonshot"]) },
+  { provider: "xai", vendorTokens: new Set(["xai"]) },
+  { provider: "zai", vendorTokens: new Set(["zai"]) },
+];
+
 function isAsciiDigit(code: number): boolean {
   return code >= 48 && code <= 57;
 }
@@ -320,7 +352,12 @@ export function isInvalidPlaceholderIdentity(raw?: string | null): boolean {
   }
 
   const tokens = tokenizeIdentityAlphaNum(raw);
-  return tokens.length > 0 && tokens.every((token) => ROLE_CLIENT_TOKENS.has(token));
+  if (tokens.length === 0) return false;
+  if (tokens.every((token) => ROLE_CLIENT_TOKENS.has(token))) return true;
+  return (
+    tokens.some((token) => MULTI_VENDOR_HARNESS_TOKENS.has(token)) &&
+    tokens.every((token) => MULTI_VENDOR_HARNESS_TOKENS.has(token) || ROLE_CLIENT_TOKENS.has(token))
+  );
 }
 
 /**
@@ -600,8 +637,13 @@ function resolveAmbiguousCollision(
   secondRaw: string,
   secondFamily: string,
 ): readonly [string, string, string] | null {
+  let unresolvedMatch = false;
+  if (firstFamily.endsWith("/unresolved")) {
+    const vendorPrefix = firstFamily.slice(0, -"/unresolved".length);
+    unresolvedMatch = secondFamily === firstFamily || secondFamily.startsWith(`${vendorPrefix}/`);
+  }
   const firstHitsSecond =
-    (firstFamily === "gemini/unresolved" && secondFamily.startsWith("gemini/")) ||
+    unresolvedMatch ||
     (firstFamily === "gemini/pro" &&
       (secondFamily === "gemini/pro" || TIER1_GEMINI_FAMILIES.has(secondFamily)));
   if (firstHitsSecond) {
@@ -631,6 +673,28 @@ function parseIdentityInternal(value: string | null, depth: number): Identity | 
     )
   ) {
     return { full: trimmedValue.toLowerCase(), family: "gemini/unresolved" };
+  }
+
+  if (tokens.length > 0) {
+    const matchedGroups = NON_GEMINI_VENDOR_GROUPS.filter((group) =>
+      tokens.some((token) => group.vendorTokens.has(token)),
+    );
+    if (matchedGroups.length === 1) {
+      const targetGroup = matchedGroups[0] as {
+        provider: string;
+        vendorTokens: ReadonlySet<string>;
+      };
+      if (
+        tokens.every(
+          (token) =>
+            targetGroup.vendorTokens.has(token) ||
+            ROLE_CLIENT_TOKENS.has(token) ||
+            NON_NUMERIC_UNRESOLVED_MODIFIERS.has(token),
+        )
+      ) {
+        return { full: trimmedValue.toLowerCase(), family: `${targetGroup.provider}/unresolved` };
+      }
+    }
   }
 
   const parenIdx = cleaned.indexOf("(");

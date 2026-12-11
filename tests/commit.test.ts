@@ -1148,4 +1148,41 @@ describe("Scoped Commit Engine (executeScopedCommit)", () => {
       }
     }
   });
+
+  it("supports cwd alias in executeAtomicCommit and blocks G5 bare vendors/harnesses", () => {
+    const dir = mkdtempSync(join(tmpdir(), "lognexus-cwd-alias-"));
+    try {
+      execSync("git init -b main", { cwd: dir, stdio: "ignore" });
+      execSync('git config user.name "Test Runner"', { cwd: dir, stdio: "ignore" });
+      execSync('git config user.email "test@example.com"', { cwd: dir, stdio: "ignore" });
+      execSync('git config commit.gpgsign "false"', { cwd: dir, stdio: "ignore" });
+      writeFileSync(join(dir, "seed.txt"), "seed\n", "utf8");
+      execSync("git add seed.txt", { cwd: dir, stdio: "ignore" });
+      execSync('git commit -m "chore: init"', { cwd: dir, stdio: "ignore" });
+      execSync("git checkout -b issue/129-cwd-alias", { cwd: dir, stdio: "ignore" });
+
+      writeFileSync(join(dir, "alias.ts"), "export const alias = true;\n", "utf8");
+      execSync("git add alias.ts", { cwd: dir, stdio: "ignore" });
+
+      const res = executeAtomicCommit({
+        cwd: dir,
+        message: "feat(#129/T1): commit via cwd alias",
+        author: "google/gemini-4-hydrogen-high (antigravity)",
+      });
+      expect(res.sha).toHaveLength(40);
+
+      for (const badId of ["Cursor", "VS Code", "Claude", "Claude Code", "OpenAI (codex)"]) {
+        expect(() =>
+          executeAtomicCommit({
+            cwd: dir,
+            message: "feat(#129/T1): reject bare identity",
+            author: badId,
+            allowEmpty: true,
+          }),
+        ).toThrow(/Invalid placeholder identity/);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

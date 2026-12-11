@@ -1683,7 +1683,7 @@ describe("Canonical family normalization for the flagship Gemini 4 identities", 
 
         expect(() =>
           executeAtomicCommit({
-            cwd: repoDir,
+            targetDir: repoDir,
             message: "fix(#115/T1): blocked commit",
             author: "Gemini 4 Carbon",
             reviewer: "antigravity orchestrator",
@@ -1730,6 +1730,44 @@ describe("Canonical family normalization for the flagship Gemini 4 identities", 
       expect(
         checkReviewGate("Gemini 4 Carbon", "Orchestrator (Neon)", "intra-fleet").violated,
       ).toBe(false);
+    });
+
+    it("enforces ModelCanon v0.4.0 G5 bare harness rejections and <vendor>/unresolved multi-vendor anti-spoofing", () => {
+      for (const bareHarness of [
+        "Cursor",
+        "VS Code",
+        "Windsurf",
+        "Zed",
+        "Codex",
+        "Copilot",
+        "Aider",
+        "Roo",
+        "Cursor Agent",
+        "Codex CLI",
+      ]) {
+        expect(isInvalidPlaceholderIdentity(bareHarness)).toBe(true);
+        expect(checkReviewGate("Claude Opus 5.5", bareHarness, "intra-fleet").violated).toBe(true);
+      }
+
+      const unresolvedVendors: ReadonlyArray<readonly [string, string, string]> = [
+        ["Claude", "claude/unresolved", "anthropic/claude-opus-5-5 (claude-desktop)"],
+        ["Claude Code", "claude/unresolved", "claude/sonnet-5-5 (claude-code)"],
+        ["Anthropic", "claude/unresolved", "claude/opus-5-5 (antigravity)"],
+        ["OpenAI (codex)", "openai/unresolved", "openai/gpt-6.2-astra (codex)"],
+        ["DeepSeek (VS Code)", "deepseek/unresolved", "deepseek/v4-pro (vscode)"],
+        ["Qwen", "qwen/unresolved", "qwen4-max (dashscope)"],
+      ];
+      for (const [bareVendor, expectedUnresolved, concretePeer] of unresolvedVendors) {
+        expect(isInvalidPlaceholderIdentity(bareVendor)).toBe(false);
+        expect(parseIdentity(bareVendor)?.family).toBe(expectedUnresolved);
+        expect(checkReviewGate(concretePeer, bareVendor, "intra-fleet").violated).toBe(true);
+        expect(checkReviewGate(bareVendor, concretePeer, "intra-fleet").violated).toBe(true);
+      }
+
+      // Preserve dual-vendor client qualifier + valid controls
+      expect(isInvalidPlaceholderIdentity("deepseek/VS Code (kimi-code)")).toBe(false);
+      expect(parseIdentity("deepseek/VS Code (kimi-code)")?.family).toBe("deepseek/vs-code");
+      expect(parseIdentity("Qwen 4-Max")?.family).toBe("qwen/qwen-4-max");
     });
 
     it("preserves all 43 unique historical D1 intra-fleet verdicts unchanged", () => {

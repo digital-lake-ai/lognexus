@@ -361,7 +361,7 @@ export function isInvalidPlaceholderIdentity(raw: string | null | undefined): bo
 /** Rejects blank, placeholder, role-only, or unresolved Gemini identities (`#115` + `B3`). */
 export function isInvalidPlannedByIdentity(raw: string | null | undefined): boolean {
   if (isInvalidPlaceholderIdentity(raw)) return true;
-  return parseIdentity(raw ?? null)?.family === "gemini/unresolved";
+  return Boolean(parseIdentity(raw ?? null)?.family.endsWith("/unresolved"));
 }
 
 /** Auto-advances `state.activeTask` in natural order after finishing the active task (`F-3`). */
