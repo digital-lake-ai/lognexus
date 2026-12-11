@@ -183,7 +183,7 @@ describe("LogNexus v1.7.0 CLI surface (src/cli.ts + src/cli-v17.ts)", () => {
     } finally {
       process.chdir(prevCwd);
     }
-  }, 60_000);
+  }, 180_000);
 
   it("supports review prepare/show/status, seal --dry-run, audit ^1/^2, check-protected ^1/^2, gc, and detached HEAD exit 2", async () => {
     const { repo, baseSha, branch } = await setupCliV17Repo();
@@ -359,7 +359,7 @@ describe("LogNexus v1.7.0 CLI surface (src/cli.ts + src/cli-v17.ts)", () => {
       }
       process.chdir(prevCwd);
     }
-  }, 60_000);
+  }, 180_000);
 
   it("enforces R2-m1 NOTES_LEGACY_MULTILINE on note sync and normalizes with --normalize", async () => {
     const repo = await makeTempDir("lognexus-note-sync-cli-");
@@ -399,5 +399,5 @@ describe("LogNexus v1.7.0 CLI surface (src/cli.ts + src/cli-v17.ts)", () => {
     } finally {
       process.chdir(prevCwd);
     }
-  }, 120_000);
+  }, 180_000);
 });

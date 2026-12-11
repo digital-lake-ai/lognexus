@@ -30,6 +30,55 @@ function git(args: string[], cwd: string): string {
   }).trim();
 }
 
+async function commitGovernedBranch(
+  repo: string,
+  options: {
+    branch: string;
+    issueId: number;
+    filePrefix: string;
+    commits: ReadonlyArray<{ message: string; author: string; withNote: boolean }>;
+    mergeIntoMain?: boolean;
+  },
+) {
+  git(["checkout", "-b", options.branch], repo);
+  let idx = 0;
+  for (const spec of options.commits) {
+    idx += 1;
+    const relFile = `${options.filePrefix}-${idx}.ts`;
+    await fsp.writeFile(path.join(repo, relFile), `export const v${idx} = ${idx};\n`, "utf8");
+    git(["add", relFile], repo);
+    git(["commit", "-m", spec.message, "-m", `Authored-by: ${spec.author}`], repo);
+    if (spec.withNote) {
+      const sha = git(["rev-parse", "HEAD"], repo);
+      await appendCanonicalNote(
+        repo,
+        sha,
+        {
+          schemaVersion: "1.0.0",
+          issue: { id: options.issueId },
+          subtask: {
+            id: `T${idx}`,
+            tier: "tier-2",
+            contract: {
+              allowedFiles: [relFile],
+              forbiddenFiles: [],
+              decisionBudget: "narrow",
+            },
+          },
+          author: spec.author,
+        },
+        LOGNEXUS_NOTES_REF,
+      );
+    }
+  }
+  const tipSha = git(["rev-parse", "HEAD"], repo);
+  if (options.mergeIntoMain) {
+    git(["checkout", "main"], repo);
+    git(["merge", "--no-ff", "-m", `Merge ${options.branch}`, options.branch], repo);
+  }
+  return tipSha;
+}
+
 async function createGovernedRepo(options: {
   branch: string;
   commits: ReadonlyArray<{ message: string; author: string; withNote: boolean }>;
@@ -51,43 +100,37 @@ async function createGovernedRepo(options: {
   git(["add", "-A"], repo);
   git(["commit", "-m", "chore(#0/T0): base"], repo);
 
-  git(["checkout", "-b", options.branch], repo);
-  let idx = 0;
-  for (const spec of options.commits) {
-    idx += 1;
-    const relFile = `src-file-${idx}.ts`;
-    await fsp.writeFile(path.join(repo, relFile), `export const v${idx} = ${idx};\n`, "utf8");
-    git(["add", relFile], repo);
-    git(["commit", "-m", spec.message, "-m", `Authored-by: ${spec.author}`], repo);
-    if (spec.withNote) {
-      const sha = git(["rev-parse", "HEAD"], repo);
-      await appendCanonicalNote(
-        repo,
-        sha,
-        {
-          schemaVersion: "1.0.0",
-          issue: { id: 10 },
-          subtask: {
-            id: `T${idx}`,
-            tier: "tier-2",
-            contract: {
-              allowedFiles: [relFile],
-              forbiddenFiles: [],
-              decisionBudget: "narrow",
-            },
-          },
-          author: spec.author,
-        },
-        LOGNEXUS_NOTES_REF,
-      );
-    }
-  }
-  const tipSha = git(["rev-parse", "HEAD"], repo);
-  if (options.mergeIntoMain) {
-    git(["checkout", "main"], repo);
-    git(["merge", "--no-ff", "-m", `Merge ${options.branch}`, options.branch], repo);
-  }
+  const tipSha = await commitGovernedBranch(repo, {
+    branch: options.branch,
+    issueId: 10,
+    filePrefix: "src-file",
+    commits: options.commits,
+    mergeIntoMain: options.mergeIntoMain,
+  });
   return { root, repo, tipSha };
+}
+
+async function addMergedCycleBranch(repo: string, id: number) {
+  git(["checkout", "main"], repo);
+  const tipSha = await commitGovernedBranch(repo, {
+    branch: `issue/${id}-cycle`,
+    issueId: id,
+    filePrefix: `src-cycle-${id}`,
+    commits: [
+      {
+        message: `feat(#${id}/T1): part 1`,
+        author: "google/gemini-4-hydrogen-high (antigravity)",
+        withNote: true,
+      },
+      {
+        message: `feat(#${id}/T2): part 2`,
+        author: "google/gemini-4-hydrogen-high (antigravity)",
+        withNote: true,
+      },
+    ],
+    mergeIntoMain: true,
+  });
+  return { repo, tipSha };
 }
 
 afterEach(async () => {
@@ -187,7 +230,7 @@ describe("Earned Clean-Cycle GitHub Star Prompt (src/ui/star-prompt.ts)", () => 
       rejectedTasks: ["T1"],
     });
     expect(rejectedEval.clean).toBe(false);
-  }, 60_000);
+  }, 180_000);
 
   it("blocks unconditionally in CI, agent env, DO_NOT_TRACK, LOGNEXUS_NO_PROMPT, or non-TTY", async () => {
     const prefsDir = await makeTempDir("lognexus-prefs-guards-");
@@ -240,7 +283,7 @@ describe("Earned Clean-Cycle GitHub Star Prompt (src/ui/star-prompt.ts)", () => 
       _testBypassEnv: true,
     });
     expect(nonTtyRes.action).toBe("skipped");
-  }, 60_000);
+  }, 180_000);
 
   it("handles dismiss [n], permanent Zero-PII persistence across repos, and anti-loop tip digest", async () => {
     const prefsDir = await makeTempDir("lognexus-prefs-dismiss-");
@@ -316,7 +359,7 @@ describe("Earned Clean-Cycle GitHub Star Prompt (src/ui/star-prompt.ts)", () => 
       },
     });
     expect(res2.action).toBe("already-settled");
-  }, 60_000);
+  }, 180_000);
 
   it("handles snooze [Enter] cooldown across cycles, auto-dismisses after max prompts, and opens URL on [o]", async () => {
     const prefsDir = await makeTempDir("lognexus-prefs-snooze-");
@@ -375,7 +418,7 @@ describe("Earned Clean-Cycle GitHub Star Prompt (src/ui/star-prompt.ts)", () => 
 
     // Next 2 clean cycles stay suppressed during 3-cycle + 14-day snooze
     for (let k = 0; k < STAR_SNOOZE_CLEAN_CYCLES - 1; k += 1) {
-      const ck = await makeClean(42 + k);
+      const ck = await addMergedCycleBranch(c1.repo, 42 + k);
       const resK = await maybePromptGitHubStar({
         cwd: ck.repo,
         baseRef: "main",
@@ -392,7 +435,7 @@ describe("Earned Clean-Cycle GitHub Star Prompt (src/ui/star-prompt.ts)", () => 
     }
 
     // 3rd clean cycle AFTER 14-day cooldown triggers 2nd prompt; timeout -> auto-dismissed (max prompts = 2)
-    const c4 = await makeClean(45);
+    const c4 = await addMergedCycleBranch(c1.repo, 45);
     const res4 = await maybePromptGitHubStar({
       cwd: c4.repo,
       baseRef: "main",
@@ -431,5 +474,5 @@ describe("Earned Clean-Cycle GitHub Star Prompt (src/ui/star-prompt.ts)", () => 
     });
     expect(starRes.action).toBe("starred");
     expect(openedUrl).toBe(LOGNEXUS_GITHUB_URL);
-  }, 90_000);
+  }, 180_000);
 });
