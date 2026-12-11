@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.7.2] - 2026-12-11
+
+### Fixed
+- **Opt-In `INV-6` in Non-CI Audits (`src/audit/audit-v2.ts`):** When `runAuditV2()` runs without `ci: true` or `requireSshsig: true`, `enforceSshsig` remains `false` even if `.lognexus/allowed_signers` or `policy.requireSshsig` is configured on base, emitting a non-blocking warning (`"sshsig review gate not yet enforced (pass --require-sshsig or --ci before merge)."`) while preserving monotonic enforcement (`B-M1`) under `--ci`, `--require-sshsig`, `executeSafeSeal`, and `executeSafePrMerge`.
+- **Dry-Run Pending Drift Visibility (`src/pr/seal.ts`):** Deferred `evaluateReviewerSeparation` and prior-commit `sshsig` range enforcement (`priorCheck`) below the `if (params.dryRun)` return path so `lognexus seal --dry-run` returns `pendingMetadataDrift: true` and renders `[AVISO PENDING DRIFT]` in the ANSI HUD while preserving live pre-flight blocks before signing or confirmation.
+- **Pull-Request CI Audit Alignment (`src/ci/workflow-template.ts`):** Updated `buildIsolatedAuditWorkflowYaml()` (`bundle` and `npm` modes) to run `audit --base "origin/<base>" --head "<pr_head_sha>"` without `--ci` on `pull_request`, reserving `--ci --signers-from "<commit>^1"` and `check-protected` for `push`.
+- **Version Cache & Strict Entrypoint Realpath (`src/version.ts`):** Added `.trim()` and module-level caching in `getCliVersion()`, and removed basename shim heuristics so `isDirectModuleExecution()` enforces strict `realpathSync` path equality.
+
+---
+
 ## [1.7.1] - 2026-12-11
 
 ### Fixed
@@ -642,6 +652,7 @@ Official General Availability (GA) release of **LogNexus** — the universal, Gi
   - Strict linting and formatting via Biome.
   - Automated CI workflow on GitHub Actions.
 
+[1.7.2]: https://github.com/digital-lake-ai/lognexus/compare/v1.7.1...v1.7.2
 [1.7.1]: https://github.com/digital-lake-ai/lognexus/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/digital-lake-ai/lognexus/compare/v1.6.5...v1.7.0
 [1.6.5]: https://github.com/digital-lake-ai/lognexus/compare/v1.6.4...v1.6.5

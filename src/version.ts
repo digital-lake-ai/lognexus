@@ -26,7 +26,7 @@ export function getCliVersion(): string {
   } catch {
     // Fall back to the static release version synced by scripts/sync-version.mjs.
   }
-  return "1.7.1";
+  return "1.7.2";
 }
 
 /**
