@@ -518,4 +518,35 @@ describe("CLI init --protect-tokens parsing and notices", () => {
     await expect(main(["handoff", "--review", "--pr=abc"])).rejects.toThrow("EXIT:1");
     expect(errors.join("\n")).toContain("Cannot combine --review");
   });
+
+  it("treats new v1.7.0 value flags as value-taking in hasStandaloneHelpFlag and rejects boolean flags there", () => {
+    expect(hasStandaloneHelpFlag(["seal", "--scope", "--help"])).toBe(false);
+    expect(hasStandaloneHelpFlag(["audit", "--base", "--help", "--ci"])).toBe(false);
+    expect(hasStandaloneHelpFlag(["review", "prepare", "--summary", "--help"])).toBe(false);
+    expect(hasStandaloneHelpFlag(["seal", "--dry-run", "--help"])).toBe(true);
+    expect(hasStandaloneHelpFlag(["note", "sync", "--normalize", "-h"])).toBe(true);
+  });
+
+  it("documents v1.7.0 CLI commands and active flags in --help output", async () => {
+    const logs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((...parts: unknown[]) => {
+      logs.push(parts.map(String).join(" "));
+    });
+    expect(await main(["--help"])).toBe(0);
+    const usage = logs.join("\n");
+    for (const token of [
+      "gc",
+      "--planned-by",
+      "--scope",
+      "--signers-from",
+      "--max-files",
+      "--max-loc",
+      "--require-sshsig",
+      "--no-sshsig",
+      "--normalize-notes",
+      "--no-delete-branch",
+    ]) {
+      expect(usage).toContain(token);
+    }
+  });
 });

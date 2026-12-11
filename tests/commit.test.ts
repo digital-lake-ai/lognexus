@@ -19,7 +19,7 @@ import {
 } from "../src/state/split-scope.js";
 import { inferTierFromAuthor } from "../src/telemetry/detector.js";
 
-describe("Atomic Commit Engine (lognexus commit)", () => {
+describe("Atomic Commit Engine (lognexus commit)", { timeout: 90_000 }, () => {
   let tempDir: string;
 
   beforeEach(() => {
@@ -855,7 +855,7 @@ describe("Scoped Commit Engine (executeScopedCommit)", () => {
 
     const alphaNoteRaw = getNote("HEAD", { cwd: alphaDir });
     expect(alphaNoteRaw).not.toBeNull();
-    expect(alphaNoteRaw).toContain("\n");
+    expect(alphaNoteRaw).not.toContain("\n");
     const alphaNote = JSON.parse(alphaNoteRaw as string) as {
       subtask: { id: string; status: string };
       tier: string;

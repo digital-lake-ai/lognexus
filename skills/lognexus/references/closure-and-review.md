@@ -151,7 +151,7 @@ Configured via `review_gate: auto | intra-fleet | cross-vendor | advisory | off`
 
 Two independent review modes are supported:
 1. **Cross-Vendor Review** *(recommended best practice for milestone releases)*: The reviewer belongs to a different provider family than the author (e.g., `gemini/*` reviewed by `claude/*`, `openai/*`, or `deepseek/*`).
-2. **Intra-Fleet Distinct-Model Review** *(supported for single-provider workflows such as Antigravity, Claude Code, or Codex / ChatGPT)*: The reviewer is a distinct canonical Tier-1 model operating in an independent reviewer session/subagent separate from the Tier-2/Tier-3 author model (e.g., `Gemini 4 Neon`, `Gemini 4 Carbon`, or `Gemini 4 Argon` reviewing `Gemini 4 Hydrogen` or `Gemini 3.8 Flash`; `Claude Fable 5.2` / `Opus 5.5` reviewing `Claude Sonnet 5.5` or `Claude Haiku 5.5`; `OpenAI GPT-6.2 Astra` reviewing `GPT-6.2 Sol` or `GPT-6 Luna`).
+2. **Intra-Fleet Distinct-Model Review** *(supported for single-provider workflows such as Antigravity, Claude Code, or Codex / ChatGPT)*: The reviewer is a distinct canonical Tier-1 model operating in an independent reviewer session/subagent separate from the Tier-2/Tier-3 author model (e.g., `Gemini 4 Neon` or `Gemini 4 Carbon` reviewing `Gemini 4 Hydrogen` or `Gemini 3.8 Flash`; `Claude Fable 5.2` / `Opus 5.5` reviewing `Claude Sonnet 5.5` or `Claude Haiku 5.5`; `OpenAI GPT-6.2 Astra` reviewing `GPT-6.2 Sol` or `GPT-6 Luna`).
 
 ### Audit Policy Configuration (`.lognexus/policy.json`)
 
@@ -177,7 +177,7 @@ Repositories configure audit strictness and rule enforcement via `.lognexus/poli
 ### What constitutes "different model"
 
 - **Cross-vendor pairing:** Different provider families (e.g., Claude vs Gemini, OpenAI vs DeepSeek).
-- **Intra-fleet distinct-model pairing:** Distinct canonical models within the same provider family (e.g., `Gemini 4 Neon` / `Carbon` / `Argon` reviewing `Gemini 4 Hydrogen` or `Gemini 3.8 Flash`; `Claude Fable 5.2` / `Mythos 5.2` / `Opus 5.5` reviewing `Claude Sonnet 5.5` / `Haiku 5.5`; `OpenAI GPT-6.2 Astra` reviewing `GPT-6.2 Sol` / `GPT-6 Luna`).
+- **Intra-fleet distinct-model pairing:** Distinct canonical models within the same provider family (e.g., `Gemini 4 Neon` / `Carbon` reviewing `Gemini 4 Hydrogen` or `Gemini 3.8 Flash`; `Claude Fable 5.2` / `Mythos 5.2` / `Opus 5.5` reviewing `Claude Sonnet 5.5` / `Haiku 5.5`; `OpenAI GPT-6.2 Astra` reviewing `GPT-6.2 Sol` / `GPT-6 Luna`).
 - **Shared-weights equivalence (`Fable <-> Mythos` blocked):** `Claude Fable 5.2` (`claude/fable-5.2`) and `Claude Mythos 5.2` (`claude/mythos-5.2`) share identical base model weights, so `Fable <-> Mythos` cross-review is blocked as self-approval (`error`) in `intra-fleet` and `cross-vendor` modes.
 - **Strictly blocked:** Identical canonical model family across any reasoning-effort/speed suffix (`-none | -minimal | -low | -medium | -high | -extra | -xhigh | -xtrahigh | -extra-high | -light | -fast | -ultrafast | -max`) or `codex/* -> openai/*` / dash-version alias (`claude/fable-5-2` == `claude/fable-5.2`, `openai/gpt-6-2-astra` == `openai/gpt-6.2-astra`) is strictly blocked from self-approving.
 - **Strictly prohibited:** Literal placeholder identities (`"auto"`, `"<provider>/<model>"`, bare `"orchestrator"`, `"unknown/other"`) are invalid.

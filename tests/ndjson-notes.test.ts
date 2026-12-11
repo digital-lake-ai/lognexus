@@ -3,6 +3,7 @@ import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import * as publicApi from "../src/index.js";
 import {
   appendCanonicalNote,
   assertReviewsNotRewritable,
@@ -326,5 +327,26 @@ describe("Canonical NDJSON codec and dual reader (src/notes/ndjson-notes.ts)", (
       shell: false,
     });
     expect(() => assertReviewsNotRewritable(repo, {})).toThrowError(SplitScopeError);
+  });
+
+  it("T1 (v1.7.0): emits 1-line canonical NDJSON from attachCurrentStateToCommit and exports seal/auditV2 API without ship symbols", async () => {
+    const repo = await makeTempGitRepo("lognexus-t1-api-");
+    const payload = publicApi.attachCurrentStateToCommit("HEAD", {
+      cwd: repo,
+      tier: "tier-2",
+      author: "google/gemini-4-hydrogen-high (antigravity)",
+    });
+    expect(payload.tier).toBe("tier-2");
+    const raw = getNote("HEAD", { cwd: repo });
+    expect(raw).not.toBeNull();
+    expect(raw).not.toContain("\n");
+    expect(JSON.parse(raw as string)).toMatchObject({ generator: "LogNexus", tier: "tier-2" });
+
+    expect(typeof publicApi.executeSafeSeal).toBe("function");
+    expect(typeof publicApi.formatSealDryRunHud).toBe("function");
+    expect(typeof publicApi.runAuditV2).toBe("function");
+    expect(typeof publicApi.syncNotes).toBe("function");
+    expect(typeof publicApi.initializeScopeState).toBe("function");
+    expect(Object.keys(publicApi).some((k) => /ship/i.test(k))).toBe(false);
   });
 });

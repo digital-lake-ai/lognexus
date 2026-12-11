@@ -431,9 +431,18 @@ export function generateContextHandoff(
     return summary === null ? entry : { ...entry, title: summary };
   });
 
-  const rawHeadSha = runGit(["rev-parse", "HEAD"], targetDir);
+  const rawHeadSha =
+    options?.scope && state.activeIssue?.branch
+      ? (runGit(["rev-parse", "--verify", `refs/heads/${state.activeIssue.branch}`], targetDir) ??
+        runGit(["rev-parse", "HEAD"], targetDir))
+      : runGit(["rev-parse", "HEAD"], targetDir);
   const headSha =
     rawHeadSha && /^(?:[0-9a-f]{7,40}|[0-9a-f]{64})$/i.test(rawHeadSha) ? rawHeadSha : null;
+  const currentBranch = runGit(["branch", "--show-current"], targetDir);
+  const isCrossWorktreeScope =
+    Boolean(options?.scope) &&
+    Boolean(state.activeIssue?.branch) &&
+    currentBranch !== state.activeIssue?.branch;
   const forbiddenFiles = contract?.forbiddenFiles ?? [];
   const trimmedFocus = options?.focus?.trim();
   return {
@@ -473,7 +482,10 @@ export function generateContextHandoff(
       targetDir,
       options?.scope ? { scope: options.scope } : undefined,
     ),
-    scopeDrift: resolveScopeDrift(targetDir, contract?.allowedFiles ?? []),
+    scopeDrift: resolveScopeDrift(
+      targetDir,
+      isCrossWorktreeScope ? [] : (contract?.allowedFiles ?? []),
+    ),
     completedSubtasks,
     nextAction: resolveNextAction(state, profile),
   };
@@ -1002,11 +1014,14 @@ export async function readScopeHandoff(
   };
 }
 
-export function writeContextHandoffFile(targetDir: string = process.cwd()): ContextHandoff {
-  const handoff = generateContextHandoff(targetDir);
-  if (hasActiveSplitScopeLayout(targetDir)) {
-    const resolved = resolveScopeSync({ cwd: targetDir });
-    if (resolved.kind === "UNSCOPED") {
+export function writeContextHandoffFile(
+  targetDir: string = process.cwd(),
+  options?: { scope?: string; focus?: string },
+): ContextHandoff {
+  const handoff = generateContextHandoff(targetDir, options);
+  if (hasActiveSplitScopeLayout(targetDir, process.env, options?.scope)) {
+    const resolved = resolveScopeSync({ cwd: targetDir, explicitScope: options?.scope });
+    if (resolved.kind === "UNSCOPED" || resolved.accessMode !== "READ_WRITE" || resolved.isStale) {
       return handoff;
     }
   }

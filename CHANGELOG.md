@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.7.0] - 2026-12-10
+
+### Summary
+A major governance, sealing, Split-Scope, and canonical NDJSON release (`#115`/`#116` PR `#118`, `#121` PR `#122`, `#123` PR `#124`, `#125` PR `#126`, `#127`). Introduces Split-Scope v0.2 per-branch state isolation under `<git-common-dir>/lognexus/scopes/<scopeKey>/`, base-anchored drift and audit enforcement, the deterministic `lognexus seal` close pipeline (`--dry-run` with native ANSI HUD `src/ui/banner.ts` and opt-in `sshsig` human attestation), full v1.7.0 CLI subcommands (`seal`, `check-protected`, `review`, `scope`, `gc`, `pr merge`, `note sync`, `audit --v2/--ci`), 1-line canonical NDJSON Git Notes (`refs/notes/lognexus`), ModelCanon `v0.3.2` sync with proactive `Gemini 4 Argon` EOL retirement ahead of `2026-12-15`, expanded TypeScript public API in `src/index.ts`, and **TDQS Grade A in Security & Schema Integrity** (`0` modifications to `src/mcp/tools.ts`, `"lognexusPolicy.minCriticalVersion": "0.0.0"`, `Policy Version: 2.0.0`).
+
+### BREAKING / MIGRATION
+- **Canonical 1-Line NDJSON Git Notes Writer (`refs/notes/lognexus`):** `attachCurrentStateToCommit()` and `executeScopedCommit()` now write compact single-line canonical JSON (`canonicalizeJson()`) to `refs/notes/lognexus` via `attachNote()` instead of pretty-printed multiline JSON objects, while `appendCanonicalNote()` appends and deduplicates multi-record canonical NDJSON entries (`src/notes/attach.ts`, `src/commit.ts`, `src/notes/ndjson-notes.ts`).
+  - **Backward-compatible reader:** `readCommitNotes()`, `parseNoteRecords()`, `exportNotesJsonl()`, `auditBranch()`, `getJourneyTimeline()`, and telemetry readers continue to read both legacy multiline JSON notes and canonical NDJSON records.
+  - **Required pre-push migration on existing active branches:** Run `npx @digital-lake/lognexus note sync --normalize` (or `npx lognexus note sync --normalize`) before your first NDJSON note push so existing legacy multiline notes on the remote or local branch are normalized into canonical 1-line NDJSON (`lognexus note sync` fails closed with `NOTES_LEGACY_MULTILINE` if unnormalized legacy notes remain when syncing without `--normalize`).
+- **Split-Scope Per-Branch State Layout:** Active multi-branch and worktree workflows store scoped state under `<git-common-dir>/lognexus/scopes/<scopeKey>/` (managed via `lognexus scope` and `lognexus gc`), while `loadState()` fails open only on non-mutating reads outside a scope and enforces fail-closed `READ_WRITE` contracts on commits.
+
+### Added
+- **Deterministic Closing Pipeline & Native ANSI HUD (`lognexus seal`, `src/pr/seal.ts`, `src/ui/banner.ts`):**
+  - Added `lognexus seal` (`executeSafeSeal`, `SealRenderHooks`, `formatSealDryRunHud`) with `--dry-run` / `--dry-run --json` / `--no-color`, native zero-dependency truecolor/256 ANSI HUD (`src/ui/banner.ts`), worktree cleanliness checks, residual cleanup reporting, and opt-in `sshsig` attestation (enabled only when `.lognexus/allowed_signers` or `requireSshsig: true` is configured on base, or `--require-sshsig`).
+- **Split-Scope Engine & NTFS/Git-Safe Infrastructure (`src/state/split-scope.ts`, `src/utils/ntfs-io.ts`, `src/git/git-safe.ts`, `src/notes/ndjson-notes.ts`):**
+  - Added `lognexus scope` (`init`, `list`, `status`, `bind`, `clear`, `reset`, `refresh-guards`, `gc`) and top-level `lognexus gc`, scoped `handoff --scope/--focus/--show`, and `AMBIGUOUS_DETACHED_SCOPE` exit code `2` handling.
+  - Added NTFS resilient locks and atomic writes (`withScopeLockSync`, `atomicWriteTextSync`), null-hooks Git execution helpers, and fail-closed NDJSON note sync/merge (`lognexus note sync`).
+- **Audit v2, Protected Paths, `sshsig` Review & CI Template (`src/audit/audit-v2.ts`, `src/audit/policy.ts`, `src/audit/sshsig-review.ts`, `src/pr/merge.ts`, `src/ci/workflow-template.ts`):**
+  - Added `lognexus audit --v2/--ci`, `lognexus check-protected` (`--print-ratify`), `lognexus review` (`prepare`, `show`, `sign`, `verify`, `status`), `lognexus pr merge`, and CI workflow template generation.
+  - Exported the full `1.7.0` programmatic API from `src/index.ts`.
+
+### Changed
+- **ModelCanon v0.3.2 & `Gemini 4 Argon` EOL Retirement (`commands/`, `skills/`, `NOTICE.md`):**
+  - Synced active orchestrator/reviewer recommendations ahead of the `2026-12-15` `Gemini 4 Argon` shutdown (`commands/` and `skills/` updated to `Gemini 4 Neon` and `Gemini 4 Carbon`), while preserving historical `gemini/argon` provenance in `src/audit/audit.ts` and `src/telemetry/detector.ts`.
+  - Synchronized `1.7.0` across all 7 version surfaces, `docs/TELEMETRY_PRIVACY.md`, `site/index.html`, and `site/llms.txt`.
+
+### Security
+- **Review-Gate, Injection & Base-Anchor Hardening (`#115` PR `#118`, `#125` PR `#126`):**
+  - Closed unnamed orchestrator self-approval bypass (`gemini/unresolved`) across commit/review/merge/audit gates.
+  - Enforced strict Git/CLI reference validation (`validateGitReference`, `rejectNotesReference`, `validatePrRef`), newline/control-character rejection on PR trailers (`merge.ts`), terminal escape sequence sanitization (`banner.ts`), and monotonic `baseSha`-anchored policy and `sshsig` verification.
+  - **TDQS Grade A intact:** `0` modifications to `src/mcp/tools.ts`; `"lognexusPolicy.minCriticalVersion": "0.0.0"` and `Policy Version: 2.0.0` preserved.
+
 ## [1.6.5] - 2026-12-02
 
 ### Summary
@@ -599,5 +631,9 @@ Official General Availability (GA) release of **LogNexus** — the universal, Gi
   - Strict linting and formatting via Biome.
   - Automated CI workflow on GitHub Actions.
 
+[1.7.0]: https://github.com/digital-lake-ai/lognexus/compare/v1.6.5...v1.7.0
+[1.6.5]: https://github.com/digital-lake-ai/lognexus/compare/v1.6.4...v1.6.5
+[1.6.4]: https://github.com/digital-lake-ai/lognexus/compare/v1.6.3...v1.6.4
+[1.6.3]: https://github.com/digital-lake-ai/lognexus/compare/v1.6.2...v1.6.3
 [1.6.2]: https://github.com/digital-lake-ai/lognexus/compare/v1.6.1...v1.6.2
 [1.6.1]: https://github.com/digital-lake-ai/lognexus/compare/v1.6.0...v1.6.1

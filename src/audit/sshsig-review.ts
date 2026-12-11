@@ -161,7 +161,7 @@ function readPackageVersion(): string {
   } catch {
     // Fallback when package.json is unreachable from embedded contexts.
   }
-  cachedPackageVersion = "1.6.5";
+  cachedPackageVersion = "1.7.0";
   return cachedPackageVersion;
 }
 

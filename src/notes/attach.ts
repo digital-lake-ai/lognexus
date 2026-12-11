@@ -5,6 +5,7 @@ import { validateGitReference } from "../git/safe.js";
 import { resolveRoutingProfile } from "../routing/profile.js";
 import { loadState } from "../state/manager.js";
 import type { LognexusState } from "../state/schema.js";
+import { canonicalizeJson } from "./ndjson-notes.js";
 import { attachNote, type NoteOptions } from "./notes.js";
 
 export interface GitNotePayload {
@@ -227,7 +228,7 @@ export function attachCurrentStateToCommit(
     scope: options.scope,
     stateSnapshot: options.stateSnapshot,
   });
-  const serialized = JSON.stringify(payload, null, 2);
+  const serialized = `${canonicalizeJson(payload)}\n`;
   attachNote(serialized, safeSha, options);
   return payload;
 }

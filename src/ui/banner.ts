@@ -167,7 +167,7 @@ function readPackageVersion(): string {
   } catch {
     // Fallback when package.json cannot be read directly.
   }
-  cachedPackageVersion = "1.6.5";
+  cachedPackageVersion = "1.7.0";
   return cachedPackageVersion;
 }
 
