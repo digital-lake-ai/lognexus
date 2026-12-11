@@ -4,6 +4,7 @@
 name: Release on version change
 
 on:
+  workflow_dispatch:
   push:
     branches: [main]
     paths:
@@ -29,6 +30,10 @@ jobs:
 
       - name: Detect version change
         id: detect
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
         shell: bash
         run: |
           set -euo pipefail
@@ -67,32 +72,49 @@ jobs:
             exit 1
           fi
 
-          if [ "$new_version" = "$old_version" ]; then
-            echo "Version unchanged ($new_version); nothing to release."
+          probe_http_exists() {
+            local label="$1"
+            local url="$2"
+            local status
+            if [ "${3:-}" != "" ]; then
+              status=$(curl -sS --retry 3 --retry-delay 2 -H "$3" -H "Accept: application/vnd.github+json" -o /dev/null -w "%{http_code}" "$url")
+            else
+              status=$(curl -sS --retry 3 --retry-delay 2 -o /dev/null -w "%{http_code}" "$url")
+            fi
+            if [ "$status" = "200" ]; then
+              echo "true"
+            elif [ "$status" = "404" ]; then
+              echo "false"
+            else
+              echo "::error::${label} probe returned unexpected HTTP ${status} for ${url}" >&2
+              exit 1
+            fi
+          }
+
+          tag="v${new_version}"
+          tag_exists=$(probe_http_exists "GitHub tag" "https://api.github.com/repos/${REPO}/git/ref/tags/${tag}" "Authorization: Bearer ${GH_TOKEN}")
+          npm_exists=$(probe_http_exists "npm registry" "https://registry.npmjs.org/@digital-lake/lognexus/${new_version}")
+          pypi_exists=$(probe_http_exists "PyPI JSON API" "https://pypi.org/pypi/lognexus-mcp/${new_version}/json")
+
+          echo "tag_exists=${tag_exists}" | tee -a "$GITHUB_OUTPUT"
+          echo "npm_exists=${npm_exists}" | tee -a "$GITHUB_OUTPUT"
+          echo "pypi_exists=${pypi_exists}" | tee -a "$GITHUB_OUTPUT"
+
+          if [ "$tag_exists" = "true" ] && [ "$npm_exists" = "true" ] && [ "$pypi_exists" = "true" ]; then
+            echo "All 3 channels already published for ${new_version}; nothing to release."
             echo "should_release=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          tag="v${new_version}"
+          if [ "$EVENT_NAME" != "workflow_dispatch" ] && [ "$new_version" = "$old_version" ]; then
+            echo "Version unchanged ($new_version) on push; nothing to release."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=$new_version" >> "$GITHUB_OUTPUT"
           echo "should_release=true" >> "$GITHUB_OUTPUT"
-
-      - name: Check if tag already exists
-        id: check_tag
-        if: steps.detect.outputs.should_release == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.detect.outputs.tag }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if gh api "repos/${{ github.repository }}/git/refs/tags/${TAG}" >/dev/null 2>&1; then
-            echo "Tag ${TAG} already exists on remote — skipping release creation."
-            echo "tag_exists=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "tag_exists=false" >> "$GITHUB_OUTPUT"
-          fi
 
       - name: Setup Node.js 22
         if: steps.detect.outputs.should_release == 'true'
@@ -139,7 +161,7 @@ jobs:
         run: npm run build
 
       - name: Create tag and GitHub Release
-        if: steps.detect.outputs.should_release == 'true' && steps.check_tag.outputs.tag_exists != 'true'
+        if: steps.detect.outputs.should_release == 'true' && steps.detect.outputs.tag_exists != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.detect.outputs.tag }}
@@ -153,23 +175,24 @@ jobs:
           echo "Released ${TAG}: $(gh release view "${TAG}" --json url --jq .url)"
 
       - name: Publish to npm (OIDC Trusted Publisher)
-        if: steps.detect.outputs.should_release == 'true'
+        if: steps.detect.outputs.should_release == 'true' && steps.detect.outputs.npm_exists != 'true'
         run: npm publish --provenance --access public
 
       - name: Setup Python 3.12 for PyPI build
-        if: steps.detect.outputs.should_release == 'true'
+        if: steps.detect.outputs.should_release == 'true' && steps.detect.outputs.pypi_exists != 'true'
         uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
       - name: Build Python package (sdist & wheel)
-        if: steps.detect.outputs.should_release == 'true'
+        if: steps.detect.outputs.should_release == 'true' && steps.detect.outputs.pypi_exists != 'true'
         run: |
           python -m pip install --upgrade build
           python -m build --outdir dist-pypi
 
       - name: Publish to PyPI (OIDC Trusted Publisher)
-        if: steps.detect.outputs.should_release == 'true'
+        if: steps.detect.outputs.should_release == 'true' && steps.detect.outputs.pypi_exists != 'true'
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist-pypi/
+          skip-existing: true
