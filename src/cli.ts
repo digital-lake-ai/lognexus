@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { auditBranch, formatAuditResult } from "./audit/audit.js";
 import {
@@ -75,25 +75,14 @@ import {
   UPGRADE_COMMAND,
 } from "./update/gate.js";
 import { SplitScopeError } from "./utils/ntfs-io.js";
+import { getCliVersion, isDirectModuleExecution } from "./version.js";
 
 function getCliDir(): string {
   return dirname(fileURLToPath(import.meta.url));
 }
 
 export { type ParsedCommitArgs, parseCommitArgs } from "./commit.js";
-
-export function getCliVersion(): string {
-  try {
-    const pkgPath = join(getCliDir(), "..", "package.json");
-    if (existsSync(pkgPath)) {
-      const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
-      if (pkg.version) return pkg.version;
-    }
-  } catch {
-    // fallback
-  }
-  return "1.7.0";
-}
+export { getCliVersion } from "./version.js";
 
 function printHeader() {
   console.log("\n🔷 LogNexus CLI — Digital Lake");
@@ -1687,17 +1676,7 @@ export async function main(args: string[] = process.argv.slice(2)): Promise<numb
  * not run `main()`: spawning the sync so pulls in npm, git and filesystem side effects.
  */
 export function isDirectCliExecution(argv1: string | undefined = process.argv[1]): boolean {
-  if (!argv1) return false;
-
-  try {
-    if (realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(argv1))) {
-      return true;
-    }
-  } catch {
-    // Unresolvable path (virtual FS, deleted shim): fall through to the name heuristic.
-  }
-
-  return /(?:^|[\\/])(?:cli\.[cm]?[jt]s|lognexus(?:\.cmd|\.ps1|\.exe)?)$/i.test(argv1);
+  return isDirectModuleExecution(import.meta.url, argv1);
 }
 
 if (isDirectCliExecution()) {

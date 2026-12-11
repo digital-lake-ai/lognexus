@@ -2,7 +2,6 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
 import { extractTrailers } from "../audit/audit.js";
-import { getCliVersion } from "../cli.js";
 import { execGitSafe } from "../git/git-safe.js";
 import { parseNoteRecords } from "../notes/ndjson-notes.js";
 import { getNote } from "../notes/notes.js";
@@ -18,6 +17,7 @@ import {
   SplitScopeError,
   withScopeLock,
 } from "../utils/ntfs-io.js";
+import { getCliVersion } from "../version.js";
 import { loadState } from "./manager.js";
 import type { SubtaskIsolation } from "./schema.js";
 import {

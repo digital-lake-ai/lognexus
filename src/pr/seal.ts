@@ -38,6 +38,7 @@ import {
 import type { ScopeStateV2 } from "../state/upstream-adapter.js";
 import { formatSealDryRunHud } from "../ui/banner.js";
 import { isAgentOrNonInteractive, readJsonResilient, SplitScopeError } from "../utils/ntfs-io.js";
+import { getCliVersion } from "../version.js";
 import {
   executeSafePrMerge,
   queryGitHubPullRequestHead,
@@ -49,25 +50,6 @@ export { formatSealDryRunHud } from "../ui/banner.js";
 
 const SIGNER_PRINCIPAL_REGEX = /^[^\s,"'<>]+$/;
 const SAFE_BRANCH_PREFIX_REGEX = /^[a-z][a-z0-9-]{0,31}$/;
-
-let cachedPackageVersion: string | null = null;
-
-function readPackageVersion(): string {
-  if (cachedPackageVersion !== null) return cachedPackageVersion;
-  try {
-    const pkg = JSON.parse(
-      fs.readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
-    ) as { version?: unknown };
-    if (typeof pkg.version === "string" && pkg.version.trim().length > 0) {
-      cachedPackageVersion = pkg.version.trim();
-      return cachedPackageVersion;
-    }
-  } catch {
-    // Fallback when package.json cannot be read directly.
-  }
-  cachedPackageVersion = "1.7.0";
-  return cachedPackageVersion;
-}
 
 function quoteShellArg(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
@@ -1160,7 +1142,7 @@ export async function executeSafeSeal(
   }
   const pendingMetadataDrift = pendingDriftWarnings.length > 0;
   const mainWorktreePath = findWorktreeHoldingBranch(ws, normalizedBaseBranch, initialWorktrees);
-  const cliVersion = params.cliVersion ?? readPackageVersion();
+  const cliVersion = params.cliVersion ?? getCliVersion();
 
   if (params.dryRun) {
     const dryResiduals = await inspectAndCleanResiduals({

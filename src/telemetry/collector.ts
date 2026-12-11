@@ -3,10 +3,10 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { extractTrailers, SUBJECT_TASK_PATTERN } from "../audit/audit.js";
-import { getCliVersion } from "../cli.js";
 import { validateGitReference } from "../git/safe.js";
 import { parseNoteRecords } from "../notes/ndjson-notes.js";
 import { getNote, listNotes } from "../notes/notes.js";
+import { getCliVersion } from "../version.js";
 import {
   type DiffStatItem,
   detectProjectStacks,

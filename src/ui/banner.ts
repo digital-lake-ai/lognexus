@@ -1,4 +1,4 @@
-import * as fs from "node:fs";
+import { getCliVersion } from "../version.js";
 
 export interface RGB {
   r: number;
@@ -151,25 +151,6 @@ const ANSI_ESCAPE_SEQUENCE_REGEX = new RegExp(
   `(?:${CSI_ESCAPE_PATTERN}|${OSC_ESCAPE_PATTERN}|${DCS_SOS_PM_APC_ESCAPE_PATTERN})`,
   "g",
 );
-
-let cachedPackageVersion: string | null = null;
-
-function readPackageVersion(): string {
-  if (cachedPackageVersion !== null) return cachedPackageVersion;
-  try {
-    const pkg = JSON.parse(
-      fs.readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
-    ) as { version?: unknown };
-    if (typeof pkg.version === "string" && pkg.version.trim().length > 0) {
-      cachedPackageVersion = pkg.version.trim();
-      return cachedPackageVersion;
-    }
-  } catch {
-    // Fallback when package.json cannot be read directly.
-  }
-  cachedPackageVersion = "1.7.0";
-  return cachedPackageVersion;
-}
 
 function isBidiOrControlCode(code: number): boolean {
   if (code < 32 || (code >= 0x7f && code <= 0x9f)) return true;
@@ -356,7 +337,7 @@ function buildFullFrame(
 export function renderLogNexusBanner(options: BannerOptions = {}): string {
   const env = options.env ?? process.env;
   const isTty = options.isTty ?? Boolean(process.stdout.isTTY);
-  const pkgVersion = readPackageVersion();
+  const pkgVersion = getCliVersion();
   const defaultHeader = `LOGNEXUS v${pkgVersion} // DETERMINISTIC GOVERNANCE & MERGE ENGINE`;
 
   const startRgb = hexToRgb(options.startHex ?? "#00E68C");

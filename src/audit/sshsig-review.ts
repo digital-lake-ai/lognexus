@@ -26,6 +26,7 @@ import {
   SplitScopeError,
   withScopeLock,
 } from "../utils/ntfs-io.js";
+import { getCliVersion } from "../version.js";
 import {
   checkReviewGate,
   classifyReviewPairing,
@@ -146,25 +147,6 @@ export function validateSafeCommitishRef(rawRef: string, field = "reference"): s
     );
   }
 }
-let cachedPackageVersion: string | null = null;
-
-function readPackageVersion(): string {
-  if (cachedPackageVersion !== null) return cachedPackageVersion;
-  try {
-    const pkg = JSON.parse(
-      fs.readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
-    ) as { version?: unknown };
-    if (typeof pkg.version === "string" && pkg.version.trim().length > 0) {
-      cachedPackageVersion = pkg.version.trim();
-      return cachedPackageVersion;
-    }
-  } catch {
-    // Fallback when package.json is unreachable from embedded contexts.
-  }
-  cachedPackageVersion = "1.7.0";
-  return cachedPackageVersion;
-}
-
 /** Resolves `ssh-keygen` cross-platform (`LOGNEXUS_SSH_KEYGEN` absolute path -> Windows OpenSSH -> `PATH`). */
 export function resolveSshKeygenBin(env: NodeJS.ProcessEnv = process.env): string {
   const override = env.LOGNEXUS_SSH_KEYGEN?.trim();
@@ -770,7 +752,7 @@ export async function signTaskReview(params: {
     reviewerFamily: pending.reviewerFamily,
     signer: params.signer.trim(),
     summary: pending.summary,
-    cliVersion: params.cliVersion ?? readPackageVersion(),
+    cliVersion: params.cliVersion ?? getCliVersion(),
     ts: new Date().toISOString(),
     ...(Object.keys(ratifiedBlobs).length > 0 ? { ratifiedBlobs } : {}),
   };
