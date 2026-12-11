@@ -1,7 +1,17 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { isDirectCliExecution } from "../src/cli.js";
 import * as barrel from "../src/index.js";
@@ -224,12 +234,18 @@ describe("CLI entrypoint guard", () => {
     expect(isDirectCliExecution(cliPath)).toBe(true);
   });
 
-  it("recognises the compiled CLI and its launcher shims by name", () => {
-    expect(isDirectCliExecution("/repo/dist/cli.js")).toBe(true);
-    expect(isDirectCliExecution("C:\\repo\\dist\\cli.js")).toBe(true);
+  it("recognises lognexus launcher shims by name and rejects foreign cli.* paths", () => {
     expect(isDirectCliExecution("/usr/local/bin/lognexus")).toBe(true);
     expect(isDirectCliExecution("C:\\repo\\node_modules\\.bin\\lognexus.cmd")).toBe(true);
     expect(isDirectCliExecution("/usr/local/bin/lognexus.ps1")).toBe(true);
+    expect(isDirectCliExecution("C:\\Program Files\\nodejs\\lognexus.exe")).toBe(true);
+
+    expect(isDirectCliExecution("/consumer/dist/cli.cjs")).toBe(false);
+    expect(isDirectCliExecution("C:\\consumer\\dist\\cli.cjs")).toBe(false);
+    expect(isDirectCliExecution("/consumer/dist/cli.js")).toBe(false);
+    expect(isDirectCliExecution("C:\\repo\\dist\\cli.js")).toBe(false);
+    expect(isDirectCliExecution("/consumer/dist/cli.mjs")).toBe(false);
+    expect(isDirectCliExecution("/consumer/src/cli.ts")).toBe(false);
   });
 
   it("ignores unrelated scripts and libraries", () => {
@@ -237,6 +253,72 @@ describe("CLI entrypoint guard", () => {
     expect(isDirectCliExecution("/repo/tests/mcp.test.ts")).toBe(false);
     expect(isDirectCliExecution("/repo/dist/mcp/server.js")).toBe(false);
   });
+
+  it("imports @digital-lake/lognexus from an external dist/cli.cjs consumer with 0 spurious stdout and 0 TDZ ReferenceError", () => {
+    const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+    const tscBin = join(repoRoot, "node_modules", "typescript", "bin", "tsc");
+    const sandbox = mkdtempSync(join(tmpdir(), "lognexus-cli-cjs-consumer-"));
+
+    try {
+      const pkgDir = join(sandbox, "pkg");
+      const consumerDir = join(sandbox, "consumer");
+      const consumerDistDir = join(consumerDir, "dist");
+      const scopeDir = join(consumerDir, "node_modules", "@digital-lake");
+      mkdirSync(pkgDir, { recursive: true });
+      mkdirSync(consumerDistDir, { recursive: true });
+      mkdirSync(scopeDir, { recursive: true });
+
+      execFileSync(
+        process.execPath,
+        [tscBin, "-p", join(repoRoot, "tsconfig.json"), "--outDir", join(pkgDir, "dist")],
+        { cwd: repoRoot, stdio: "pipe" },
+      );
+      copyFileSync(join(repoRoot, "package.json"), join(pkgDir, "package.json"));
+      symlinkSync(join(repoRoot, "node_modules"), join(pkgDir, "node_modules"), "junction");
+      symlinkSync(pkgDir, join(scopeDir, "lognexus"), "junction");
+
+      const builtIndexJs = readFileSync(join(pkgDir, "dist", "index.js"), "utf8");
+      expect(builtIndexJs).not.toContain("./cli.js");
+
+      const consumerEntry = join(consumerDistDir, "cli.cjs");
+      const builtCliUrl = pathToFileURL(join(pkgDir, "dist", "cli.js")).href;
+      writeFileSync(
+        consumerEntry,
+        [
+          '"use strict";',
+          "(async () => {",
+          '  const lib = await import("@digital-lake/lognexus");',
+          '  if (typeof lib.getCliVersion !== "function") throw new Error("missing getCliVersion");',
+          '  if (typeof lib.parseCommitArgs !== "function") throw new Error("missing parseCommitArgs");',
+          '  if (typeof lib.parseIdentity !== "function") throw new Error("missing parseIdentity");',
+          '  if (typeof lib.isInvalidPlaceholderIdentity !== "function") {',
+          '    throw new Error("missing isInvalidPlaceholderIdentity");',
+          "  }",
+          "  if (lib.isDirectCliExecution() !== false) {",
+          '    throw new Error("expected index.isDirectCliExecution() === false");',
+          "  }",
+          `  const cliMod = await import(${JSON.stringify(builtCliUrl)});`,
+          "  if (cliMod.isDirectCliExecution() !== false) {",
+          '    throw new Error("expected cli.isDirectCliExecution() === false");',
+          "  }",
+          "})().catch((err) => {",
+          "  console.error(err);",
+          "  process.exitCode = 1;",
+          "});",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+
+      const stdout = execFileSync(process.execPath, [consumerEntry, "audit"], {
+        cwd: consumerDir,
+        encoding: "utf8",
+      });
+      expect(stdout).toBe("");
+    } finally {
+      rmSync(sandbox, { recursive: true, force: true });
+    }
+  }, 120_000);
 });
 
 describe("Ephemeral .lognexus exclusion", () => {
