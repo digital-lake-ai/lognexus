@@ -536,6 +536,9 @@ describe("CLI init --protect-tokens parsing and notices", () => {
     const usage = logs.join("\n");
     for (const token of [
       "gc",
+      "--id",
+      "--title",
+      "--defer-commit",
       "--planned-by",
       "--scope",
       "--signers-from",
@@ -548,5 +551,33 @@ describe("CLI init --protect-tokens parsing and notices", () => {
     ]) {
       expect(usage).toContain(token);
     }
+  });
+
+  it("supports handoff --prompt --defer-commit and rejects --defer-commit without --prompt", async () => {
+    execSync("git init -q", { cwd: tempDir, stdio: "ignore" });
+    execSync('git config user.name "Test Runner"', { cwd: tempDir, stdio: "ignore" });
+    execSync('git config user.email "test@example.com"', { cwd: tempDir, stdio: "ignore" });
+    writeFileSync(join(tempDir, "README.md"), "# test\n", "utf8");
+    execSync("git add README.md", { cwd: tempDir, stdio: "ignore" });
+    execSync('git commit -q -m "chore: init"', { cwd: tempDir, stdio: "ignore" });
+
+    const logs: string[] = [];
+    const errors: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((...parts: unknown[]) => {
+      logs.push(parts.map(String).join(" "));
+    });
+    vi.spyOn(console, "error").mockImplementation((...parts: unknown[]) => {
+      errors.push(parts.map(String).join(" "));
+    });
+    vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
+      throw new Error(`EXIT:${code ?? 0}`);
+    }) as never);
+
+    expect(await main(["handoff", "--prompt", "--defer-commit"])).toBe(0);
+    expect(logs.join("\n")).toContain("Defer commit (`--defer-commit`)");
+    expect(logs.join("\n")).toContain("Do NOT run `git commit`");
+
+    await expect(main(["handoff", "--defer-commit"])).rejects.toThrow("EXIT:1");
+    expect(errors.join("\n")).toContain("--defer-commit requires --prompt");
   });
 });
