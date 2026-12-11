@@ -1081,35 +1081,12 @@ export async function executeSafeSeal(
     candidate.pending.reviewer,
   );
 
-  // M2 + P2 + NB2: enforce clean commit metadata & authoritative base gate across EVERY commit BEFORE C-m6 hooks, confirmFn, or SSH passphrase!
+  const cleanCommitAuthors: Array<{ sha: string; cleanAuthor: string }> = [];
   for (const commit of lineage.commits) {
-    const cleanAuthor = assertCleanCommitMetadata(commit);
-    const sep = evaluateReviewerSeparation(cleanAuthor, candidate.pending.reviewer, enforcedGate);
-    if (sep.violated && sep.severity === "error") {
-      throw new SplitScopeError(
-        "REVIEW_GATE_VIOLATION",
-        `Pre-flight merge gate (${enforcedGate} on ${normalizedBaseBranch}) rejected reviewer "${candidate.pending.reviewer}" against commit ${commit.sha.slice(0, 7)}: ${sep.message ?? "separation violation"}`,
-      );
-    }
-  }
-  if (
-    requireSshsig &&
-    !candidate.pending.allRangeCommits &&
-    candidate.pending.taskBaseSha !== lineage.mergeBase
-  ) {
-    const priorCheck = await verifyBranchReviews({
-      cwd: ws.worktreeRoot,
-      baseRefOrSha: baseSha,
-      headRefOrSha: candidate.pending.taskBaseSha,
-      gateMode: enforcedGate,
-      env,
+    cleanCommitAuthors.push({
+      sha: commit.sha,
+      cleanAuthor: assertCleanCommitMetadata(commit),
     });
-    if (!priorCheck.valid) {
-      throw new SplitScopeError(
-        "REVIEW_VERIFICATION_FAILED",
-        `Prior commits before ${candidate.pending.taskBaseSha.slice(0, 7)} lack valid sshsig review attestations: ${priorCheck.errors.join("; ")}`,
-      );
-    }
   }
 
   const pendingDriftWarnings: string[] = [];
@@ -1240,6 +1217,40 @@ export async function executeSafeSeal(
       renderedHud,
       ...(renderedResiduals !== undefined ? { renderedResiduals } : {}),
     };
+  }
+
+  // M2 + P2 + NB2: enforce authoritative base gate across EVERY commit BEFORE live confirmFn or SSH signing!
+  for (const entry of cleanCommitAuthors) {
+    const sep = evaluateReviewerSeparation(
+      entry.cleanAuthor,
+      candidate.pending.reviewer,
+      enforcedGate,
+    );
+    if (sep.violated && sep.severity === "error") {
+      throw new SplitScopeError(
+        "REVIEW_GATE_VIOLATION",
+        `Pre-flight merge gate (${enforcedGate} on ${normalizedBaseBranch}) rejected reviewer "${candidate.pending.reviewer}" against commit ${entry.sha.slice(0, 7)}: ${sep.message ?? "separation violation"}`,
+      );
+    }
+  }
+  if (
+    requireSshsig &&
+    !candidate.pending.allRangeCommits &&
+    candidate.pending.taskBaseSha !== lineage.mergeBase
+  ) {
+    const priorCheck = await verifyBranchReviews({
+      cwd: ws.worktreeRoot,
+      baseRefOrSha: baseSha,
+      headRefOrSha: candidate.pending.taskBaseSha,
+      gateMode: enforcedGate,
+      env,
+    });
+    if (!priorCheck.valid) {
+      throw new SplitScopeError(
+        "REVIEW_VERIFICATION_FAILED",
+        `Prior commits before ${candidate.pending.taskBaseSha.slice(0, 7)} lack valid sshsig review attestations: ${priorCheck.errors.join("; ")}`,
+      );
+    }
   }
 
   let signed = false;
