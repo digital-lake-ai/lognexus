@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.7.1] - 2026-12-11
+
+### Fixed
+- **Side-Effect-Free Library Entrypoint (`src/version.ts`, `#131`):** Extracted `getCliVersion()`, `isDirectModuleExecution()`, and `isDirectCliExecution()` into a zero-internal-import leaf module (`src/version.ts`) and removed all `./cli.js` / `../cli.js` imports from `src/index.ts`, `src/state/handoff.ts`, `src/notes/attach.ts`, `src/telemetry/collector.ts`, and `src/mcp/server.ts` (`parseCommitArgs` exported directly from `src/commit.ts`). Importing `@digital-lake/lognexus` no longer pulls `src/cli.ts` into the ESM evaluation graph, eliminating the ESM TDZ `ReferenceError` on `INVALID_PLACEHOLDER_HEADS` in `src/audit/audit.ts` and avoiding unintended CLI execution.
+- **Hardened CLI Entrypoint Guard (`src/cli.ts`):** Restricted `isDirectCliExecution(argv1)` fallback matching strictly to realpath-resolved CLI identity or `lognexus` binary launcher shims (`/^lognexus(?:\.cmd|\.ps1|\.exe)?$/i`), rejecting third-party consumer entrypoints named `cli.js`, `cli.cjs`, `cli.mjs`, or `cli.ts`.
+- **Unified Fallback Version Parity (`src/commit.ts`, `src/audit/sshsig-review.ts`, `src/pr/seal.ts`, `src/ui/banner.ts`, `scripts/sync-version.mjs`):** Delegated duplicate package-version fallbacks to `getCliVersion()` and pointed `scripts/sync-version.mjs` Surface #7 to `src/version.ts#getCliVersion`.
+
+---
+
 ## [1.7.0] - 2026-12-11
 
 ### Summary
@@ -633,6 +642,7 @@ Official General Availability (GA) release of **LogNexus** — the universal, Gi
   - Strict linting and formatting via Biome.
   - Automated CI workflow on GitHub Actions.
 
+[1.7.1]: https://github.com/digital-lake-ai/lognexus/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/digital-lake-ai/lognexus/compare/v1.6.5...v1.7.0
 [1.6.5]: https://github.com/digital-lake-ai/lognexus/compare/v1.6.4...v1.6.5
 [1.6.4]: https://github.com/digital-lake-ai/lognexus/compare/v1.6.3...v1.6.4

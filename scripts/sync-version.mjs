@@ -83,6 +83,22 @@ function findCliFallbackVersionLine(lines) {
   return null;
 }
 
+function resolveCliFallbackFile(rootDir) {
+  const versionTsPath = join(rootDir, "src", "version.ts");
+  if (existsSync(versionTsPath)) {
+    return {
+      fullPath: versionTsPath,
+      relativePath: "src/version.ts",
+      surface: "src/version.ts#getCliVersion",
+    };
+  }
+  return {
+    fullPath: join(rootDir, "src", "cli.ts"),
+    relativePath: "src/cli.ts",
+    surface: "src/cli.ts#getCliVersion",
+  };
+}
+
 export function assertStrictSemver(version) {
   if (typeof version !== "string" || !STRICT_SEMVER_RE.test(version)) {
     throw new Error(
@@ -98,7 +114,7 @@ export function readVersionSurfaces(rootDir) {
   const serverPath = join(rootDir, "server.json");
   const pyprojectPath = join(rootDir, "pyproject.toml");
   const pythonInitPath = join(rootDir, "python", "lognexus_mcp", "__init__.py");
-  const cliPath = join(rootDir, "src", "cli.ts");
+  const cliTarget = resolveCliFallbackFile(rootDir);
 
   const pkg = readJsonFile(pkgPath, "package.json");
   const claudePlugin = readJsonFile(claudePluginPath, ".claude-plugin/plugin.json");
@@ -133,10 +149,10 @@ export function readVersionSurfaces(rootDir) {
   const pythonInitLines = splitLines(readFileSync(pythonInitPath, "utf8"));
   const pythonInitMatch = findPythonInitVersionLine(pythonInitLines);
 
-  if (!existsSync(cliPath)) {
-    throw new Error("Missing required file: src/cli.ts");
+  if (!existsSync(cliTarget.fullPath)) {
+    throw new Error(`Missing required file: ${cliTarget.relativePath}`);
   }
-  const cliLines = splitLines(readFileSync(cliPath, "utf8"));
+  const cliLines = splitLines(readFileSync(cliTarget.fullPath, "utf8"));
   const cliMatch = findCliFallbackVersionLine(cliLines);
 
   return {
@@ -168,6 +184,7 @@ export function readVersionSurfaces(rootDir) {
       version: pythonInitMatch ? pythonInitMatch.version : null,
     },
     cliFallback: {
+      surface: cliTarget.surface,
       version: cliMatch ? cliMatch.version : null,
     },
   };
@@ -263,7 +280,7 @@ export function checkVersionParity(rootDir) {
 
   if (surfaces.cliFallback.version !== expectedVersion) {
     mismatches.push({
-      surface: "src/cli.ts#getCliVersion",
+      surface: surfaces.cliFallback.surface,
       actual: surfaces.cliFallback.version,
       expected: expectedVersion,
     });
@@ -287,7 +304,7 @@ export function syncVersionSurfaces(rootDir, nextVersion) {
   const serverPath = join(rootDir, "server.json");
   const pyprojectPath = join(rootDir, "pyproject.toml");
   const pythonInitPath = join(rootDir, "python", "lognexus_mcp", "__init__.py");
-  const cliPath = join(rootDir, "src", "cli.ts");
+  const cliTarget = resolveCliFallbackFile(rootDir);
 
   // Stage all updates in memory first so validation errors never leave partial writes.
   const pendingWrites = [];
@@ -375,22 +392,24 @@ export function syncVersionSurfaces(rootDir, nextVersion) {
     content: pythonInitLines.join(pythonInitEol),
   });
 
-  if (!existsSync(cliPath)) {
-    throw new Error("Missing required file: src/cli.ts");
+  if (!existsSync(cliTarget.fullPath)) {
+    throw new Error(`Missing required file: ${cliTarget.relativePath}`);
   }
-  const cliRaw = readFileSync(cliPath, "utf8");
+  const cliRaw = readFileSync(cliTarget.fullPath, "utf8");
   const cliEol = detectEol(cliRaw);
   const cliLines = splitLines(cliRaw);
   const cliMatch = findCliFallbackVersionLine(cliLines);
   if (!cliMatch) {
-    throw new Error("Unable to locate fallback return statement inside getCliVersion() in src/cli.ts.");
+    throw new Error(
+      `Unable to locate fallback return statement inside getCliVersion() in ${cliTarget.relativePath}.`,
+    );
   }
   const indentLength = cliLines[cliMatch.index].length - cliLines[cliMatch.index].trimStart().length;
   const indent = cliLines[cliMatch.index].slice(0, indentLength);
   cliLines[cliMatch.index] = `${indent}return "${nextVersion}";`;
   pendingWrites.push({
-    relativePath: "src/cli.ts",
-    fullPath: cliPath,
+    relativePath: cliTarget.relativePath,
+    fullPath: cliTarget.fullPath,
     content: cliLines.join(cliEol),
   });
 

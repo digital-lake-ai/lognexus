@@ -337,4 +337,32 @@ describe("scripts/sync-version.mjs", () => {
     expect(readFileSync(join(root, "package.json"), "utf8")).toBe(beforePkg);
     expect(readFileSync(join(root, "src", "cli.ts"), "utf8")).toBe(beforeCli);
   });
+
+  it("targets src/version.ts#getCliVersion when src/version.ts exists", () => {
+    const root = createFixtureRoot("1.7.0");
+    writeFileSync(
+      join(root, "src", "version.ts"),
+      [
+        "export function getCliVersion(): string {",
+        "  try {",
+        "    if (process.env.FAKE_PKG) return process.env.FAKE_PKG;",
+        "  } catch {",
+        "    // ignore",
+        "  }",
+        '  return "1.6.9";',
+        "}",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const drift = checkVersionParity(root);
+    expect(drift.ok).toBe(false);
+    expect(drift.mismatches.map((m) => m.surface)).toContain("src/version.ts#getCliVersion");
+
+    const synced = syncVersionSurfaces(root, "1.7.1");
+    expect(synced.updatedFiles).toContain("src/version.ts");
+    expect(checkVersionParity(root).ok).toBe(true);
+    expect(readFileSync(join(root, "src", "version.ts"), "utf8")).toContain('  return "1.7.1";');
+  });
 });
