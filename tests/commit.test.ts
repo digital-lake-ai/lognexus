@@ -1205,12 +1205,14 @@ describe("Scoped Commit Engine (executeScopedCommit)", () => {
     const trailingSlashes = `x${"/".repeat(100_000)}`;
     const wrappedSlashes = `${"/".repeat(100_000)}x${"/".repeat(100_000)}`;
     const adversarialIdentity = `(${" ".repeat(60_000)})gemini-4-hydrogen`;
+    const slashAdversarialIdentity = `x${"/".repeat(50_000)}gemini-4-hydrogen`;
 
     const t0 = performance.now();
     expect(trimTrailingSlashes(leadingSlashes)).toBe(leadingSlashes);
     expect(trimTrailingSlashes(trailingSlashes)).toBe("x");
     expect(trimSlashes(wrappedSlashes)).toBe("x");
     expect(inferTierFromAuthor(adversarialIdentity)).toBe("tier-2");
+    expect(inferTierFromAuthor(slashAdversarialIdentity)).toBe("tier-2");
     const elapsedMs = performance.now() - t0;
     expect(elapsedMs).toBeLessThan(100);
 

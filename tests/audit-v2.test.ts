@@ -4,7 +4,12 @@ import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { runAuditV2 } from "../src/audit/audit-v2.js";
+import {
+  containsRefPrefixToken,
+  listIgnoredCheckpointRefs,
+  refMatchesPrefixBoundary,
+  runAuditV2,
+} from "../src/audit/audit-v2.js";
 import {
   prepareTaskReview,
   resolveSshKeygenBin,
@@ -273,44 +278,6 @@ describe("Audit V2 Invariant Engine (src/audit/audit-v2.ts)", () => {
     expect(inv7Fail.checks.find((c) => c.id === "INV-7")?.passed).toBe(false);
     git(["update-ref", "-d", "refs/checkpoints/cp1"], strict.repoDir);
 
-    // #137: trailing slashes + adversarial slash-heavy ignoredRefPrefixes normalize in O(N) linear time
-    const slashHeavyAudit = await runAuditV2({
-      cwd: strict.repoDir,
-      baseRefOrSha: "main",
-      policyJson: {
-        profile: "default",
-        requireSshsig: true,
-        ignoredRefPrefixes: ["refs/checkpoints///", `${"/".repeat(50_000)}x`],
-      },
-    });
-    expect(slashHeavyAudit.checks.find((c) => c.id === "INV-7")?.passed).toBe(true);
-
-    git(["update-ref", "refs/checkpoints-evil/cp0", commitSha], strict.repoDir);
-    const slashEvilPass = await runAuditV2({
-      cwd: strict.repoDir,
-      baseRefOrSha: "main",
-      policyJson: {
-        profile: "default",
-        requireSshsig: true,
-        ignoredRefPrefixes: ["refs/checkpoints///", `${"/".repeat(50_000)}x`],
-      },
-    });
-    expect(slashEvilPass.checks.find((c) => c.id === "INV-7")?.passed).toBe(true);
-    git(["update-ref", "-d", "refs/checkpoints-evil/cp0"], strict.repoDir);
-
-    git(["update-ref", "refs/checkpoints/cp2", commitSha], strict.repoDir);
-    const slashMatchedFail = await runAuditV2({
-      cwd: strict.repoDir,
-      baseRefOrSha: "main",
-      policyJson: {
-        profile: "default",
-        requireSshsig: true,
-        ignoredRefPrefixes: ["refs/checkpoints///", `${"/".repeat(50_000)}x`],
-      },
-    });
-    expect(slashMatchedFail.checks.find((c) => c.id === "INV-7")?.passed).toBe(false);
-    git(["update-ref", "-d", "refs/checkpoints/cp2"], strict.repoDir);
-
     // B2: older signersFromRef without allowed_signers cannot downgrade sshsig on strict base
     const earlierSha = strict.baseSha;
     const downgradeAttempt = await runAuditV2({
@@ -498,4 +465,61 @@ describe("Audit V2 Invariant Engine (src/audit/audit-v2.ts)", () => {
       ),
     ).toBe(true);
   }, 240_000);
+
+  it("normalizes trailing slashes and resists ReDoS in refMatchesPrefixBoundary, containsRefPrefixToken, and listIgnoredCheckpointRefs", async () => {
+    expect(refMatchesPrefixBoundary("refs/checkpoints/cp1", "refs/checkpoints///")).toBe(true);
+    expect(refMatchesPrefixBoundary("refs/checkpoints", "refs/checkpoints///")).toBe(true);
+    expect(refMatchesPrefixBoundary("refs/checkpoints-evil/cp0", "refs/checkpoints///")).toBe(
+      false,
+    );
+    expect(refMatchesPrefixBoundary("refs/checkpoints/cp1", "////")).toBe(false);
+
+    expect(
+      containsRefPrefixToken("imported refs/checkpoints/cp1 state", "refs/checkpoints///"),
+    ).toBe(true);
+    expect(
+      containsRefPrefixToken("imported refs/checkpoints-evil/cp0 state", "refs/checkpoints///"),
+    ).toBe(false);
+    expect(containsRefPrefixToken("anything", "////")).toBe(false);
+
+    const hostileNonTrailing = `x${"/".repeat(50_000)}x`;
+    const hostileTrailing = `refs/checkpoints${"/".repeat(50_000)}`;
+
+    const t0 = performance.now();
+    expect(refMatchesPrefixBoundary("refs/checkpoints/cp1", hostileNonTrailing)).toBe(false);
+    expect(refMatchesPrefixBoundary("refs/checkpoints/cp1", hostileTrailing)).toBe(true);
+    expect(containsRefPrefixToken("imported refs/checkpoints/cp1 state", hostileNonTrailing)).toBe(
+      false,
+    );
+    expect(containsRefPrefixToken("imported refs/checkpoints/cp1 state", hostileTrailing)).toBe(
+      true,
+    );
+    const helperElapsedMs = performance.now() - t0;
+    expect(helperElapsedMs).toBeLessThan(100);
+
+    const repoDir = await makeTempDir("lognexus-audit-v2-refs-");
+    git(["init", "-b", "main"], repoDir);
+    git(["config", "user.name", "Test"], repoDir);
+    git(["config", "user.email", "test@example.com"], repoDir);
+    git(["config", "commit.gpgsign", "false"], repoDir);
+    git(["commit", "--allow-empty", "-m", "chore: seed"], repoDir);
+    const seedSha = git(["rev-parse", "HEAD"], repoDir);
+
+    git(["update-ref", "refs/checkpoints-evil/cp0", seedSha], repoDir);
+    const tList0 = performance.now();
+    const withoutMatch = listIgnoredCheckpointRefs(repoDir, [
+      "  refs/checkpoints///  ",
+      hostileNonTrailing,
+      "////",
+    ]);
+    const listElapsedMs = performance.now() - tList0;
+    expect(listElapsedMs).toBeLessThan(2000);
+    expect(withoutMatch).toHaveLength(2);
+    expect(withoutMatch.every((entry) => entry.objects.size === 0)).toBe(true);
+
+    git(["update-ref", "refs/checkpoints/cp1", seedSha], repoDir);
+    const withMatch = listIgnoredCheckpointRefs(repoDir, ["  refs/checkpoints///  "]);
+    expect(withMatch).toHaveLength(1);
+    expect(withMatch[0]?.objects.has(seedSha)).toBe(true);
+  });
 });
