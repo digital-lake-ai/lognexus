@@ -8,6 +8,7 @@ import {
   resolveScope,
 } from "../state/split-scope.js";
 import type { TaskContract, UpstreamDecisionBudget } from "../state/upstream-adapter.js";
+import { SplitScopeError } from "../utils/ntfs-io.js";
 import { parseIdentity } from "./audit.js";
 import {
   hasAllowedSignersAtGitRef,
@@ -267,6 +268,20 @@ export async function runAuditV2(params: AuditV2Params = {}): Promise<AuditV2Res
   const headSha = execGitSafe(["rev-parse", "--verify", `${headRef}^{commit}`], {
     cwd: ws.worktreeRoot,
   }).stdout;
+  let signersSha: string | undefined;
+  if (signersRefValidated !== undefined) {
+    const signersRes = execGitSafe(["rev-parse", "--verify", `${signersRefValidated}^{commit}`], {
+      cwd: ws.worktreeRoot,
+      allowNonZero: true,
+    });
+    if (signersRes.exitCode !== 0 || !signersRes.stdout) {
+      throw new SplitScopeError(
+        "INVALID_CLI_ARGS",
+        `Invalid or unresolvable signersFromRef "${signersRefValidated}".`,
+      );
+    }
+    signersSha = signersRes.stdout;
+  }
   const mbRes = execGitSafe(["merge-base", baseSha, headSha], {
     cwd: ws.worktreeRoot,
     allowNonZero: true,
@@ -275,7 +290,7 @@ export async function runAuditV2(params: AuditV2Params = {}): Promise<AuditV2Res
 
   const policyAtBase = loadAuditPolicyFromGitRef(baseSha, ws.worktreeRoot);
   const effectiveProtectedPatterns = resolveEffectiveProtectedPatterns(policyAtBase);
-  const signersAnchor = signersRefValidated ?? baseSha;
+  const signersAnchor = signersSha ?? baseSha;
   const enforceAtBase = resolveEffectiveSshsigRequirement({
     baseRef: baseSha,
     targetDir: ws.worktreeRoot,
@@ -522,7 +537,7 @@ export async function runAuditV2(params: AuditV2Params = {}): Promise<AuditV2Res
           cwd: ws.worktreeRoot,
           baseRefOrSha: baseRef,
           headRefOrSha: headSha,
-          signersFromRef: params.signersFromRef,
+          signersFromRef: signersSha,
           allowedSignersContent: params.allowedSignersContent,
           env: params.env,
         });

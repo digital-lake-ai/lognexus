@@ -1,12 +1,21 @@
 import { execFileSync } from "node:child_process";
+import { copyFileSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import {
+  prepareTaskReview,
+  resolveSshKeygenBin,
+  signTaskReview,
+  TEST_TTY_BYPASS_SYMBOL,
+} from "../src/audit/sshsig-review.js";
 import {
   buildIsolatedAuditWorkflowYaml,
   validateAuditorAnchor,
 } from "../src/ci/workflow-template.js";
+import { appendCanonicalNote, LOGNEXUS_NOTES_REF } from "../src/notes/ndjson-notes.js";
 import {
   formatSealDryRunHud,
   ICON_VARIANTS,
@@ -198,12 +207,15 @@ describe("Native ANSI Seal Banner/HUD (src/ui/banner.ts) & 2-Job CI Template (sr
     expect(npmPrScript).not.toContain("check-protected");
 
     const shC = ["$", "{C}"].join("");
+    expect(npmYaml).toContain(`BASE_OID=$(git rev-parse --verify "${shC}^1^{commit}")`);
+    expect(npmYaml).toContain(`HEAD_OID=$(git rev-parse --verify "${shC}^2^{commit}")`);
     expect(npmYaml).toContain(
-      `node "$AUDITOR_BIN" audit --base "${shC}^1" --head "${shC}^2" --ci --signers-from "${shC}^1"`,
+      'node "$AUDITOR_BIN" audit --base "$BASE_OID" --head "$HEAD_OID" --ci --signers-from "$BASE_OID"',
     );
     expect(npmYaml).toContain(
-      `node "$AUDITOR_BIN" check-protected --base "${shC}^1" --head "${shC}^2" --signers-from "${shC}^1"`,
+      'node "$AUDITOR_BIN" check-protected --base "$BASE_OID" --head "$HEAD_OID" --signers-from "$BASE_OID"',
     );
+    expect(npmYaml).not.toContain(`--signers-from "${shC}^1"`);
   });
 
   it("I22-M1/N6/N7/N9: bundle-mode CI template detects deleted auditor on PR and enforces --no-ff push topology", async () => {
@@ -232,12 +244,15 @@ describe("Native ANSI Seal Banner/HUD (src/ui/banner.ts) & 2-Job CI Template (sr
     expect(prScript).not.toContain("--ci");
     expect(prScript).not.toContain("--signers-from");
     expect(prScript).not.toContain("check-protected");
+    expect(bundleYaml).toContain(`BASE_OID=$(git rev-parse --verify "${shC}^1^{commit}")`);
+    expect(bundleYaml).toContain(`HEAD_OID=$(git rev-parse --verify "${shC}^2^{commit}")`);
     expect(bundleYaml).toContain(
-      `node "$AUDITOR_BIN" audit --base "${shC}^1" --head "${shC}^2" --ci --signers-from "${shC}^1"`,
+      'node "$AUDITOR_BIN" audit --base "$BASE_OID" --head "$HEAD_OID" --ci --signers-from "$BASE_OID"',
     );
     expect(bundleYaml).toContain(
-      `node "$AUDITOR_BIN" check-protected --base "${shC}^1" --head "${shC}^2" --signers-from "${shC}^1"`,
+      'node "$AUDITOR_BIN" check-protected --base "$BASE_OID" --head "$HEAD_OID" --signers-from "$BASE_OID"',
     );
+    expect(bundleYaml).not.toContain(`--signers-from "${shC}^1"`);
 
     const repo = await makeTempDir("lognexus-ci-bash-");
     execFileSync("git", ["init", "-b", "main"], { cwd: repo, stdio: "ignore", shell: false });
@@ -345,4 +360,205 @@ describe("Native ANSI Seal Banner/HUD (src/ui/banner.ts) & 2-Job CI Template (sr
     expect(yaml.indexOf("ACTUAL_SRI")).toBeLessThan(yaml.indexOf("tar -xzf"));
     expect(yaml.indexOf("tar -xzf")).toBeLessThan(yaml.indexOf("npm install --omit=dev"));
   });
+
+  it("executes generated push Bash block against compiled dist/cli.js with and without allowed_signers", async () => {
+    const bashBin = findBashBin();
+    if (!bashBin) return;
+
+    const npmYaml = buildIsolatedAuditWorkflowYaml({
+      anchor: {
+        mode: "npm",
+        version: "1.7.2",
+        integrity: `sha512-${"A".repeat(86)}==`,
+      },
+    });
+    const pushMatch =
+      /First-parent topology & gate audit on main push[^\n]*\n\s+if: github\.event_name == 'push'[\s\S]*?run: \|\n([\s\S]*)$/.exec(
+        npmYaml,
+      );
+    expect(pushMatch).not.toBeNull();
+    const pushScript = (pushMatch?.[1] ?? "").replace(/^ {10}/gm, "");
+
+    const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+    const tscBin = path.join(repoRoot, "node_modules", "typescript", "bin", "tsc");
+    const sandbox = mkdtempSync(path.join(os.tmpdir(), "lognexus-ci-push-bash-"));
+
+    try {
+      execFileSync(
+        process.execPath,
+        [
+          tscBin,
+          "-p",
+          path.join(repoRoot, "tsconfig.json"),
+          "--outDir",
+          path.join(sandbox, "dist"),
+        ],
+        { cwd: repoRoot, stdio: "pipe", shell: false },
+      );
+      copyFileSync(path.join(repoRoot, "package.json"), path.join(sandbox, "package.json"));
+      symlinkSync(
+        path.join(repoRoot, "node_modules"),
+        path.join(sandbox, "node_modules"),
+        "junction",
+      );
+      const auditorBin = path.join(sandbox, "dist", "cli.js").replace(/\\/g, "/");
+
+      const repo = path.join(sandbox, "repo");
+      await fsp.mkdir(path.join(repo, ".lognexus"), { recursive: true });
+      await fsp.mkdir(path.join(repo, "src"), { recursive: true });
+      const git = (args: string[]) =>
+        execFileSync("git", args, {
+          cwd: repo,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+          shell: false,
+        }).trim();
+
+      git(["init", "-b", "main"]);
+      git(["config", "user.name", "CI Tester"]);
+      git(["config", "user.email", "ci@example.com"]);
+      git(["config", "commit.gpgsign", "false"]);
+      await fsp.writeFile(
+        path.join(repo, ".lognexus", "routing.md"),
+        "routing: confirm\nreview_gate: intra-fleet\n",
+        "utf8",
+      );
+      await fsp.writeFile(path.join(repo, "README.md"), "# Base\n", "utf8");
+      git(["add", "-A"]);
+      git(["commit", "-m", "chore(#0/T0): root"]);
+      const beforeA = git(["rev-parse", "HEAD"]);
+
+      // Case A: standard --no-ff merge without allowed_signers (else branch)
+      git(["checkout", "-b", "issue/10-push", beforeA]);
+      await fsp.writeFile(path.join(repo, "src", "a.ts"), "export const a = 1;\n", "utf8");
+      git(["add", "src/a.ts"]);
+      git([
+        "commit",
+        "-m",
+        "feat(#10/T1): add a",
+        "-m",
+        "Planned-by: google/gemini-4-carbon-high (antigravity)\nAuthored-by: google/gemini-4-hydrogen-high (antigravity)",
+      ]);
+      const shaA = git(["rev-parse", "HEAD"]);
+      await appendCanonicalNote(
+        repo,
+        shaA,
+        {
+          schemaVersion: "1.0.0",
+          issue: { id: 10 },
+          subtask: {
+            id: "T1",
+            tier: "tier-2",
+            contract: { allowedFiles: ["src/**"], forbiddenFiles: [], decisionBudget: "narrow" },
+          },
+          author: "google/gemini-4-hydrogen-high (antigravity)",
+        },
+        LOGNEXUS_NOTES_REF,
+      );
+      git(["checkout", "main"]);
+      git([
+        "merge",
+        "--no-ff",
+        "issue/10-push",
+        "-m",
+        "Merge PR #10",
+        "-m",
+        "Reviewed-by: google/gemini-4-neon-high (antigravity)",
+      ]);
+      const afterA = git(["rev-parse", "HEAD"]);
+
+      const runPushBash = (beforeSha: string, afterSha: string) =>
+        execFileSync(bashBin, ["-c", pushScript], {
+          cwd: repo,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+          env: {
+            ...process.env,
+            BEFORE_SHA: beforeSha,
+            AFTER_SHA: afterSha,
+            AUDITOR_BIN: auditorBin,
+            MSYS_NO_PATHCONV: "1",
+          },
+          shell: false,
+        });
+
+      const outA = runPushBash(beforeA, afterA);
+      expect(outA).toContain("INV-1");
+
+      // Case B: strict --no-ff merge WITH .lognexus/allowed_signers on base (if branch: audit + check-protected with --signers-from "$BASE_OID")
+      const keyPath = path.join(sandbox, "reviewer_ed25519");
+      const signer = "reviewer@digital-lake.local";
+      execFileSync(resolveSshKeygenBin(), ["-q", "-t", "ed25519", "-N", "", "-f", keyPath], {
+        stdio: "ignore",
+        shell: false,
+      });
+      const pubKey = (await fsp.readFile(`${keyPath}.pub`, "utf8")).trim();
+      await fsp.writeFile(
+        path.join(repo, ".lognexus", "allowed_signers"),
+        `${signer} namespaces="lognexus-review" ${pubKey}\n`,
+        "utf8",
+      );
+      git(["add", ".lognexus/allowed_signers"]);
+      git(["commit", "-m", "chore(#0/T2): add allowed_signers"]);
+      const beforeB = git(["rev-parse", "HEAD"]);
+
+      git(["checkout", "-b", "issue/11-strict-push", beforeB]);
+      await fsp.writeFile(path.join(repo, "src", "b.ts"), "export const b = 2;\n", "utf8");
+      git(["add", "src/b.ts"]);
+      git([
+        "commit",
+        "-m",
+        "feat(#11/T1): add b",
+        "-m",
+        "Planned-by: google/gemini-4-carbon-high (antigravity)\nAuthored-by: google/gemini-4-hydrogen-high (antigravity)",
+      ]);
+      const shaB = git(["rev-parse", "HEAD"]);
+      await appendCanonicalNote(
+        repo,
+        shaB,
+        {
+          schemaVersion: "1.0.0",
+          issue: { id: 11 },
+          subtask: {
+            id: "T1",
+            tier: "tier-2",
+            contract: { allowedFiles: ["src/**"], forbiddenFiles: [], decisionBudget: "narrow" },
+          },
+          author: "google/gemini-4-hydrogen-high (antigravity)",
+        },
+        LOGNEXUS_NOTES_REF,
+      );
+      await prepareTaskReview({
+        cwd: repo,
+        taskId: "T1",
+        verdict: "APPROVED",
+        summary: "Strict push LGTM",
+        reviewer: "google/gemini-4-neon-high (antigravity)",
+      });
+      await signTaskReview({
+        cwd: repo,
+        taskId: "T1",
+        keyPath,
+        signer,
+        [TEST_TTY_BYPASS_SYMBOL]: true,
+      });
+      git(["checkout", "main"]);
+      git([
+        "merge",
+        "--no-ff",
+        "issue/11-strict-push",
+        "-m",
+        "Merge PR #11",
+        "-m",
+        "Reviewed-by: google/gemini-4-neon-high (antigravity)",
+      ]);
+      const afterB = git(["rev-parse", "HEAD"]);
+
+      const outB = runPushBash(beforeB, afterB);
+      expect(outB).toContain("INV-6");
+      expect(outB).toContain('"clean": true');
+    } finally {
+      rmSync(sandbox, { recursive: true, force: true });
+    }
+  }, 120_000);
 });

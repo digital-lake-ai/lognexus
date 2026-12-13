@@ -213,6 +213,9 @@ export async function handleSealCli(
   console.log(
     `[OK] Sealed ${result.branch} -> ${result.baseBranch} (${result.tipSha.slice(0, 7)}) | sshsig: ${result.requireSshsig ? "STRICT" : "STANDARD"}`,
   );
+  if (result.postPullNotice) {
+    console.log(result.postPullNotice);
+  }
   if (result.residuals) {
     if (result.residuals.cleanedFreeBranches.length > 0) {
       console.log(`     Cleaned free branches: ${result.residuals.cleanedFreeBranches.join(", ")}`);
@@ -289,6 +292,20 @@ export async function handleCheckProtectedCli(args: readonly string[]): Promise<
   const headSha = execGitSafe(["rev-parse", "--verify", `${headRef}^{commit}`], {
     cwd: ws.worktreeRoot,
   }).stdout;
+  let signersSha: string | undefined;
+  if (signersFrom !== undefined) {
+    const signersRes = execGitSafe(["rev-parse", "--verify", `${signersFrom}^{commit}`], {
+      cwd: ws.worktreeRoot,
+      allowNonZero: true,
+    });
+    if (signersRes.exitCode !== 0 || !signersRes.stdout) {
+      throw new SplitScopeError(
+        "INVALID_CLI_ARGS",
+        `Invalid or unresolvable --signers-from "${signersFrom}".`,
+      );
+    }
+    signersSha = signersRes.stdout;
+  }
 
   const policyAtBase = loadAuditPolicyFromGitRef(baseSha, ws.worktreeRoot);
   if (!policyAtBase.valid) {
@@ -352,7 +369,7 @@ export async function handleCheckProtectedCli(args: readonly string[]): Promise<
     cwd: ws.worktreeRoot,
     baseRefOrSha: baseSha,
     headRefOrSha: headSha,
-    signersFromRef: signersFrom,
+    signersFromRef: signersSha,
   });
   const finalReport = detectBranchRangeDrift(
     ws,

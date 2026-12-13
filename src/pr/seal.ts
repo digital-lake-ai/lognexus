@@ -170,8 +170,43 @@ export interface SealPipelineResult {
   changedFiles: string[];
   asciiGraph: string;
   archivedScopes: string[];
+  postSyncPulled?: boolean;
+  changedLockfiles?: string[];
+  postPullNotice?: string;
+  gateBlockers?: string[];
   renderedHud?: string;
   renderedResiduals?: string;
+}
+
+const LOCKFILE_SYNC_COMMANDS: Readonly<Record<string, string>> = {
+  "package-lock.json": "npm ci",
+  "npm-shrinkwrap.json": "npm ci",
+  "pnpm-lock.yaml": "pnpm install --frozen-lockfile",
+  "yarn.lock": "yarn install --immutable",
+  "bun.lock": "bun install --frozen-lockfile",
+  "bun.lockb": "bun install --frozen-lockfile",
+  "uv.lock": "uv sync --frozen",
+  "poetry.lock": "poetry install --sync",
+  "Cargo.lock": "cargo fetch --locked",
+};
+
+function detectChangedLockfiles(changedFiles: readonly string[]): {
+  lockfiles: string[];
+  syncCommands: string[];
+} {
+  const lockfiles: string[] = [];
+  const commandsSet = new Set<string>();
+  for (const filePath of changedFiles) {
+    const base = path.posix.basename(filePath.replace(/\\/g, "/"));
+    const syncCmd = Object.hasOwn(LOCKFILE_SYNC_COMMANDS, base)
+      ? LOCKFILE_SYNC_COMMANDS[base]
+      : undefined;
+    if (syncCmd) {
+      lockfiles.push(filePath);
+      commandsSet.add(syncCmd);
+    }
+  }
+  return { lockfiles, syncCommands: Array.from(commandsSet) };
 }
 
 interface TipReviewInspection {
@@ -1121,6 +1156,43 @@ export async function executeSafeSeal(
   const mainWorktreePath = findWorktreeHoldingBranch(ws, normalizedBaseBranch, initialWorktrees);
   const cliVersion = params.cliVersion ?? getCliVersion();
 
+  // M2 + P2 + NB2: evaluate live gate blockers once so dryRun HUD surfaces them and live seal fails closed!
+  const gateBlockers: string[] = [];
+  let firstGateViolation: SplitScopeError | null = null;
+  for (const entry of cleanCommitAuthors) {
+    const sep = evaluateReviewerSeparation(
+      entry.cleanAuthor,
+      candidate.pending.reviewer,
+      enforcedGate,
+    );
+    if (sep.violated && sep.severity === "error") {
+      const msg = `Pre-flight merge gate (${enforcedGate} on ${normalizedBaseBranch}) rejected reviewer "${candidate.pending.reviewer}" against commit ${entry.sha.slice(0, 7)}: ${sep.message ?? "separation violation"}`;
+      gateBlockers.push(msg);
+      if (!firstGateViolation) {
+        firstGateViolation = new SplitScopeError("REVIEW_GATE_VIOLATION", msg);
+      }
+    }
+  }
+  let firstPriorViolation: SplitScopeError | null = null;
+  if (
+    requireSshsig &&
+    !candidate.pending.allRangeCommits &&
+    candidate.pending.taskBaseSha !== lineage.mergeBase
+  ) {
+    const priorCheck = await verifyBranchReviews({
+      cwd: ws.worktreeRoot,
+      baseRefOrSha: baseSha,
+      headRefOrSha: candidate.pending.taskBaseSha,
+      gateMode: enforcedGate,
+      env,
+    });
+    if (!priorCheck.valid) {
+      const msg = `Prior commits before ${candidate.pending.taskBaseSha.slice(0, 7)} lack valid sshsig review attestations: ${priorCheck.errors.join("; ")}`;
+      gateBlockers.push(msg);
+      firstPriorViolation = new SplitScopeError("REVIEW_VERIFICATION_FAILED", msg);
+    }
+  }
+
   if (params.dryRun) {
     const dryResiduals = await inspectAndCleanResiduals({
       ws,
@@ -1154,6 +1226,7 @@ export async function executeSafeSeal(
       observedPairing,
       pendingMetadataDrift,
       pendingDriftWarnings,
+      gateBlockers,
       callerOnBaseBranch,
       mainWorktreePath,
       requireSshsig,
@@ -1187,6 +1260,7 @@ export async function executeSafeSeal(
             observedPairing: frozenSnapshot.observedPairing,
             pendingMetadataDrift: frozenSnapshot.pendingMetadataDrift,
             pendingDriftWarnings: frozenSnapshot.pendingDriftWarnings,
+            gateBlockers: frozenSnapshot.gateBlockers,
             callerOnBaseBranch: frozenSnapshot.callerOnBaseBranch,
             mainWorktreePath: frozenSnapshot.mainWorktreePath,
             signer: frozenSnapshot.signer,
@@ -1219,38 +1293,11 @@ export async function executeSafeSeal(
     };
   }
 
-  // M2 + P2 + NB2: enforce authoritative base gate across EVERY commit BEFORE live confirmFn or SSH signing!
-  for (const entry of cleanCommitAuthors) {
-    const sep = evaluateReviewerSeparation(
-      entry.cleanAuthor,
-      candidate.pending.reviewer,
-      enforcedGate,
-    );
-    if (sep.violated && sep.severity === "error") {
-      throw new SplitScopeError(
-        "REVIEW_GATE_VIOLATION",
-        `Pre-flight merge gate (${enforcedGate} on ${normalizedBaseBranch}) rejected reviewer "${candidate.pending.reviewer}" against commit ${entry.sha.slice(0, 7)}: ${sep.message ?? "separation violation"}`,
-      );
-    }
+  if (firstGateViolation) {
+    throw firstGateViolation;
   }
-  if (
-    requireSshsig &&
-    !candidate.pending.allRangeCommits &&
-    candidate.pending.taskBaseSha !== lineage.mergeBase
-  ) {
-    const priorCheck = await verifyBranchReviews({
-      cwd: ws.worktreeRoot,
-      baseRefOrSha: baseSha,
-      headRefOrSha: candidate.pending.taskBaseSha,
-      gateMode: enforcedGate,
-      env,
-    });
-    if (!priorCheck.valid) {
-      throw new SplitScopeError(
-        "REVIEW_VERIFICATION_FAILED",
-        `Prior commits before ${candidate.pending.taskBaseSha.slice(0, 7)} lack valid sshsig review attestations: ${priorCheck.errors.join("; ")}`,
-      );
-    }
+  if (firstPriorViolation) {
+    throw firstPriorViolation;
   }
 
   let signed = false;
@@ -1375,6 +1422,16 @@ export async function executeSafeSeal(
     worktrees: postWorktrees,
   });
 
+  const lockfileInfo = detectChangedLockfiles(lineage.changedFiles);
+  const lockTargetLabel =
+    lockfileInfo.syncCommands.length === 1 && lockfileInfo.syncCommands[0] === "npm ci"
+      ? "local node_modules"
+      : "local dependencies";
+  const postPullNotice =
+    postSyncPulled && lockfileInfo.lockfiles.length > 0
+      ? `[INFO] Lockfile changed in merge (${lockfileInfo.lockfiles.join(", ")}); run '${lockfileInfo.syncCommands.join(" && ")}' on ${normalizedBaseBranch} to sync ${lockTargetLabel}.`
+      : undefined;
+
   const liveResult: SealResultSnapshot = {
     dryRun: false,
     signed,
@@ -1404,6 +1461,9 @@ export async function executeSafeSeal(
     changedFiles: lineage.changedFiles,
     asciiGraph: lineage.asciiGraph,
     archivedScopes,
+    postSyncPulled,
+    changedLockfiles: lockfileInfo.lockfiles,
+    ...(postPullNotice ? { postPullNotice } : {}),
   };
   const renderedResiduals = params.hooks?.formatResiduals
     ? params.hooks.formatResiduals(deepFreeze(structuredClone(residuals)))

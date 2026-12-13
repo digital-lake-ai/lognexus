@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.7.3] - 2026-12-13
+
+### Fixed
+- **CI `on: push` 40-Hex OID Resolution (`src/ci/workflow-template.ts`, `src/audit/audit-v2.ts`, `src/pr/merge.ts`, `src/cli-v17.ts`, `src/state/split-scope.ts`):** Updated `buildIsolatedAuditWorkflowYaml()` (`bundle` and `npm` modes) so the `push` topology/gate loop resolves `BASE_OID=$(git rev-parse --verify "${C}^1^{commit}")` and `HEAD_OID=$(git rev-parse --verify "${C}^2^{commit}")` in Bash before invoking `audit` and `check-protected` (eliminating `validateGitReference` `illegal characters` rejections on `<sha>^1` passed to `--signers-from`). Also resolved `signersFromRef` / `baseRef` commitish suffixes to 40-hex OIDs in TypeScript callers (`runAuditV2`, `buildPrMergeTrailersBody`, `handleCheckProtectedCli`, `detectBranchRangeDrift`) without relaxing `validateGitReference`.
+
+### Added
+- **Multi-Ecosystem Post-Pull Lockfile Notice & Dry-Run Gate Blockers (`src/pr/seal.ts`, `src/ui/banner.ts`, `src/cli-v17.ts`):** Exposed `postSyncPulled`, `changedLockfiles`, and `postPullNotice` on `SealPipelineResult` (printing `[INFO] Lockfile changed in merge ...` in non-JSON CLI mode when `git pull --ff-only` updates lockfiles such as `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock*`, `uv.lock`, `poetry.lock`, or `Cargo.lock`). Evaluated live gate blockers before `dryRun` return so `lognexus seal --dry-run` surfaces `gateBlockers` and `[BLOQUEO GATE EN VIVO]` in the ANSI HUD whenever reviewer separation or prior `sshsig` checks would fail live `seal`.
+
+---
+
 ## [1.7.2] - 2026-12-11
 
 ### Fixed
@@ -652,6 +662,7 @@ Official General Availability (GA) release of **LogNexus** — the universal, Gi
   - Strict linting and formatting via Biome.
   - Automated CI workflow on GitHub Actions.
 
+[1.7.3]: https://github.com/digital-lake-ai/lognexus/compare/v1.7.2...v1.7.3
 [1.7.2]: https://github.com/digital-lake-ai/lognexus/compare/v1.7.1...v1.7.2
 [1.7.1]: https://github.com/digital-lake-ai/lognexus/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/digital-lake-ai/lognexus/compare/v1.6.5...v1.7.0
