@@ -273,6 +273,44 @@ describe("Audit V2 Invariant Engine (src/audit/audit-v2.ts)", () => {
     expect(inv7Fail.checks.find((c) => c.id === "INV-7")?.passed).toBe(false);
     git(["update-ref", "-d", "refs/checkpoints/cp1"], strict.repoDir);
 
+    // #137: trailing slashes + adversarial slash-heavy ignoredRefPrefixes normalize in O(N) linear time
+    const slashHeavyAudit = await runAuditV2({
+      cwd: strict.repoDir,
+      baseRefOrSha: "main",
+      policyJson: {
+        profile: "default",
+        requireSshsig: true,
+        ignoredRefPrefixes: ["refs/checkpoints///", `${"/".repeat(50_000)}x`],
+      },
+    });
+    expect(slashHeavyAudit.checks.find((c) => c.id === "INV-7")?.passed).toBe(true);
+
+    git(["update-ref", "refs/checkpoints-evil/cp0", commitSha], strict.repoDir);
+    const slashEvilPass = await runAuditV2({
+      cwd: strict.repoDir,
+      baseRefOrSha: "main",
+      policyJson: {
+        profile: "default",
+        requireSshsig: true,
+        ignoredRefPrefixes: ["refs/checkpoints///", `${"/".repeat(50_000)}x`],
+      },
+    });
+    expect(slashEvilPass.checks.find((c) => c.id === "INV-7")?.passed).toBe(true);
+    git(["update-ref", "-d", "refs/checkpoints-evil/cp0"], strict.repoDir);
+
+    git(["update-ref", "refs/checkpoints/cp2", commitSha], strict.repoDir);
+    const slashMatchedFail = await runAuditV2({
+      cwd: strict.repoDir,
+      baseRefOrSha: "main",
+      policyJson: {
+        profile: "default",
+        requireSshsig: true,
+        ignoredRefPrefixes: ["refs/checkpoints///", `${"/".repeat(50_000)}x`],
+      },
+    });
+    expect(slashMatchedFail.checks.find((c) => c.id === "INV-7")?.passed).toBe(false);
+    git(["update-ref", "-d", "refs/checkpoints/cp2"], strict.repoDir);
+
     // B2: older signersFromRef without allowed_signers cannot downgrade sshsig on strict base
     const earlierSha = strict.baseSha;
     const downgradeAttempt = await runAuditV2({

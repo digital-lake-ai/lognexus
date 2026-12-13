@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { type Dirent, readdirSync } from "node:fs";
 import { extname, join } from "node:path";
 import { validateGitReference } from "../git/safe.js";
+import { trimSlashes } from "../utils/slash-trim.js";
 import type { DiffCategory } from "./schema.js";
 
 export interface DiffStatItem {
@@ -628,13 +629,13 @@ function extractOrchestratorQualifier(trimmedLower: string): string | null {
  * exact slash-delimited marker boundaries without substring false positives on human names.
  */
 function normalizeIdentity(identityStr: string): string {
-  return identityStr
-    .trim()
-    .toLowerCase()
-    .replace(/\d+(?:\.\d+)*/g, "")
-    .replace(/[\s_.,:;()[\]{}-]+/g, "/")
-    .replace(/^\/+|\/+$/g, "")
-    .replace(/\/{2,}/g, "/");
+  return trimSlashes(
+    identityStr
+      .trim()
+      .toLowerCase()
+      .replace(/\d+(?:\.\d+)*/g, "")
+      .replace(/[\s_.,:;()[\]{}-]+/g, "/"),
+  ).replace(/\/{2,}/g, "/");
 }
 
 const TIER_1_MARKERS = [
