@@ -44,6 +44,7 @@ import {
   isGovernanceOrConfigSurface,
 } from "./telemetry/detector.js";
 import { atomicWriteText, SplitScopeError } from "./utils/ntfs-io.js";
+import { trimTrailingSlashes } from "./utils/slash-trim.js";
 import { getCliVersion } from "./version.js";
 
 export const TIER_VALUES = ["tier-1", "tier-2", "tier-3"] as const;
@@ -797,7 +798,7 @@ function assertSubjectTicketMatchesScope(
     expectedTicket = alphaBranch[1].toUpperCase();
   } else if (extraBranchPrefixes && extraBranchPrefixes.length > 0) {
     const normalizedExtra = extraBranchPrefixes
-      .map((prefix) => prefix.trim().replace(/\/+$/, ""))
+      .map((prefix) => trimTrailingSlashes(prefix.trim()))
       .filter((prefix) => prefix.length > 0);
     const matchedExtra = normalizedExtra.find((prefix) => branch.startsWith(`${prefix}/`));
     if (matchedExtra) {

@@ -18,6 +18,7 @@ import {
   setOrQueueScopeTask,
 } from "../src/state/split-scope.js";
 import { inferTierFromAuthor } from "../src/telemetry/detector.js";
+import { trimSlashes, trimTrailingSlashes } from "../src/utils/slash-trim.js";
 
 describe("Atomic Commit Engine (lognexus commit)", { timeout: 90_000 }, () => {
   let tempDir: string;
@@ -1183,6 +1184,86 @@ describe("Scoped Commit Engine (executeScopedCommit)", () => {
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("trims slashes in O(N) linear time without polynomial ReDoS and guards extraBranchPrefixes", async () => {
+    expect(trimTrailingSlashes("")).toBe("");
+    expect(trimTrailingSlashes("/")).toBe("");
+    expect(trimTrailingSlashes("////")).toBe("");
+    expect(trimTrailingSlashes("feat///")).toBe("feat");
+    expect(trimTrailingSlashes("///feat///")).toBe("///feat");
+    expect(trimTrailingSlashes("custom/lane///")).toBe("custom/lane");
+    expect(trimTrailingSlashes("clean")).toBe("clean");
+
+    expect(trimSlashes("")).toBe("");
+    expect(trimSlashes("////")).toBe("");
+    expect(trimSlashes("///feat///")).toBe("feat");
+    expect(trimSlashes("clean")).toBe("clean");
+
+    const leadingSlashes = `${"/".repeat(100_000)}x`;
+    const trailingSlashes = `x${"/".repeat(100_000)}`;
+    const wrappedSlashes = `${"/".repeat(100_000)}x${"/".repeat(100_000)}`;
+    const adversarialIdentity = `(${" ".repeat(60_000)})gemini-4-hydrogen`;
+    const slashAdversarialIdentity = `x${"/".repeat(50_000)}gemini-4-hydrogen`;
+
+    const t0 = performance.now();
+    expect(trimTrailingSlashes(leadingSlashes)).toBe(leadingSlashes);
+    expect(trimTrailingSlashes(trailingSlashes)).toBe("x");
+    expect(trimSlashes(wrappedSlashes)).toBe("x");
+    expect(inferTierFromAuthor(adversarialIdentity)).toBe("tier-2");
+    expect(inferTierFromAuthor(slashAdversarialIdentity)).toBe("tier-2");
+    const elapsedMs = performance.now() - t0;
+    expect(elapsedMs).toBeLessThan(100);
+
+    const customDir = join(rootDir, "wt-custom-prefix");
+    execSync(`git worktree add -b custom/42-slash-guard "${customDir}" main`, {
+      cwd: mainDir,
+      stdio: "ignore",
+    });
+    try {
+      await initializeScopeState({
+        cwd: customDir,
+        branch: "custom/42-slash-guard",
+        baseRefOrSha: "main",
+        extraBranchPrefixes: ["custom"],
+      });
+      setOrQueueScopeTask({
+        cwd: customDir,
+        taskId: "T1",
+        title: "Guard custom slash prefixes",
+        allowedFiles: ["guard.ts"],
+        plannedBy: "google/gemini-4-carbon-high (antigravity)",
+        extraBranchPrefixes: ["custom"],
+      });
+      writeFileSync(join(customDir, "guard.ts"), "export const guarded = true;\n", "utf8");
+
+      const hostileExtraPrefixes = ["custom", "  feat///  ", `${"/".repeat(50_000)}x`];
+      await expect(
+        executeScopedCommit({
+          cwd: customDir,
+          message: "feat(#99/T1): reject mismatched ticket with hostile prefix list",
+          author: "google/gemini-4-hydrogen-high (antigravity)",
+          stageAllowed: true,
+          extraBranchPrefixes: hostileExtraPrefixes,
+        }),
+      ).rejects.toThrow(/does not match scope issue "#42"/);
+
+      const okRes = await executeScopedCommit({
+        cwd: customDir,
+        message: "feat(#42/T1): normalize custom prefix in O(N) time",
+        author: "google/gemini-4-hydrogen-high (antigravity)",
+        stageAllowed: true,
+        finishTask: true,
+        extraBranchPrefixes: hostileExtraPrefixes,
+      });
+      expect(okRes.commitSha).toHaveLength(40);
+    } finally {
+      try {
+        execSync(`git worktree remove --force "${customDir}"`, { cwd: mainDir, stdio: "ignore" });
+      } catch {
+        // best-effort cleanup
+      }
     }
   });
 });

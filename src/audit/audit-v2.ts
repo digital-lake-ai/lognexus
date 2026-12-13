@@ -9,6 +9,7 @@ import {
 } from "../state/split-scope.js";
 import type { TaskContract, UpstreamDecisionBudget } from "../state/upstream-adapter.js";
 import { SplitScopeError } from "../utils/ntfs-io.js";
+import { trimTrailingSlashes } from "../utils/slash-trim.js";
 import { parseIdentity } from "./audit.js";
 import {
   hasAllowedSignersAtGitRef,
@@ -25,8 +26,8 @@ import {
 
 const HEX_COMMIT_SHA_REGEX = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 
-function refMatchesPrefixBoundary(refName: string, prefix: string): boolean {
-  const clean = prefix.replace(/\/+$/, "");
+export function refMatchesPrefixBoundary(refName: string, prefix: string): boolean {
+  const clean = trimTrailingSlashes(prefix);
   return clean !== "" && (refName === clean || refName.startsWith(`${clean}/`));
 }
 
@@ -38,8 +39,8 @@ function isRefBoundaryAfter(ch: string): boolean {
   return ch === "/" || !/[A-Za-z0-9._-]/.test(ch);
 }
 
-function containsRefPrefixToken(text: string, prefix: string): boolean {
-  const clean = prefix.replace(/\/+$/, "");
+export function containsRefPrefixToken(text: string, prefix: string): boolean {
+  const clean = trimTrailingSlashes(prefix);
   if (!clean) return false;
   let searchFrom = 0;
   while (searchFrom < text.length) {
@@ -208,7 +209,7 @@ function readCommitNumstat(
   return { files: Array.from(files), loc, sourceFiles: Array.from(sourceFiles), sourceLoc };
 }
 
-function listIgnoredCheckpointRefs(
+export function listIgnoredCheckpointRefs(
   cwd: string,
   prefixes: readonly string[],
 ): Array<{ prefix: string; objects: Set<string> }> {
@@ -216,7 +217,7 @@ function listIgnoredCheckpointRefs(
   for (const rawPrefix of prefixes) {
     const prefix = rawPrefix.trim();
     if (!prefix) continue;
-    const clean = prefix.replace(/\/+$/, "");
+    const clean = trimTrailingSlashes(prefix);
     if (!clean) continue;
     const res = execGitSafe(["for-each-ref", "--format=%(objectname)%09%(refname)", clean], {
       cwd,
