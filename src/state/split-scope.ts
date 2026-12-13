@@ -1680,7 +1680,7 @@ export function detectBranchRangeDrift(
     return classifyTouchedPaths(touched, task, {
       ws,
       protectedPatterns: options.protectedPatterns,
-      baseRef: baseRefOrSha,
+      baseRef: baseSha,
     });
   }
 
@@ -1710,7 +1710,7 @@ export function detectBranchRangeDrift(
     headSha,
     ratifiedBlobs: options.ratifiedBlobs,
     protectedPatterns: options.protectedPatterns,
-    baseRef: baseRefOrSha,
+    baseRef: baseSha,
   });
 }
 

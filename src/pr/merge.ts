@@ -152,6 +152,20 @@ export async function buildPrMergeTrailersBody(
   const headSha = execGitSafe(["rev-parse", "--verify", `${headRef}^{commit}`], {
     cwd: ws.worktreeRoot,
   }).stdout;
+  let signersSha: string | undefined;
+  if (signersRefValidated !== undefined) {
+    const signersRes = execGitSafe(["rev-parse", "--verify", `${signersRefValidated}^{commit}`], {
+      cwd: ws.worktreeRoot,
+      allowNonZero: true,
+    });
+    if (signersRes.exitCode !== 0 || !signersRes.stdout) {
+      throw new SplitScopeError(
+        "INVALID_CLI_ARGS",
+        `Invalid or unresolvable signersFromRef "${signersRefValidated}".`,
+      );
+    }
+    signersSha = signersRes.stdout;
+  }
   const mergeBase = execGitSafe(["merge-base", baseSha, headSha], { cwd: ws.worktreeRoot }).stdout;
 
   const policyAtBase = loadAuditPolicyFromGitRef(baseSha, ws.worktreeRoot);
@@ -161,7 +175,7 @@ export async function buildPrMergeTrailersBody(
       `Invalid audit policy at base "${baseRef}": ${policyAtBase.errors.join("; ")}`,
     );
   }
-  const signersAnchor = signersRefValidated ?? baseSha;
+  const signersAnchor = signersSha ?? baseSha;
   const enforceAtBase = resolveEffectiveSshsigRequirement({
     baseRef: baseSha,
     targetDir: ws.worktreeRoot,
@@ -222,7 +236,7 @@ export async function buildPrMergeTrailersBody(
       cwd: ws.worktreeRoot,
       baseRefOrSha: baseRef,
       headRefOrSha: headSha,
-      signersFromRef: params.signersFromRef,
+      signersFromRef: signersSha,
       allowedSignersContent: params.allowedSignersContent,
       env: params.env,
     });

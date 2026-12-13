@@ -155,6 +155,17 @@ describe("Audit V2 Invariant Engine (src/audit/audit-v2.ts)", () => {
     });
     expect(downgraded.valid).toBe(false);
     expect(downgraded.checks.find((c) => c.id === "INV-6")?.passed).toBe(false);
+
+    // Commitish suffix (^1) on signersFromRef resolves to 40-hex OID without throwing illegal characters
+    const commitishSigners = await runAuditV2({
+      cwd: std.repoDir,
+      baseRefOrSha: "main",
+      headRefOrSha: "issue/125-standard",
+      signersFromRef: "main^1",
+      ci: true,
+    });
+    expect(commitishSigners.valid).toBe(false);
+    expect(commitishSigners.checks.find((c) => c.id === "INV-6")?.passed).toBe(false);
   }, 240_000);
 
   it("enforces INV-1..INV-7 cleanly: passes after signing, rejects merge/wildcard/checkpoint contamination", async () => {
