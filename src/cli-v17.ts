@@ -213,6 +213,9 @@ export async function handleSealCli(
   console.log(
     `[OK] Sealed ${result.branch} -> ${result.baseBranch} (${result.tipSha.slice(0, 7)}) | sshsig: ${result.requireSshsig ? "STRICT" : "STANDARD"}`,
   );
+  if (result.postPullNotice) {
+    console.log(result.postPullNotice);
+  }
   if (result.residuals) {
     if (result.residuals.cleanedFreeBranches.length > 0) {
       console.log(`     Cleaned free branches: ${result.residuals.cleanedFreeBranches.join(", ")}`);

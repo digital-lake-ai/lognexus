@@ -102,7 +102,12 @@ describe("Safe PR Merge & Deterministic Seal Pipeline (src/pr/merge.ts + src/pr/
       "export const a = 1;\n",
       "utf8",
     );
-    git(["add", "src/core.ts"], fx.worktreeDir);
+    await fsp.writeFile(
+      path.join(fx.worktreeDir, "package-lock.json"),
+      '{\n  "name": "fx",\n  "lockfileVersion": 3\n}\n',
+      "utf8",
+    );
+    git(["add", "src/core.ts", "package-lock.json"], fx.worktreeDir);
     git(
       [
         "commit",
@@ -233,6 +238,11 @@ describe("Safe PR Merge & Deterministic Seal Pipeline (src/pr/merge.ts + src/pr/
       ].join("\n"),
     );
     expect(liveRes.residuals?.cleanedFreeBranches).toContain(branch);
+    expect(liveRes.postSyncPulled).toBe(true);
+    expect(liveRes.changedLockfiles).toEqual(["package-lock.json"]);
+    expect(liveRes.postPullNotice).toBe(
+      "[INFO] Lockfile changed in merge (package-lock.json); run 'npm ci' on main to sync local node_modules.",
+    );
   }, 240_000);
 
   it("supports STRICT SSHSIG opt-in (allowed_signers@base), monotonic opt-in lock, ratified blobs, and F-1 retained worktree", async () => {
@@ -439,7 +449,10 @@ describe("Safe PR Merge & Deterministic Seal Pipeline (src/pr/merge.ts + src/pr/
     });
     expect(driftDryRun.dryRun).toBe(true);
     expect(driftDryRun.pendingMetadataDrift).toBe(true);
+    expect(driftDryRun.gateBlockers?.length ?? 0).toBeGreaterThan(0);
     expect(driftDryRun.renderedHud).toContain("[AVISO PENDING DRIFT]");
+    expect(driftDryRun.renderedHud).toContain("[BLOQUEO GATE EN VIVO]");
+    expect(driftDryRun.renderedHud).toContain("SEAL BLOCKED BY GATE");
 
     let confirmCalled = false;
     await expect(

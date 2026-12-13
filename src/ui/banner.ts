@@ -68,6 +68,7 @@ export interface SealDryRunHudInput {
   observedPairing?: string;
   pendingMetadataDrift?: boolean;
   pendingDriftWarnings?: readonly string[];
+  gateBlockers?: readonly string[];
   callerOnBaseBranch?: boolean;
   mainWorktreePath?: string | null;
   signer: string;
@@ -468,6 +469,11 @@ export function formatSealDryRunHud(
           `  [AVISO PENDING DRIFT]     : Recalculado desde ${sanitizeTerminalText(input.baseBranch)}: ${sanitizeTerminalText((input.pendingDriftWarnings ?? []).join("; "))}`,
         ]
       : []),
+    ...((input.gateBlockers?.length ?? 0) > 0
+      ? [
+          `  [BLOQUEO GATE EN VIVO]    : ${sanitizeTerminalText((input.gateBlockers ?? []).join("; "))}`,
+        ]
+      : []),
     ...(input.requireSshsig || input.signer.trim() !== ""
       ? [`  Firmante    (SSH Signer)  : ${sanitizeTerminalText(input.signer)}`]
       : []),
@@ -486,7 +492,9 @@ export function formatSealDryRunHud(
     ...(graphLines.length > 0 ? graphLines.map((l) => `  ${l}`) : ["  (sin historial disponible)"]),
     ...residualLines,
     "",
-    "+-[ READY TO SEAL -> ejecuta: npx lognexus seal  (JSON: npx lognexus seal --dry-run --json) ]+",
+    (input.gateBlockers?.length ?? 0) > 0
+      ? "+-[ SEAL BLOCKED BY GATE -> corrige revisor/firmas antes de ejecutar: npx lognexus seal ]+"
+      : "+-[ READY TO SEAL -> ejecuta: npx lognexus seal  (JSON: npx lognexus seal --dry-run --json) ]+",
   ];
 
   return sections.join("\n");
