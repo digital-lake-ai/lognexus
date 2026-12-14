@@ -129,7 +129,7 @@ describe("initProject", () => {
     expect(content).toContain("Carbon/Neon -> Hydrogen/Flash");
     expect(content).not.toContain("Argon");
     expect(content).toContain("Claude Fable 5.2 / Mythos 5.2 / Opus 5.5");
-    expect(content).toContain("GPT-6.2 Astra");
+    expect(content).toContain("GPT-6.3 Astra");
     expect(content).toContain("GPT-6.2 Sol");
     expect(content).toContain("GPT-6.1 Terra");
     expect(content).toContain("GPT-6 Luna");

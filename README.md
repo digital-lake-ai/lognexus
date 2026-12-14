@@ -203,7 +203,22 @@ npx @digital-lake/lognexus state set-task T1 "Add user schema" \
   --isolation swarm --swarm-workers 2 --swarm-posts 4 \
   --allowed "src/schema.ts,tests/schema.test.ts" \
   --verify "npm test"
+npx @digital-lake/lognexus state set-task T2 "Harden CLI flags" \
+  --verify-file .lognexus/verify-t2.cmd --disjoint strict
+npx @digital-lake/lognexus state set-task --stdin-json < .lognexus/task-t2.json
 npx @digital-lake/lognexus state finish-task T1
+```
+
+Inspect linked-worktree Split-Scope contracts, schedule disjoint tasks, review snapshots, and run `v2` / `seal` gates:
+```bash
+npx @digital-lake/lognexus scope show
+npx @digital-lake/lognexus scope tasks
+npx @digital-lake/lognexus scope check-overlap --allowed "src/a.ts" --strict
+npx @digital-lake/lognexus task list
+npx @digital-lake/lognexus task set T1 "Scoped step" --allowed "src/a.ts" --strict-disjoint
+npx @digital-lake/lognexus review show --markdown
+npx @digital-lake/lognexus audit --v2 --base main --head HEAD
+npx @digital-lake/lognexus seal --dry-run
 ```
 
 Execute an **Atomic Commit** (validates subtask contract, enforces review-gate separation, injects trailers, commits, marks subtask completed, and attaches Git Note in a single ~0.15s call):

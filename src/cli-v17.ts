@@ -4,6 +4,7 @@ import {
   type BranchVerificationResult,
   prepareTaskReview,
   readPendingReview,
+  resolveLatestPendingReview,
   signTaskReview,
   validateSafeCommitishRef,
   verifyBranchReviews,
@@ -12,14 +13,18 @@ import { execGitSafe, resolveGitWorkspace } from "./git/git-safe.js";
 import { syncNotes } from "./notes/ndjson-notes.js";
 import { executeSafePrMerge } from "./pr/merge.js";
 import { executeSafeSeal, listActiveScopes } from "./pr/seal.js";
+import { parseSetTaskArgs, setSubtask } from "./state/manager.js";
 import {
   bindWorktreeToScope,
+  checkActiveScopeOverlaps,
   clearWorktreeBinding,
+  compareTaskIdsNatural,
   computeLocalGuardHashes,
   detectBranchRangeDrift,
   detectWorkingTreeDrift,
   gcOrphanScopes,
   initializeScopeState,
+  inspectScopeContract,
   isInvalidPlaceholderIdentity,
   matchesAnyGlob,
   mutateScopeState,
@@ -437,26 +442,57 @@ export async function handleReviewCli(args: readonly string[]): Promise<number> 
     }
 
     case "show": {
-      const parsed = parseCliFlags(rest, new Set(["--task", "--scope"]), new Set(), "review show");
-      const taskId = getLastFlagValue(parsed, "--task") ?? parsed.positional[0];
-      if (!taskId) {
+      const parsed = parseCliFlags(
+        rest,
+        new Set(["--task", "--scope"]),
+        new Set(["--json", "--markdown"]),
+        "review show",
+      );
+      if (parsed.booleans.has("--json") && parsed.booleans.has("--markdown")) {
         throw new SplitScopeError(
-          "REVIEW_INVALID_STATE",
-          "Usage: lognexus review show <taskId> [--scope <key>]",
+          "INVALID_CLI_ARGS",
+          "Cannot combine --json and --markdown in review show.",
         );
       }
-      const pending = await readPendingReview({
+      if (parsed.positional.length > 1) {
+        throw new SplitScopeError(
+          "INVALID_CLI_ARGS",
+          `Unexpected positional argument "${parsed.positional[1]}" for review show.`,
+        );
+      }
+      const taskId = getLastFlagValue(parsed, "--task") ?? parsed.positional[0];
+      const pending = await resolveLatestPendingReview({
         cwd: process.cwd(),
         explicitScope: getLastFlagValue(parsed, "--scope"),
-        taskId,
+        ...(taskId !== undefined ? { taskId } : {}),
       });
       if (!pending) {
         throw new SplitScopeError(
           "REVIEW_INVALID_STATE",
-          `No pending review found for "${taskId}".`,
+          taskId
+            ? `No pending review found for "${taskId}".`
+            : "No pending review found in active scope.",
         );
       }
-      console.log(JSON.stringify(pending, null, 2));
+      if (parsed.booleans.has("--markdown")) {
+        const lines = [
+          `# Pending Review: ${pending.task} [${pending.verdict}]`,
+          "",
+          `- Scope: ${pending.scope}`,
+          `- Reviewer: ${pending.reviewer}`,
+          `- Author Family: ${pending.authorFamily}`,
+          `- Gate Mode: ${pending.gateMode}`,
+          `- Tip SHA: ${pending.tipSha}`,
+          `- Tree SHA: ${pending.treeSha}`,
+          `- Commits: ${pending.commits.join(", ")}`,
+          `- Prepared At: ${pending.preparedAt}`,
+          "",
+          pending.summary,
+        ];
+        console.log(lines.join("\n"));
+      } else {
+        console.log(JSON.stringify(pending, null, 2));
+      }
       return 0;
     }
 
@@ -794,6 +830,111 @@ export async function handleScopeCli(
       return 0;
     }
 
+    case "show": {
+      const parsed = parseCliFlags(rest, new Set(["--scope"]), new Set(["--json"]), "scope show");
+      if (parsed.positional.length > 0) {
+        throw new SplitScopeError(
+          "INVALID_CLI_ARGS",
+          `Unexpected positional argument "${parsed.positional[0]}" for scope show.`,
+        );
+      }
+      const contract = await inspectScopeContract({
+        cwd,
+        explicitScope: getLastFlagValue(parsed, "--scope"),
+      });
+      if (parsed.booleans.has("--json")) {
+        console.log(JSON.stringify(contract, null, 2));
+      } else {
+        console.log(`Scope:       ${contract.scopeKey}`);
+        console.log(`Branch:      ${contract.branch}`);
+        console.log(`Base SHA:    ${contract.baseSha}`);
+        console.log(`Issue:       ${contract.linkedIssueId ?? "(none)"}`);
+        console.log(`Planned-by:  ${contract.plannedBy ?? "(none)"}`);
+        console.log(`Status:      ${contract.status}`);
+        console.log(`Active Task: ${contract.activeTask ?? "(none)"}`);
+        const sortedTasks = Object.values(contract.tasks).sort((a, b) =>
+          compareTaskIdsNatural(a.id, b.id),
+        );
+        for (const task of sortedTasks) {
+          const marker = task.completed
+            ? "[DONE]"
+            : contract.activeTask === task.id
+              ? "[ACTIVE]"
+              : "[PENDING]";
+          console.log(
+            `  ${marker} ${task.id}: ${task.title} (budget=${task.decisionBudget}, allowed=${task.allowedFiles.length})`,
+          );
+        }
+      }
+      return 0;
+    }
+
+    case "tasks":
+      return runScopeTasksList(rest, cwd, "scope tasks");
+
+    case "check-overlap": {
+      const parsed = parseCliFlags(
+        rest,
+        new Set(["--scope", "--allowed", "--base"]),
+        new Set(["--strict", "--json"]),
+        "scope check-overlap",
+      );
+      if (parsed.positional.length > 0) {
+        throw new SplitScopeError(
+          "INVALID_CLI_ARGS",
+          `Unexpected positional argument "${parsed.positional[0]}" for scope check-overlap.`,
+        );
+      }
+      const allowedRaw = getLastFlagValue(parsed, "--allowed");
+      const allowedFiles =
+        allowedRaw !== undefined
+          ? allowedRaw
+              .split(",")
+              .map((entry) => entry.trim())
+              .filter((entry) => entry.length > 0)
+          : undefined;
+      const res = await checkActiveScopeOverlaps({
+        cwd,
+        baseRef: getLastFlagValue(parsed, "--base") ?? "main",
+        explicitScope: getLastFlagValue(parsed, "--scope"),
+        ...(allowedFiles !== undefined ? { allowedFiles } : {}),
+      });
+      const clean = res.overlaps.length === 0;
+      if (parsed.booleans.has("--json")) {
+        console.log(JSON.stringify({ clean, ...res }, null, 2));
+      } else if (clean) {
+        console.log(
+          `[OK] Disjoint check clean (${res.checkedAllowedFiles.length} pattern(s) checked).`,
+        );
+      } else {
+        const detail = res.overlaps
+          .map(
+            (o) =>
+              `${o.otherScopeKey} (${o.otherTaskId}): "${o.checkedPattern}" overlaps "${o.otherPattern}"`,
+          )
+          .join("; ");
+        if (!parsed.booleans.has("--strict")) {
+          console.error(`[WARN] Active scope overlap detected: ${detail}`);
+        }
+      }
+      if (!clean && parsed.booleans.has("--strict")) {
+        if (parsed.booleans.has("--json")) {
+          return 1;
+        }
+        const detail = res.overlaps
+          .map(
+            (o) =>
+              `${o.otherScopeKey} (${o.otherTaskId}): "${o.checkedPattern}" overlaps "${o.otherPattern}"`,
+          )
+          .join("; ");
+        throw new SplitScopeError(
+          "SCOPE_OVERLAP_CONFLICT",
+          `Active scope overlap conflict: ${detail}`,
+        );
+      }
+      return 0;
+    }
+
     case "gc": {
       const parsed = parseCliFlags(
         rest,
@@ -818,9 +959,102 @@ export async function handleScopeCli(
 
     default:
       console.error(
-        `Unknown scope subcommand: ${sub ?? "(none)"}. Expected: init, list, status, bind, clear, reset, refresh-guards, gc.\n`,
+        `Unknown scope subcommand: ${sub ?? "(none)"}. Expected: init, list, show, tasks, check-overlap, status, bind, clear, reset, refresh-guards, gc.\n`,
       );
       return 1;
+  }
+}
+
+async function runScopeTasksList(
+  rest: readonly string[],
+  cwd: string,
+  commandLabel: string,
+): Promise<number> {
+  const parsed = parseCliFlags(rest, new Set(["--scope"]), new Set(["--json"]), commandLabel);
+  if (parsed.positional.length > 0) {
+    throw new SplitScopeError(
+      "INVALID_CLI_ARGS",
+      `Unexpected positional argument "${parsed.positional[0]}" for ${commandLabel}.`,
+    );
+  }
+  const contract = await inspectScopeContract({
+    cwd,
+    explicitScope: getLastFlagValue(parsed, "--scope"),
+  });
+  const tasks = Object.values(contract.tasks).sort((a, b) => compareTaskIdsNatural(a.id, b.id));
+  if (parsed.booleans.has("--json")) {
+    console.log(
+      JSON.stringify(
+        {
+          scopeKey: contract.scopeKey,
+          branch: contract.branch,
+          status: contract.status,
+          activeTask: contract.activeTask ?? null,
+          tasks,
+        },
+        null,
+        2,
+      ),
+    );
+  } else {
+    console.log(`Scope: ${contract.scopeKey} (${contract.branch})`);
+    for (const task of tasks) {
+      const marker = task.completed
+        ? "[DONE]"
+        : contract.activeTask === task.id
+          ? "[ACTIVE]"
+          : "[PENDING]";
+      console.log(
+        `${marker} ${task.id}: ${task.title} (budget=${task.decisionBudget}, allowed=${task.allowedFiles.length})`,
+      );
+    }
+  }
+  return 0;
+}
+
+/** CLI handler for `lognexus task <list|set>`. */
+export async function handleTaskCli(
+  args: readonly string[],
+  cwd: string = process.cwd(),
+  options?: { readStdinSync?: () => string },
+): Promise<number> {
+  const sub = args[0]?.toLowerCase();
+  const rest = args.slice(1);
+
+  switch (sub) {
+    case "list":
+      return runScopeTasksList(rest, cwd, "task list");
+
+    case "set": {
+      const role = (process.env.LOGNEXUS_ROLE ?? "").trim().toLowerCase();
+      if (role === "builder" || role === "reviewer") {
+        throw new SplitScopeError(
+          "REVIEW_ROLE_FORBIDDEN",
+          `Role "${process.env.LOGNEXUS_ROLE}" cannot mutate task contracts via task set.`,
+        );
+      }
+      const parsed = parseSetTaskArgs([...rest], {
+        defaultDisjoint: "warn",
+        ...(options?.readStdinSync ? { readStdinSync: options.readStdinSync } : {}),
+      });
+      setSubtask(parsed.taskId, parsed.title, parsed.contract, cwd, {
+        tier: parsed.tier,
+        scope: parsed.scope,
+        queue: parsed.queue,
+        plannedBy: parsed.plannedBy,
+        disjoint: parsed.disjoint,
+      });
+      console.log(
+        `[OK] ${parsed.queue ? "Queued" : "Active"} subtask set: ${parsed.taskId}${parsed.title ? ` — ${parsed.title}` : ""}`,
+      );
+      return 0;
+    }
+
+    default:
+      throw new SplitScopeError(
+        "INVALID_CLI_ARGS",
+        `Unknown task subcommand "${sub ?? "(none)"}". Expected: list, set.`,
+      );
   }
 }
 

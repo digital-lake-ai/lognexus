@@ -12,6 +12,7 @@ import {
   handleReviewCli,
   handleScopeCli,
   handleSealCli,
+  handleTaskCli,
 } from "./cli-v17.js";
 import { executeAtomicCommit, type ParsedCommitArgs, parseCommitArgs } from "./commit.js";
 import { runDiagnostics } from "./doctor.js";
@@ -186,7 +187,8 @@ Commands:
   seal         Deterministic PR close pipeline with opt-in sshsig & ANSI HUD
   check-protected  Verify protected paths & signed blob ratifications in branch range
   review       Prepare, inspect, sign (ssh-keygen -Y), and verify task reviews
-  scope        Manage Split-Scope v0.2 worktree scopes (init, list, status, gc)
+  scope        Manage Split-Scope v0.2 worktree scopes (init, list, show, tasks, check-overlap, status, gc)
+  task         Inspect or set task contracts in the active scope (list, set)
   gc           Garbage-collect merged or orphan Split-Scope directories (--base, --purge, --json)
   pr           Safe pull request merge (--merge / --no-ff) with provenance trailers
   telemetry    Opt-in performance monitoring, stack profiler and ROI report
@@ -231,12 +233,15 @@ State Subcommands:
   lognexus state [show]             Display current active issue and task state
   lognexus state sync               Sync state from current Git branch & GitHub
   lognexus state set-task <id> [t]  Set active subtask (e.g. lognexus state set-task T1 "Add schema")
-                                    [--id <id>] [--title "<t>"]
-                                    [--assignee "<identity>"] [--tier <tier-1|tier-2|tier-3>]
+                                    [--id <id>] [--title "<t>"] [--scope <key>] [--queue]
+                                    [--planned-by "<identity>"] [--assignee "<identity>"]
+                                    [--tier <tier-1|tier-2|tier-3>]
                                     [--isolation <subagent|swarm|worktree|branch|shared>]
                                     [--swarm-workers <n>] [--swarm-posts <n>]
                                     [--allowed <csv>] [--forbidden <csv>]
-                                    [--budget <none|narrow|full>] [--verify "<cmd>"]
+                                    [--budget <none|narrow|full>]
+                                    [--verify "<cmd>" | --verify-file <path>] [--stdin-json]
+                                    [--disjoint <off|warn|strict> | --strict-disjoint]
   lognexus state finish-task <id>   Mark subtask as completed (e.g. lognexus state finish-task T1)
   lognexus state clear              Reset persistent state to empty
 
@@ -273,12 +278,15 @@ Seal, Review & Split-Scope:
                                     --require-sshsig, --no-sshsig, --normalize-notes, --scope <k>,
                                     --pr <ref>, --base <ref>, --remote <r>, --key <path>,
                                     --signer <id>, --ratify <path>=<oid|DELETED>)
-  lognexus review <subcmd>          prepare | show | sign | verify | status (--task, --verdict,
-                                    --summary, --reviewer, --all-commits, --key, --signer, --ratify,
-                                    --base, --head, --signers-from, --scope, --json)
-  lognexus scope <subcmd>           init | list | status | bind | clear | reset | refresh-guards | gc
-                                    (--branch, --base, --linked-issue, --planned-by, --scope,
+  lognexus review <subcmd>          prepare | show [<taskId>] | sign | verify | status (--task,
+                                    --verdict, --summary, --reviewer, --all-commits, --key, --signer,
+                                    --ratify, --base, --head, --signers-from, --scope, --markdown, --json)
+  lognexus scope <subcmd>           init | list | show | tasks | check-overlap | status | bind |
+                                    clear | reset | refresh-guards | gc (--branch, --base,
+                                    --linked-issue, --planned-by, --scope, --allowed, --strict,
                                     --pinned-sha, --reason, --purge, --json)
+  lognexus task <list|set>          Inspect or configure scope tasks (same options as state set-task;
+                                    task set defaults to --disjoint warn and supports --strict-disjoint)
   lognexus gc [flags]               Top-level alias for scope gc (--base, --purge, --json)
   lognexus pr merge [pr] [flags]    Deterministic --no-ff GitHub merge (--pr <ref>, --base <ref>,
                                     --head <ref>, --signers-from <ref>, --reviewer <id>, --dry-run,
@@ -595,7 +603,13 @@ export async function handleState(args: string[], targetDir: string = process.cw
         process.exit(1);
       }
       printHeader();
-      setSubtask(parsed.taskId, parsed.title, parsed.contract, targetDir, { tier: parsed.tier });
+      setSubtask(parsed.taskId, parsed.title, parsed.contract, targetDir, {
+        tier: parsed.tier,
+        scope: parsed.scope,
+        queue: parsed.queue,
+        plannedBy: parsed.plannedBy,
+        disjoint: parsed.disjoint,
+      });
       console.log(
         `[OK] Active subtask set to: ${parsed.taskId}${parsed.title ? ` — ${parsed.title}` : ""}\n`,
       );
@@ -1517,6 +1531,8 @@ const VALUE_TAKING_FLAGS = new Set([
   "--forbidden",
   "--budget",
   "--verify",
+  "--verify-file",
+  "--disjoint",
   "-o",
   "--output",
   "--issue",
@@ -1631,6 +1647,8 @@ export async function main(args: string[] = process.argv.slice(2)): Promise<numb
         return await handleReviewCli(args.slice(1));
       case "scope":
         return await handleScopeCli(args.slice(1));
+      case "task":
+        return await handleTaskCli(args.slice(1));
       case "gc":
         return await handleScopeCli(["gc", ...args.slice(1)]);
       case "pr":

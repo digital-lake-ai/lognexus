@@ -355,6 +355,7 @@ export function setSubtask(
     scope?: string;
     queue?: boolean;
     plannedBy?: string;
+    disjoint?: DisjointMode;
   },
 ): LognexusState {
   const normalizedScope = options?.scope !== undefined ? options.scope.trim() : undefined;
@@ -421,6 +422,7 @@ export function setSubtask(
       swarmPosts: contract?.swarmPosts,
       plannedBy: normalizedPlannedBy,
       queue: options?.queue,
+      ...(options?.disjoint !== undefined ? { disjointMode: options.disjoint } : {}),
     });
     if (!options?.queue || updated.activeTask === taskId) {
       recordTaskStart(taskId, targetDir);
@@ -685,6 +687,7 @@ export interface TaskSetStdinPayload {
   noActivate?: boolean;
   plannedBy?: string;
   disjoint?: DisjointMode;
+  strictDisjoint?: boolean;
 }
 
 /** Reads and parses a JSON object payload for `state set-task --stdin-json`. */
@@ -729,10 +732,12 @@ export interface ParsedSetTaskArgs {
   queue?: boolean;
   plannedBy?: string;
   disjoint?: DisjointMode;
+  strictDisjoint?: boolean;
 }
 
 export interface ParseSetTaskArgsOptions {
   readStdinSync?: () => string;
+  defaultDisjoint?: DisjointMode;
 }
 
 function readFlagValue(args: string[], index: number, flag: string): string {
@@ -811,6 +816,7 @@ export function parseSetTaskArgs(
   options?: ParseSetTaskArgsOptions | (() => string),
 ): ParsedSetTaskArgs {
   const readStdinSync = typeof options === "function" ? options : options?.readStdinSync;
+  const defaultDisjoint = typeof options === "function" ? undefined : options?.defaultDisjoint;
   const positional: string[] = [];
   let flagTaskId: string | undefined;
   let flagTitle: string | undefined;
@@ -827,7 +833,8 @@ export function parseSetTaskArgs(
   let scope: string | undefined;
   let queue: boolean | undefined;
   let plannedBy: string | undefined;
-  let disjoint: DisjointMode | undefined;
+  let cliDisjoint: DisjointMode | undefined;
+  let cliStrictDisjoint: boolean | undefined;
   let useStdinJson = false;
 
   const consumeValue = (
@@ -1004,8 +1011,26 @@ export function parseSetTaskArgs(
             `Invalid disjoint mode '${rawVal}'. Expected one of: ${DISJOINT_MODES.join(", ")}.`,
           );
         }
-        disjoint = normalized as DisjointMode;
+        cliDisjoint = normalized as DisjointMode;
         index = nextIndex;
+        break;
+      }
+      case "--strict-disjoint": {
+        if (inlineValue !== undefined) {
+          const v = inlineValue.trim().toLowerCase();
+          if (v === "true") {
+            cliStrictDisjoint = true;
+          } else if (v === "false") {
+            cliStrictDisjoint = false;
+          } else {
+            throw new SplitScopeError(
+              "INVALID_CLI_ARGS",
+              `Invalid --strict-disjoint value '${inlineValue}'. Expected boolean.`,
+            );
+          }
+        } else {
+          cliStrictDisjoint = true;
+        }
         break;
       }
       case "--stdin-json": {
@@ -1019,6 +1044,20 @@ export function parseSetTaskArgs(
         throw new SplitScopeError("INVALID_CLI_ARGS", `Unknown flag '${arg}'.`);
     }
   }
+
+  if (
+    (cliStrictDisjoint === true && cliDisjoint !== undefined && cliDisjoint !== "strict") ||
+    (cliStrictDisjoint === false && cliDisjoint === "strict")
+  ) {
+    throw new SplitScopeError(
+      "INVALID_CLI_ARGS",
+      "Conflicting --strict-disjoint and --disjoint values.",
+    );
+  }
+  let disjoint: DisjointMode | undefined =
+    cliStrictDisjoint === true
+      ? "strict"
+      : (cliDisjoint ?? (cliStrictDisjoint === false ? "off" : undefined));
 
   if (cliVerify !== undefined && cliVerifyFile !== undefined) {
     throw new SplitScopeError("INVALID_CLI_ARGS", "Cannot combine --verify and --verify-file.");
@@ -1329,6 +1368,7 @@ export function parseSetTaskArgs(
       plannedBy ??= trimmedPlanned;
     }
 
+    let stdinDisjoint: DisjointMode | undefined;
     if (payload.disjoint !== undefined) {
       if (typeof payload.disjoint !== "string") {
         throw new SplitScopeError(
@@ -1343,9 +1383,35 @@ export function parseSetTaskArgs(
           `Invalid disjoint mode '${payload.disjoint}'. Expected one of: ${DISJOINT_MODES.join(", ")}.`,
         );
       }
-      disjoint ??= normDisjoint as DisjointMode;
+      stdinDisjoint = normDisjoint as DisjointMode;
+    }
+
+    if (payload.strictDisjoint !== undefined && typeof payload.strictDisjoint !== "boolean") {
+      throw new SplitScopeError(
+        "INVALID_CLI_ARGS",
+        "Invalid --stdin-json 'strictDisjoint': expected boolean.",
+      );
+    }
+    if (
+      (payload.strictDisjoint === true &&
+        stdinDisjoint !== undefined &&
+        stdinDisjoint !== "strict") ||
+      (payload.strictDisjoint === false && stdinDisjoint === "strict")
+    ) {
+      throw new SplitScopeError(
+        "INVALID_CLI_ARGS",
+        "Conflicting --stdin-json fields 'strictDisjoint' and 'disjoint'.",
+      );
+    }
+    const resolvedStdinDisjoint =
+      payload.strictDisjoint === true
+        ? ("strict" as const)
+        : (stdinDisjoint ?? (payload.strictDisjoint === false ? ("off" as const) : undefined));
+    if (resolvedStdinDisjoint !== undefined) {
+      disjoint ??= resolvedStdinDisjoint;
     }
   }
+  disjoint ??= defaultDisjoint;
 
   const hasAnyVerify = cliVerify !== undefined || stdinVerify !== undefined;
   const hasAnyVerifyFile = cliVerifyFile !== undefined || stdinVerifyFile !== undefined;
