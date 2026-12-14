@@ -656,6 +656,29 @@ describe("parseSetTaskArgs", () => {
         /Invalid disjoint mode/,
       );
 
+      // Supports --strict-disjoint, strictDisjoint in --stdin-json, defaultDisjoint, and rejects conflicts
+      expect(parseSetTaskArgs(["T5", "--strict-disjoint"]).disjoint).toBe("strict");
+      expect(parseSetTaskArgs(["T5", "--strict-disjoint=false"]).disjoint).toBe("off");
+      expect(
+        parseSetTaskArgs(["T5", "--stdin-json"], {
+          readStdinSync: () => JSON.stringify({ strictDisjoint: true }),
+        }).disjoint,
+      ).toBe("strict");
+      expect(
+        parseSetTaskArgs(["T5", "--stdin-json"], {
+          readStdinSync: () => JSON.stringify({ strictDisjoint: false }),
+        }).disjoint,
+      ).toBe("off");
+      expect(parseSetTaskArgs(["T5"], { defaultDisjoint: "warn" }).disjoint).toBe("warn");
+      expect(() => parseSetTaskArgs(["T5", "--strict-disjoint", "--disjoint", "warn"])).toThrow(
+        /Conflicting --strict-disjoint and --disjoint/,
+      );
+      expect(() =>
+        parseSetTaskArgs(["T5", "--stdin-json"], {
+          readStdinSync: () => JSON.stringify({ strictDisjoint: true, disjoint: "off" }),
+        }),
+      ).toThrow(/Conflicting --stdin-json fields 'strictDisjoint' and 'disjoint'/);
+
       // Rejects malformed or non-object stdin JSON
       expect(() => readTaskSetStdinJson(() => "")).toThrow(/Empty --stdin-json/);
       expect(() => readTaskSetStdinJson(() => "[1, 2]")).toThrow(/Expected a JSON object/);

@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { handleStatus, main } from "../src/cli.js";
+import { handleTaskCli } from "../src/cli-v17.js";
 import type { EnforcedReviewGateMode, ReviewGateMode } from "../src/index.js";
 import { LOGNEXUS_NOTES_REF, readCommitNotes } from "../src/notes/ndjson-notes.js";
 import { attachNote } from "../src/notes/notes.js";
@@ -252,6 +253,98 @@ describe("LogNexus v1.7.0 CLI surface (src/cli.ts + src/cli-v17.ts)", () => {
       logs.length = 0;
       expect(await main(["review", "show", "T1"])).toBe(0);
       expect(logs.join("\n")).toContain("google/gemini-4-neon-high (antigravity)");
+
+      // #146: review show with optional taskId and --markdown
+      logs.length = 0;
+      expect(await main(["review", "show", "--markdown"])).toBe(0);
+      expect(logs.join("\n")).toContain("# Pending Review: T1 [APPROVED]");
+      expect(logs.join("\n")).toContain("Verified cleanly");
+      logs.length = 0;
+      expect(await main(["review", "show"])).toBe(0);
+      expect(JSON.parse(logs.join("\n")).task).toBe("T1");
+
+      // #146: scope show, scope tasks, task list (allowed under builder), and scope check-overlap / task set --strict-disjoint
+      logs.length = 0;
+      expect(await main(["scope", "show", "--json"])).toBe(0);
+      expect(JSON.parse(logs.join("\n")).tasks.T1.allowedFiles).toContain("src/target.ts");
+
+      process.env.LOGNEXUS_ROLE = "builder";
+      logs.length = 0;
+      expect(await main(["scope", "tasks", "--json"])).toBe(0);
+      expect(JSON.parse(logs.join("\n")).tasks[0]?.id).toBe("T1");
+      logs.length = 0;
+      expect(await main(["task", "list", "--json"])).toBe(0);
+      expect(JSON.parse(logs.join("\n")).tasks[0]?.id).toBe("T1");
+      await expect(
+        handleTaskCli(["set", "T2", "Next", "--allowed", "src/other.ts"], repo),
+      ).rejects.toThrow(/REVIEW_ROLE_FORBIDDEN|cannot mutate/);
+      delete process.env.LOGNEXUS_ROLE;
+
+      // Clean scope check-overlap + task set with sibling overlap (warn default vs --strict-disjoint / strictDisjoint)
+      git(["checkout", "-b", "issue/199-sibling-overlap", baseSha], repo);
+      expect(
+        await main(["scope", "init", "--branch", "issue/199-sibling-overlap", "--base", baseSha]),
+      ).toBe(0);
+      errs.length = 0;
+      const stderrSpy = vi
+        .spyOn(process.stderr, "write")
+        .mockImplementation((chunk: string | Uint8Array) => {
+          errs.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+          return true;
+        });
+      expect(
+        await main([
+          "task",
+          "set",
+          "T1",
+          "Overlapping default warn",
+          "--allowed",
+          "src/target.ts",
+          "--budget",
+          "narrow",
+        ]),
+      ).toBe(0);
+      stderrSpy.mockRestore();
+      expect(errs.join("\n")).toContain("WARNING");
+      expect(
+        await main([
+          "task",
+          "set",
+          "T2",
+          "Overlapping strict flag",
+          "--queue",
+          "--allowed",
+          "src/target.ts",
+          "--budget",
+          "narrow",
+          "--strict-disjoint",
+        ]),
+      ).toBe(1);
+      expect(errs.join("\n")).toContain("SCOPE_OVERLAP_CONFLICT");
+      await expect(
+        handleTaskCli(["set", "T2", "--stdin-json"], repo, {
+          readStdinSync: () =>
+            JSON.stringify({
+              title: "Strict stdin overlap",
+              allowed: ["src/target.ts"],
+              budget: "narrow",
+              queue: true,
+              strictDisjoint: true,
+            }),
+        }),
+      ).rejects.toThrow(/overlap/i);
+
+      logs.length = 0;
+      expect(
+        await main(["scope", "check-overlap", "--allowed", "src/target.ts", "--strict", "--json"]),
+      ).toBe(1);
+      const overlapJson = JSON.parse(logs.join("\n")) as { clean: boolean; overlaps: unknown[] };
+      expect(overlapJson.clean).toBe(false);
+      expect(overlapJson.overlaps.length).toBeGreaterThan(0);
+
+      git(["checkout", branch], repo);
+      expect(await main(["scope", "reset", "--scope", "issue__199-sibling-overlap"])).toBe(0);
+      git(["branch", "-D", "issue/199-sibling-overlap"], repo);
       logs.length = 0;
       expect(await main(["review", "status", "--json"])).toBe(0);
       expect(JSON.parse(logs.join("\n"))[0]?.approvedReviewTask).toBe("T1");
