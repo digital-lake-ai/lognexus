@@ -357,16 +357,22 @@ export function setSubtask(
     plannedBy?: string;
   },
 ): LognexusState {
-  if (options?.plannedBy !== undefined && isInvalidPlannedByIdentity(options.plannedBy.trim())) {
+  const normalizedScope = options?.scope !== undefined ? options.scope.trim() : undefined;
+  if (options?.scope !== undefined && normalizedScope === "") {
+    throw new SplitScopeError("INVALID_CLI_ARGS", "Scope key cannot be empty.");
+  }
+  const normalizedPlannedBy =
+    options?.plannedBy !== undefined ? options.plannedBy.trim() : undefined;
+  if (normalizedPlannedBy !== undefined && isInvalidPlannedByIdentity(normalizedPlannedBy)) {
     throw new SplitScopeError(
       "REVIEW_GATE_VIOLATION",
-      `Invalid Planned-by identity "${options.plannedBy}".`,
+      `Invalid Planned-by identity "${options?.plannedBy}".`,
     );
   }
 
-  if (hasActiveSplitScopeLayout(targetDir, process.env, options?.scope)) {
+  if (hasActiveSplitScopeLayout(targetDir, process.env, normalizedScope)) {
     const resolved = resolveFailClosedScope(targetDir, {
-      scope: options?.scope,
+      scope: normalizedScope,
       mutating: true,
       allowUninitialized: true,
     });
@@ -388,7 +394,7 @@ export function setSubtask(
             branch: resolved.branch,
             baseSha,
             ...(inferred?.id !== undefined ? { linkedIssueId: inferred.id } : {}),
-            ...(options?.plannedBy?.trim() ? { plannedBy: options.plannedBy.trim() } : {}),
+            ...(normalizedPlannedBy ? { plannedBy: normalizedPlannedBy } : {}),
             guardHashes,
             status: "ACTIVE" as const,
             activeTask: null,
@@ -413,10 +419,12 @@ export function setSubtask(
       isolation: contract?.isolation,
       swarmWorkers: contract?.swarmWorkers,
       swarmPosts: contract?.swarmPosts,
-      plannedBy: options?.plannedBy,
+      plannedBy: normalizedPlannedBy,
       queue: options?.queue,
     });
-    recordTaskStart(taskId, targetDir);
+    if (!options?.queue || updated.activeTask === taskId) {
+      recordTaskStart(taskId, targetDir);
+    }
     refreshContextHandoff(targetDir, { scope: resolved.scopeKey });
     const projected = toUpstreamLognexusState(updated);
     if (options?.tier && projected.activeIssue) {
@@ -517,6 +525,8 @@ export const SUBTASK_ID_PATTERN = /^T\d+(?:-[a-zA-Z0-9]+)?$/;
 
 const TIERS: ActiveIssueState["tier"][] = ["tier-1", "tier-2", "tier-3"];
 const DECISION_BUDGETS: SubtaskContract["decisionBudget"][] = ["none", "narrow", "full"];
+const DISJOINT_MODES = ["off", "warn", "strict"] as const;
+export type DisjointMode = (typeof DISJOINT_MODES)[number];
 const ISOLATION_MODES: readonly SubtaskIsolation[] = [
   "shared",
   "worktree",
@@ -524,19 +534,211 @@ const ISOLATION_MODES: readonly SubtaskIsolation[] = [
   "subagent",
   "swarm",
 ];
-const ASSIGNEE_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_. -]+(?:\s*\([^()\r\n]+\))?$/;
+
+function isAsciiAlphaNum(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) || // 0-9
+    (code >= 65 && code <= 90) || // A-Z
+    (code >= 97 && code <= 122) // a-z
+  );
+}
+
+function isProviderChar(code: number): boolean {
+  return isAsciiAlphaNum(code) || code === 95 || code === 46 || code === 45; // _ . -
+}
+
+function isModelChar(code: number): boolean {
+  return isProviderChar(code) || code === 32; // space
+}
+
+/**
+ * Deterministic O(N) single-pass validator for `<provider>/<model>` or
+ * `<provider>/<model> (<client>)` identities without regex backtracking.
+ */
+export function isValidAssigneeIdentity(value: string): boolean {
+  if (typeof value !== "string" || value.length === 0) {
+    return false;
+  }
+
+  let phase: 0 | 1 | 2 | 3 = 0;
+  let providerLen = 0;
+  let modelNonSpaceCount = 0;
+  let parenNonSpaceCount = 0;
+
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code === 13 || code === 10 || code === 0) {
+      return false;
+    }
+
+    if (phase === 0) {
+      if (code === 47) {
+        if (providerLen === 0) {
+          return false;
+        }
+        phase = 1;
+        continue;
+      }
+      if (!isProviderChar(code)) {
+        return false;
+      }
+      providerLen += 1;
+      continue;
+    }
+
+    if (phase === 1) {
+      if (code === 40) {
+        if (modelNonSpaceCount === 0) {
+          return false;
+        }
+        phase = 2;
+        continue;
+      }
+      if (code === 41 || !isModelChar(code)) {
+        return false;
+      }
+      if (code !== 32) {
+        modelNonSpaceCount += 1;
+      }
+      continue;
+    }
+
+    if (phase === 2) {
+      if (code === 40) {
+        return false;
+      }
+      if (code === 41) {
+        if (parenNonSpaceCount === 0) {
+          return false;
+        }
+        phase = 3;
+        continue;
+      }
+      if (code !== 32 && code !== 9) {
+        parenNonSpaceCount += 1;
+      }
+      continue;
+    }
+
+    // phase === 3: nothing allowed after closing ')'
+    return false;
+  }
+
+  return (phase === 1 && modelNonSpaceCount > 0) || phase === 3;
+}
+
+/** Reads a single-line verification command file and rejects internal newlines or NUL bytes. */
+export function readVerifyFileCommand(filePath: string): string {
+  const trimmedPath = filePath.trim();
+  if (!trimmedPath) {
+    throw new SplitScopeError("INVALID_CLI_ARGS", "Verify command file path cannot be empty.");
+  }
+  let raw: string;
+  try {
+    raw = readFileSync(trimmedPath, "utf8");
+  } catch (err: unknown) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new SplitScopeError(
+      "INVALID_CLI_ARGS",
+      `Failed to read --verify-file "${trimmedPath}": ${detail}`,
+    );
+  }
+
+  let end = raw.length;
+  while (end > 0 && (raw[end - 1] === "\n" || raw[end - 1] === "\r")) {
+    end -= 1;
+  }
+  const command = raw.slice(0, end);
+
+  if (command.includes("\0") || command.includes("\r") || command.includes("\n")) {
+    throw new SplitScopeError(
+      "INVALID_CLI_ARGS",
+      "Verify command file must contain a single-line command without NUL or newline characters.",
+    );
+  }
+  if (command.trim().length === 0) {
+    throw new SplitScopeError("INVALID_CLI_ARGS", "Verify command file cannot be empty.");
+  }
+  return command;
+}
+
+export interface TaskSetStdinPayload {
+  id?: string;
+  taskId?: string;
+  title?: string;
+  tier?: ActiveIssueState["tier"];
+  allowed?: string[] | string;
+  allowedFiles?: string[] | string;
+  forbidden?: string[] | string;
+  forbiddenFiles?: string[] | string;
+  budget?: SubtaskContract["decisionBudget"];
+  decisionBudget?: SubtaskContract["decisionBudget"];
+  verify?: string;
+  verificationCmd?: string;
+  verifyFile?: string;
+  assignee?: string;
+  isolation?: SubtaskIsolation;
+  swarmWorkers?: number;
+  swarmPosts?: number;
+  scope?: string;
+  queue?: boolean;
+  noActivate?: boolean;
+  plannedBy?: string;
+  disjoint?: DisjointMode;
+}
+
+/** Reads and parses a JSON object payload for `state set-task --stdin-json`. */
+export function readTaskSetStdinJson(
+  readStdinSync: () => string = () => readFileSync(0, "utf8"),
+): TaskSetStdinPayload {
+  let raw: string;
+  try {
+    raw = readStdinSync();
+  } catch (err: unknown) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new SplitScopeError("INVALID_CLI_ARGS", `Failed to read --stdin-json input: ${detail}`);
+  }
+  if (typeof raw !== "string" || raw.trim().length === 0) {
+    throw new SplitScopeError("INVALID_CLI_ARGS", "Empty --stdin-json payload.");
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err: unknown) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new SplitScopeError(
+      "INVALID_CLI_ARGS",
+      `Invalid JSON in --stdin-json payload: ${detail}`,
+    );
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new SplitScopeError(
+      "INVALID_CLI_ARGS",
+      "Expected a JSON object for --stdin-json payload.",
+    );
+  }
+  return parsed as TaskSetStdinPayload;
+}
 
 export interface ParsedSetTaskArgs {
   taskId: string;
   title: string;
   contract?: SubtaskContract;
   tier?: ActiveIssueState["tier"];
+  scope?: string;
+  queue?: boolean;
+  plannedBy?: string;
+  disjoint?: DisjointMode;
+}
+
+export interface ParseSetTaskArgsOptions {
+  readStdinSync?: () => string;
 }
 
 function readFlagValue(args: string[], index: number, flag: string): string {
   const value = args[index + 1];
   if (value === undefined || value.startsWith("--")) {
-    throw new Error(`Missing value for '${flag}'.`);
+    throw new SplitScopeError("INVALID_CLI_ARGS", `Missing value for '${flag}'.`);
   }
   return value;
 }
@@ -551,16 +753,64 @@ function parseCsv(value: string): string[] {
 function parseNonNegativeInt(raw: string, flag: string): number {
   const trimmed = raw.trim();
   if (!/^\d+$/.test(trimmed)) {
-    throw new Error(`Invalid ${flag} value '${raw}'. Expected a non-negative integer.`);
+    throw new SplitScopeError(
+      "INVALID_CLI_ARGS",
+      `Invalid ${flag} value '${raw}'. Expected a non-negative integer.`,
+    );
   }
   const value = Number(trimmed);
   if (!Number.isSafeInteger(value) || value < 0) {
-    throw new Error(`Invalid ${flag} value '${raw}'. Expected a safe non-negative integer.`);
+    throw new SplitScopeError(
+      "INVALID_CLI_ARGS",
+      `Invalid ${flag} value '${raw}'. Expected a safe non-negative integer.`,
+    );
   }
   return value;
 }
 
-export function parseSetTaskArgs(args: string[]): ParsedSetTaskArgs {
+function normalizeStdinStringList(raw: unknown, fieldName: string): string[] {
+  if (typeof raw === "string") {
+    return parseCsv(raw);
+  }
+  if (Array.isArray(raw)) {
+    const result: string[] = [];
+    for (const entry of raw) {
+      if (typeof entry !== "string") {
+        throw new SplitScopeError(
+          "INVALID_CLI_ARGS",
+          `Invalid --stdin-json '${fieldName}' entry: expected string.`,
+        );
+      }
+      const trimmed = entry.trim();
+      if (trimmed.length > 0) {
+        result.push(trimmed);
+      }
+    }
+    return result;
+  }
+  throw new SplitScopeError(
+    "INVALID_CLI_ARGS",
+    `Invalid --stdin-json '${fieldName}': expected string[] or comma-separated string.`,
+  );
+}
+
+function stringListsEqual(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((val, idx) => val === b[idx]);
+}
+
+function splitEqFlag(arg: string): { flag: string; inlineValue?: string } {
+  const eqIndex = arg.indexOf("=");
+  if (eqIndex === -1) {
+    return { flag: arg };
+  }
+  return { flag: arg.slice(0, eqIndex), inlineValue: arg.slice(eqIndex + 1) };
+}
+
+export function parseSetTaskArgs(
+  args: string[],
+  options?: ParseSetTaskArgsOptions | (() => string),
+): ParsedSetTaskArgs {
+  const readStdinSync = typeof options === "function" ? options : options?.readStdinSync;
   const positional: string[] = [];
   let flagTaskId: string | undefined;
   let flagTitle: string | undefined;
@@ -568,11 +818,31 @@ export function parseSetTaskArgs(args: string[]): ParsedSetTaskArgs {
   let allowedFiles: string[] | undefined;
   let forbiddenFiles: string[] | undefined;
   let decisionBudget: SubtaskContract["decisionBudget"] | undefined;
-  let verificationCmd: string | undefined;
+  let cliVerify: string | undefined;
+  let cliVerifyFile: string | undefined;
   let assignee: string | undefined;
   let isolation: SubtaskIsolation | undefined;
   let swarmWorkers: number | undefined;
   let swarmPosts: number | undefined;
+  let scope: string | undefined;
+  let queue: boolean | undefined;
+  let plannedBy: string | undefined;
+  let disjoint: DisjointMode | undefined;
+  let useStdinJson = false;
+
+  const consumeValue = (
+    flag: string,
+    inlineValue: string | undefined,
+    index: number,
+  ): [string, number] => {
+    if (inlineValue !== undefined) {
+      if (!inlineValue.trim() || inlineValue.startsWith("--")) {
+        throw new SplitScopeError("INVALID_CLI_ARGS", `Missing value for ${flag}.`);
+      }
+      return [inlineValue, index];
+    }
+    return [readFlagValue(args, index, flag), index + 1];
+  };
 
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
@@ -580,134 +850,534 @@ export function parseSetTaskArgs(args: string[]): ParsedSetTaskArgs {
       positional.push(arg);
       continue;
     }
-    if (arg.startsWith("--id=")) {
-      const val = arg.slice("--id=".length).trim();
-      if (!val || val.startsWith("--")) {
-        throw new Error("Missing value for --id.");
-      }
-      flagTaskId = val;
-      continue;
-    }
-    if (arg.startsWith("--title=")) {
-      const val = arg.slice("--title=".length).trim();
-      if (!val || val.startsWith("--")) {
-        throw new Error("Missing value for --title.");
-      }
-      flagTitle = val;
-      continue;
-    }
 
-    switch (arg) {
+    const { flag, inlineValue } = splitEqFlag(arg);
+
+    switch (flag) {
       case "--id": {
-        flagTaskId = readFlagValue(args, index, arg).trim();
-        index += 1;
+        const [val, nextIndex] = consumeValue(flag, inlineValue, index);
+        flagTaskId = val.trim();
+        index = nextIndex;
         break;
       }
       case "--title": {
-        flagTitle = readFlagValue(args, index, arg).trim();
-        index += 1;
+        const [val, nextIndex] = consumeValue(flag, inlineValue, index);
+        flagTitle = val.trim();
+        index = nextIndex;
         break;
       }
       case "--tier": {
-        const value = readFlagValue(args, index, arg);
+        const [value, nextIndex] = consumeValue(flag, inlineValue, index);
         if (!(TIERS as string[]).includes(value)) {
-          throw new Error(`Invalid tier '${value}'. Expected one of: ${TIERS.join(", ")}.`);
+          throw new SplitScopeError(
+            "INVALID_CLI_ARGS",
+            `Invalid tier '${value}'. Expected one of: ${TIERS.join(", ")}.`,
+          );
         }
         tier = value as ActiveIssueState["tier"];
-        index += 1;
+        index = nextIndex;
         break;
       }
       case "--allowed":
       case "--forbidden": {
-        const value = parseCsv(readFlagValue(args, index, arg));
-        if (arg === "--allowed") {
+        const [rawVal, nextIndex] = consumeValue(flag, inlineValue, index);
+        const value = parseCsv(rawVal);
+        if (flag === "--allowed") {
           allowedFiles = value;
         } else {
           forbiddenFiles = value;
         }
-        index += 1;
+        index = nextIndex;
         break;
       }
       case "--budget": {
-        const value = readFlagValue(args, index, arg);
+        const [value, nextIndex] = consumeValue(flag, inlineValue, index);
         if (!(DECISION_BUDGETS as string[]).includes(value)) {
-          throw new Error(
+          throw new SplitScopeError(
+            "INVALID_CLI_ARGS",
             `Invalid decision budget '${value}'. Expected one of: ${DECISION_BUDGETS.join(", ")}.`,
           );
         }
         decisionBudget = value as SubtaskContract["decisionBudget"];
-        index += 1;
+        index = nextIndex;
         break;
       }
       case "--verify": {
-        verificationCmd = readFlagValue(args, index, arg);
-        index += 1;
+        const [value, nextIndex] = consumeValue(flag, inlineValue, index);
+        cliVerify = value;
+        index = nextIndex;
+        break;
+      }
+      case "--verify-file": {
+        const [value, nextIndex] = consumeValue(flag, inlineValue, index);
+        cliVerifyFile = value;
+        index = nextIndex;
         break;
       }
       case "--assignee": {
-        const value = readFlagValue(args, index, arg).trim();
-        if (!ASSIGNEE_PATTERN.test(value)) {
-          throw new Error(
+        const [rawVal, nextIndex] = consumeValue(flag, inlineValue, index);
+        const value = rawVal.trim();
+        if (!isValidAssigneeIdentity(value)) {
+          throw new SplitScopeError(
+            "INVALID_CLI_ARGS",
             `Invalid assignee '${value}'. Expected '<provider>/<model>' or '<provider>/<model> (<client>)'.`,
           );
         }
         assignee = value;
-        index += 1;
+        index = nextIndex;
         break;
       }
       case "--isolation": {
-        const value = readFlagValue(args, index, arg).toLowerCase();
+        const [rawVal, nextIndex] = consumeValue(flag, inlineValue, index);
+        const value = rawVal.toLowerCase();
         if (!(ISOLATION_MODES as readonly string[]).includes(value)) {
-          throw new Error(
+          throw new SplitScopeError(
+            "INVALID_CLI_ARGS",
             `Invalid isolation mode '${value}'. Expected one of: ${ISOLATION_MODES.join(", ")}.`,
           );
         }
         isolation = value as SubtaskIsolation;
-        index += 1;
+        index = nextIndex;
         break;
       }
       case "--swarm-workers": {
-        swarmWorkers = parseNonNegativeInt(readFlagValue(args, index, arg), arg);
-        index += 1;
+        const [rawVal, nextIndex] = consumeValue(flag, inlineValue, index);
+        swarmWorkers = parseNonNegativeInt(rawVal, flag);
+        index = nextIndex;
         break;
       }
       case "--swarm-posts": {
-        swarmPosts = parseNonNegativeInt(readFlagValue(args, index, arg), arg);
-        index += 1;
+        const [rawVal, nextIndex] = consumeValue(flag, inlineValue, index);
+        swarmPosts = parseNonNegativeInt(rawVal, flag);
+        index = nextIndex;
+        break;
+      }
+      case "--scope": {
+        const [rawVal, nextIndex] = consumeValue(flag, inlineValue, index);
+        const trimmed = rawVal.trim();
+        if (!trimmed) {
+          throw new SplitScopeError("INVALID_CLI_ARGS", "Missing value for '--scope'.");
+        }
+        scope = trimmed;
+        index = nextIndex;
+        break;
+      }
+      case "--queue": {
+        if (inlineValue !== undefined) {
+          if (inlineValue === "true") {
+            queue = true;
+          } else if (inlineValue === "false") {
+            queue = false;
+          } else {
+            throw new SplitScopeError(
+              "INVALID_CLI_ARGS",
+              `Invalid --queue value '${inlineValue}'. Expected boolean.`,
+            );
+          }
+        } else {
+          queue = true;
+        }
+        break;
+      }
+      case "--planned-by": {
+        const [rawVal, nextIndex] = consumeValue(flag, inlineValue, index);
+        const trimmed = rawVal.trim();
+        if (!trimmed) {
+          throw new SplitScopeError("INVALID_CLI_ARGS", "Missing value for '--planned-by'.");
+        }
+        if (isInvalidPlannedByIdentity(trimmed)) {
+          throw new SplitScopeError(
+            "REVIEW_GATE_VIOLATION",
+            `Invalid Planned-by identity "${trimmed}".`,
+          );
+        }
+        plannedBy = trimmed;
+        index = nextIndex;
+        break;
+      }
+      case "--disjoint": {
+        const [rawVal, nextIndex] = consumeValue(flag, inlineValue, index);
+        const normalized = rawVal.trim().toLowerCase();
+        if (!(DISJOINT_MODES as readonly string[]).includes(normalized)) {
+          throw new SplitScopeError(
+            "INVALID_CLI_ARGS",
+            `Invalid disjoint mode '${rawVal}'. Expected one of: ${DISJOINT_MODES.join(", ")}.`,
+          );
+        }
+        disjoint = normalized as DisjointMode;
+        index = nextIndex;
+        break;
+      }
+      case "--stdin-json": {
+        if (inlineValue !== undefined) {
+          throw new SplitScopeError("INVALID_CLI_ARGS", "--stdin-json does not take a value.");
+        }
+        useStdinJson = true;
         break;
       }
       default:
-        throw new Error(`Unknown flag '${arg}'.`);
+        throw new SplitScopeError("INVALID_CLI_ARGS", `Unknown flag '${arg}'.`);
     }
   }
 
-  let taskId: string | undefined;
-  let title: string;
+  if (cliVerify !== undefined && cliVerifyFile !== undefined) {
+    throw new SplitScopeError("INVALID_CLI_ARGS", "Cannot combine --verify and --verify-file.");
+  }
+
+  let cliTaskId: string | undefined;
+  let cliTitle: string | undefined;
   if (flagTaskId !== undefined) {
-    taskId = flagTaskId;
+    cliTaskId = flagTaskId;
     if (flagTitle !== undefined) {
       if (positional.length > 0) {
-        throw new Error(
+        throw new SplitScopeError(
+          "INVALID_CLI_ARGS",
           `Unexpected positional arguments with --id and --title: '${positional.join(" ")}'.`,
         );
       }
-      title = flagTitle;
-    } else {
-      title = positional.join(" ");
+      cliTitle = flagTitle;
+    } else if (positional.length > 0) {
+      cliTitle = positional.join(" ");
     }
   } else {
     const [posId, ...titleTokens] = positional;
-    taskId = posId;
+    cliTaskId = posId;
     if (flagTitle !== undefined && titleTokens.length > 0) {
-      throw new Error(`Cannot combine --title with positional title '${titleTokens.join(" ")}'.`);
+      throw new SplitScopeError(
+        "INVALID_CLI_ARGS",
+        `Cannot combine --title with positional title '${titleTokens.join(" ")}'.`,
+      );
     }
-    title = flagTitle ?? titleTokens.join(" ");
+    if (flagTitle !== undefined) {
+      cliTitle = flagTitle;
+    } else if (titleTokens.length > 0) {
+      cliTitle = titleTokens.join(" ");
+    }
   }
+
+  let stdinTitle: string | undefined;
+  let stdinTaskId: string | undefined;
+  let stdinVerify: string | undefined;
+  let stdinVerifyFile: string | undefined;
+
+  if (useStdinJson) {
+    const payload = readTaskSetStdinJson(readStdinSync);
+
+    if (payload.id !== undefined && typeof payload.id !== "string") {
+      throw new SplitScopeError("INVALID_CLI_ARGS", "Invalid --stdin-json 'id': expected string.");
+    }
+    if (payload.taskId !== undefined && typeof payload.taskId !== "string") {
+      throw new SplitScopeError(
+        "INVALID_CLI_ARGS",
+        "Invalid --stdin-json 'taskId': expected string.",
+      );
+    }
+    const idVal = payload.id?.trim();
+    const taskIdVal = payload.taskId?.trim();
+    if (idVal !== undefined && taskIdVal !== undefined && idVal !== taskIdVal) {
+      throw new SplitScopeError(
+        "INVALID_CLI_ARGS",
+        `Conflicting --stdin-json aliases 'id' ('${idVal}') and 'taskId' ('${taskIdVal}').`,
+      );
+    }
+    stdinTaskId = taskIdVal ?? idVal;
+    if (cliTaskId !== undefined && stdinTaskId !== undefined && cliTaskId !== stdinTaskId) {
+      throw new SplitScopeError(
+        "INVALID_CLI_ARGS",
+        `Conflicting subtask ID between CLI ('${cliTaskId}') and --stdin-json ('${stdinTaskId}').`,
+      );
+    }
+
+    if (payload.title !== undefined) {
+      if (typeof payload.title !== "string") {
+        throw new SplitScopeError(
+          "INVALID_CLI_ARGS",
+          "Invalid --stdin-json 'title': expected string.",
+        );
+      }
+      stdinTitle = payload.title.trim();
+    }
+
+    if (payload.tier !== undefined) {
+      if (typeof payload.tier !== "string" || !(TIERS as string[]).includes(payload.tier)) {
+        throw new SplitScopeError(
+          "INVALID_CLI_ARGS",
+          `Invalid tier '${String(payload.tier)}'. Expected one of: ${TIERS.join(", ")}.`,
+        );
+      }
+      tier ??= payload.tier;
+    }
+
+    if (payload.allowed !== undefined || payload.allowedFiles !== undefined) {
+      const a1 =
+        payload.allowed !== undefined
+          ? normalizeStdinStringList(payload.allowed, "allowed")
+          : undefined;
+      const a2 =
+        payload.allowedFiles !== undefined
+          ? normalizeStdinStringList(payload.allowedFiles, "allowedFiles")
+          : undefined;
+      if (a1 !== undefined && a2 !== undefined && !stringListsEqual(a1, a2)) {
+        throw new SplitScopeError(
+          "INVALID_CLI_ARGS",
+          "Conflicting --stdin-json aliases 'allowed' and 'allowedFiles'.",
+        );
+      }
+      allowedFiles ??= a2 ?? a1;
+    }
+
+    if (payload.forbidden !== undefined || payload.forbiddenFiles !== undefined) {
+      const f1 =
+        payload.forbidden !== undefined
+          ? normalizeStdinStringList(payload.forbidden, "forbidden")
+          : undefined;
+      const f2 =
+        payload.forbiddenFiles !== undefined
+          ? normalizeStdinStringList(payload.forbiddenFiles, "forbiddenFiles")
+          : undefined;
+      if (f1 !== undefined && f2 !== undefined && !stringListsEqual(f1, f2)) {
+        throw new SplitScopeError(
+          "INVALID_CLI_ARGS",
+          "Conflicting --stdin-json aliases 'forbidden' and 'forbiddenFiles'.",
+        );
+      }
+      forbiddenFiles ??= f2 ?? f1;
+    }
+
+    if (payload.budget !== undefined || payload.decisionBudget !== undefined) {
+      if (payload.budget !== undefined && typeof payload.budget !== "string") {
+        throw new SplitScopeError(
+          "INVALID_CLI_ARGS",
+          "Invalid --stdin-json 'budget': expected string.",
+        );
+      }
+      if (payload.decisionBudget !== undefined && typeof payload.decisionBudget !== "string") {
+        throw new SplitScopeError(
+          "INVALID_CLI_ARGS",
+          "Invalid --stdin-json 'decisionBudget': expected string.",
+        );
+      }
+      if (
+        payload.budget !== undefined &&
+        payload.decisionBudget !== undefined &&
+        payload.budget !== payload.decisionBudget
+      ) {
+        throw new SplitScopeError(
+          "INVALID_CLI_ARGS",
+          "Conflicting --stdin-json aliases 'budget' and 'decisionBudget'.",
+        );
+      }
+      const rawBudget = payload.decisionBudget ?? payload.budget;
+      if (rawBudget !== undefined) {
+        if (!(DECISION_BUDGETS as string[]).includes(rawBudget)) {
+          throw new SplitScopeError(
+            "INVALID_CLI_ARGS",
+            `Invalid decision budget '${rawBudget}'. Expected one of: ${DECISION_BUDGETS.join(", ")}.`,
+          );
+        }
+        decisionBudget ??= rawBudget as SubtaskContract["decisionBudget"];
+      }
+    }
+
+    if (payload.verify !== undefined && typeof payload.verify !== "string") {
+      throw new SplitScopeError(
+        "INVALID_CLI_ARGS",
+        "Invalid --stdin-json 'verify': expected string.",
+      );
+    }
+    if (payload.verificationCmd !== undefined && typeof payload.verificationCmd !== "string") {
+      throw new SplitScopeError(
+        "INVALID_CLI_ARGS",
+        "Invalid --stdin-json 'verificationCmd': expected string.",
+      );
+    }
+    if (
+      payload.verify !== undefined &&
+      payload.verificationCmd !== undefined &&
+      payload.verify !== payload.verificationCmd
+    ) {
+      throw new SplitScopeError(
+        "INVALID_CLI_ARGS",
+        "Conflicting --stdin-json aliases 'verify' and 'verificationCmd'.",
+      );
+    }
+    stdinVerify = payload.verificationCmd ?? payload.verify;
+
+    if (payload.verifyFile !== undefined) {
+      if (typeof payload.verifyFile !== "string" || !payload.verifyFile.trim()) {
+        throw new SplitScopeError(
+          "INVALID_CLI_ARGS",
+          "Invalid --stdin-json 'verifyFile': expected non-empty string.",
+        );
+      }
+      stdinVerifyFile = payload.verifyFile;
+    }
+
+    if (payload.assignee !== undefined) {
+      if (typeof payload.assignee !== "string") {
+        throw new SplitScopeError(
+          "INVALID_CLI_ARGS",
+          "Invalid --stdin-json 'assignee': expected string.",
+        );
+      }
+      const trimmedAssignee = payload.assignee.trim();
+      if (!isValidAssigneeIdentity(trimmedAssignee)) {
+        throw new SplitScopeError(
+          "INVALID_CLI_ARGS",
+          `Invalid assignee '${trimmedAssignee}'. Expected '<provider>/<model>' or '<provider>/<model> (<client>)'.`,
+        );
+      }
+      assignee ??= trimmedAssignee;
+    }
+
+    if (payload.isolation !== undefined) {
+      if (typeof payload.isolation !== "string") {
+        throw new SplitScopeError(
+          "INVALID_CLI_ARGS",
+          "Invalid --stdin-json 'isolation': expected string.",
+        );
+      }
+      const normIso = payload.isolation.toLowerCase();
+      if (!(ISOLATION_MODES as readonly string[]).includes(normIso)) {
+        throw new SplitScopeError(
+          "INVALID_CLI_ARGS",
+          `Invalid isolation mode '${normIso}'. Expected one of: ${ISOLATION_MODES.join(", ")}.`,
+        );
+      }
+      isolation ??= normIso as SubtaskIsolation;
+    }
+
+    if (payload.swarmWorkers !== undefined) {
+      if (
+        typeof payload.swarmWorkers !== "number" ||
+        !Number.isSafeInteger(payload.swarmWorkers) ||
+        payload.swarmWorkers < 0
+      ) {
+        throw new SplitScopeError(
+          "INVALID_CLI_ARGS",
+          `Invalid --swarm-workers value '${String(payload.swarmWorkers)}'. Expected a safe non-negative integer.`,
+        );
+      }
+      swarmWorkers ??= payload.swarmWorkers;
+    }
+
+    if (payload.swarmPosts !== undefined) {
+      if (
+        typeof payload.swarmPosts !== "number" ||
+        !Number.isSafeInteger(payload.swarmPosts) ||
+        payload.swarmPosts < 0
+      ) {
+        throw new SplitScopeError(
+          "INVALID_CLI_ARGS",
+          `Invalid --swarm-posts value '${String(payload.swarmPosts)}'. Expected a safe non-negative integer.`,
+        );
+      }
+      swarmPosts ??= payload.swarmPosts;
+    }
+
+    if (payload.scope !== undefined) {
+      if (typeof payload.scope !== "string" || !payload.scope.trim()) {
+        throw new SplitScopeError(
+          "INVALID_CLI_ARGS",
+          "Invalid --stdin-json 'scope': expected non-empty string.",
+        );
+      }
+      scope ??= payload.scope.trim();
+    }
+
+    if (payload.queue !== undefined && typeof payload.queue !== "boolean") {
+      throw new SplitScopeError(
+        "INVALID_CLI_ARGS",
+        "Invalid --stdin-json 'queue': expected boolean.",
+      );
+    }
+    if (payload.noActivate !== undefined && typeof payload.noActivate !== "boolean") {
+      throw new SplitScopeError(
+        "INVALID_CLI_ARGS",
+        "Invalid --stdin-json 'noActivate': expected boolean.",
+      );
+    }
+    if (
+      payload.queue !== undefined &&
+      payload.noActivate !== undefined &&
+      payload.queue !== payload.noActivate
+    ) {
+      throw new SplitScopeError(
+        "INVALID_CLI_ARGS",
+        "Conflicting --stdin-json aliases 'queue' and 'noActivate'.",
+      );
+    }
+    const stdinQueue = payload.queue ?? payload.noActivate;
+    if (stdinQueue !== undefined) {
+      queue ??= stdinQueue;
+    }
+
+    if (payload.plannedBy !== undefined) {
+      if (typeof payload.plannedBy !== "string" || !payload.plannedBy.trim()) {
+        throw new SplitScopeError(
+          "INVALID_CLI_ARGS",
+          "Invalid --stdin-json 'plannedBy': expected non-empty string.",
+        );
+      }
+      const trimmedPlanned = payload.plannedBy.trim();
+      if (isInvalidPlannedByIdentity(trimmedPlanned)) {
+        throw new SplitScopeError(
+          "REVIEW_GATE_VIOLATION",
+          `Invalid Planned-by identity "${trimmedPlanned}".`,
+        );
+      }
+      plannedBy ??= trimmedPlanned;
+    }
+
+    if (payload.disjoint !== undefined) {
+      if (typeof payload.disjoint !== "string") {
+        throw new SplitScopeError(
+          "INVALID_CLI_ARGS",
+          "Invalid --stdin-json 'disjoint': expected string.",
+        );
+      }
+      const normDisjoint = payload.disjoint.trim().toLowerCase();
+      if (!(DISJOINT_MODES as readonly string[]).includes(normDisjoint)) {
+        throw new SplitScopeError(
+          "INVALID_CLI_ARGS",
+          `Invalid disjoint mode '${payload.disjoint}'. Expected one of: ${DISJOINT_MODES.join(", ")}.`,
+        );
+      }
+      disjoint ??= normDisjoint as DisjointMode;
+    }
+  }
+
+  const hasAnyVerify = cliVerify !== undefined || stdinVerify !== undefined;
+  const hasAnyVerifyFile = cliVerifyFile !== undefined || stdinVerifyFile !== undefined;
+  if (hasAnyVerify && hasAnyVerifyFile) {
+    throw new SplitScopeError("INVALID_CLI_ARGS", "Cannot combine --verify and --verify-file.");
+  }
+
+  let verificationCmd: string | undefined;
+  if (cliVerifyFile !== undefined) {
+    verificationCmd = readVerifyFileCommand(cliVerifyFile);
+  } else if (stdinVerifyFile !== undefined) {
+    verificationCmd = readVerifyFileCommand(stdinVerifyFile);
+  } else if (cliVerify !== undefined) {
+    verificationCmd = cliVerify;
+  } else if (stdinVerify !== undefined) {
+    verificationCmd = stdinVerify;
+  }
+
+  const taskId = cliTaskId ?? stdinTaskId;
+  const title = cliTitle ?? stdinTitle ?? "";
+
   if (!taskId) {
-    throw new Error("Subtask ID is required (e.g. lognexus state set-task T1 'Add schema').");
+    throw new SplitScopeError(
+      "INVALID_CLI_ARGS",
+      "Subtask ID is required (e.g. lognexus state set-task T1 'Add schema').",
+    );
   }
   if (!SUBTASK_ID_PATTERN.test(taskId)) {
-    throw new Error(`Invalid subtask ID '${taskId}'. Expected a format like T1 or T1-v2.`);
+    throw new SplitScopeError(
+      "INVALID_CLI_ARGS",
+      `Invalid subtask ID '${taskId}'. Expected a format like T1 or T1-v2.`,
+    );
   }
 
   const contract: SubtaskContract | undefined =
@@ -736,5 +1406,9 @@ export function parseSetTaskArgs(args: string[]): ParsedSetTaskArgs {
     title,
     contract,
     tier,
+    ...(scope !== undefined ? { scope } : {}),
+    ...(queue !== undefined ? { queue } : {}),
+    ...(plannedBy !== undefined ? { plannedBy } : {}),
+    ...(disjoint !== undefined ? { disjoint } : {}),
   };
 }
