@@ -16,6 +16,7 @@ export type ScopeErrorCode =
   | "SCOPE_STALE"
   | "SCOPE_READ_ONLY"
   | "SCOPE_UNSCOPED"
+  | "SCOPE_OVERLAP_CONFLICT"
   | "BRANCH_MISMATCH"
   | "NO_ACTIVE_TASK"
   | "LOCK_TIMEOUT"

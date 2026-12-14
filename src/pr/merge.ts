@@ -20,6 +20,7 @@ import { execGitSafe, resolveGitWorkspace } from "../git/git-safe.js";
 import { rejectNotesReference } from "../git/safe.js";
 import { isInvalidPlaceholderIdentity } from "../state/split-scope.js";
 import { isAgentOrNonInteractive, SplitScopeError } from "../utils/ntfs-io.js";
+import { isBranchHeldByOtherWorktree } from "./seal.js";
 
 export interface RemotePullRequestHeadInfo {
   number?: number;
@@ -54,6 +55,7 @@ export interface ExecuteSafePrMergeParams {
   prRef?: string;
   baseRef?: string;
   headRef?: string;
+  remote?: string;
   deleteBranch?: boolean;
   dryRun?: boolean;
   requireSshsig?: boolean;
@@ -385,6 +387,15 @@ export async function executeSafePrMerge(
       ? validateSafeCommitishRef(params.signersFromRef, "signersFromRef")
       : undefined;
   const safePrRef = params.prRef !== undefined ? validatePrRef(params.prRef) : undefined;
+  let remote: string;
+  try {
+    remote = rejectNotesReference(params.remote ?? "origin", "remote");
+  } catch (err: unknown) {
+    throw new SplitScopeError(
+      "INVALID_CLI_ARGS",
+      err instanceof Error ? err.message : `Invalid remote "${params.remote ?? ""}".`,
+    );
+  }
   const expectedHeadSha = execGitSafe(["rev-parse", "--verify", `${headRef}^{commit}`], {
     cwd: ws.worktreeRoot,
   }).stdout;
@@ -394,11 +405,13 @@ export async function executeSafePrMerge(
     .replace(/^origin\//, "");
 
   let remoteVerified = false;
+  let remotePrHeadBranch: string | undefined;
   if (!params.dryRun || params.inspectRemotePrFn) {
     const remotePr = params.inspectRemotePrFn
       ? params.inspectRemotePrFn(safePrRef)
       : queryGitHubPullRequestHead(ws.worktreeRoot, safePrRef);
     remoteVerified = true;
+    remotePrHeadBranch = remotePr.headRefName;
     const remoteState = (remotePr.state ?? "").trim().toUpperCase();
     if (remoteState !== "OPEN") {
       throw new SplitScopeError(
@@ -426,6 +439,27 @@ export async function executeSafePrMerge(
     }
   }
 
+  const headBranchForWorktreeCheck =
+    remotePrHeadBranch ??
+    (params.headRef &&
+    params.headRef.trim() !== "HEAD" &&
+    !/^[0-9a-f]{7,64}$/i.test(params.headRef.trim())
+      ? params.headRef.trim().replace(/^refs\/heads\//, "")
+      : !params.headRef
+        ? ws.currentBranch
+        : null);
+
+  let heldByOtherWorktree = false;
+  if (params.deleteBranch !== false && headBranchForWorktreeCheck) {
+    try {
+      const currentWs = resolveGitWorkspace(params.cwd);
+      heldByOtherWorktree = isBranchHeldByOtherWorktree(currentWs, headBranchForWorktreeCheck);
+    } catch {
+      heldByOtherWorktree = false;
+    }
+  }
+  const shouldGhDeleteBranch = params.deleteBranch !== false && !heldByOtherWorktree;
+
   const trailerPack = await buildPrMergeTrailersBody({
     cwd: ws.worktreeRoot,
     baseRef,
@@ -444,7 +478,7 @@ export async function executeSafePrMerge(
       "merge",
       ...(safePrRef ? [safePrRef] : []),
       "--merge",
-      ...(params.deleteBranch !== false ? ["--delete-branch"] : []),
+      ...(shouldGhDeleteBranch ? ["--delete-branch"] : []),
       "--match-head-commit",
       expectedHeadSha,
       "--body-file",
@@ -468,7 +502,7 @@ export async function executeSafePrMerge(
     "merge",
     ...(safePrRef ? [safePrRef] : []),
     "--merge",
-    ...(params.deleteBranch !== false ? ["--delete-branch"] : []),
+    ...(shouldGhDeleteBranch ? ["--delete-branch"] : []),
     "--match-head-commit",
     expectedHeadSha,
     "--body-file",
@@ -498,6 +532,12 @@ export async function executeSafePrMerge(
       }
     } else {
       execFileSync("gh", ghArgs, { cwd: ws.worktreeRoot, stdio: "inherit", shell: false });
+    }
+    if (heldByOtherWorktree && params.deleteBranch !== false && headBranchForWorktreeCheck) {
+      execGitSafe(["push", remote, "--delete", headBranchForWorktreeCheck], {
+        cwd: ws.worktreeRoot,
+        allowNonZero: true,
+      });
     }
     return {
       merged: true,

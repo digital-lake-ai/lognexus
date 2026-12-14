@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { execGitSafe } from "../src/git/git-safe.js";
 import { setSubtask } from "../src/state/manager.js";
 import {
@@ -11,12 +11,17 @@ import {
   assertCanCommitCode,
   bindWorktreeToScope,
   branchToScopeKey,
+  checkActiveScopeOverlaps,
+  checkActiveScopeOverlapsSync,
   compareTaskIdsNatural,
   detectBranchRangeDrift,
   detectWorkingTreeDrift,
+  doScopePatternsOverlap,
   findTamperedLocalGuardFiles,
   gcOrphanScopes,
   initializeScopeState,
+  inspectScopeContract,
+  inspectScopeContractSync,
   isScopeMergedIntoBase,
   matchesAnyGlob,
   mutateScopeState,
@@ -864,5 +869,223 @@ describe("Split-Scope v0.2 invariants (src/state/split-scope.ts)", () => {
     expect(() =>
       matchesAnyGlob("a/b.ts", ["{a,b}{c,d}{e,f}{g,h}{i,j}{k,l}{m,n}/*.ts"]),
     ).toThrowError(/brace expansion limit/);
+  }, 120_000);
+
+  it("inspects scope contract and throws SCOPE_UNSCOPED when unscoped or uninitialized", async () => {
+    const { repoDir, mainSha } = createTempRepo();
+    expect(() => inspectScopeContractSync({ cwd: repoDir })).toThrowError(SplitScopeError);
+    try {
+      inspectScopeContractSync({ cwd: repoDir });
+    } catch (err) {
+      expect((err as SplitScopeError).code).toBe("SCOPE_UNSCOPED");
+    }
+
+    git(repoDir, ["checkout", "-b", "issue/140-inspect", mainSha]);
+    await expect(inspectScopeContract({ cwd: repoDir })).rejects.toMatchObject({
+      code: "SCOPE_UNSCOPED",
+    });
+
+    await initializeScopeState({
+      cwd: repoDir,
+      branch: "issue/140-inspect",
+      baseRefOrSha: mainSha,
+      linkedIssueId: 140,
+    });
+    setOrQueueScopeTask({
+      cwd: repoDir,
+      taskId: "T1",
+      title: "Inspectable task",
+      allowedFiles: ["src/a.ts"],
+      decisionBudget: "narrow",
+    });
+
+    const contractSync = inspectScopeContractSync({ cwd: repoDir });
+    const contractAsync = await inspectScopeContract({ cwd: repoDir });
+    expect(contractSync.scopeKey).toBe("issue__140-inspect");
+    expect(contractSync.linkedIssueId).toBe(140);
+    expect(contractSync.activeTask).toBe("T1");
+    expect(contractAsync).toEqual(contractSync);
+  });
+
+  it("detects glob overlaps and disjoint patterns accurately via doScopePatternsOverlap", () => {
+    // Normalization and exact/case-insensitive matches
+    expect(doScopePatternsOverlap("src\\utils\\ntfs-io.ts", "./src/utils/ntfs-io.ts")).toBe(true);
+    expect(doScopePatternsOverlap("src/Foo.ts", "src/foo.ts")).toBe(true);
+    expect(doScopePatternsOverlap("src/a.ts", "src/b.ts")).toBe(false);
+
+    // Non-nested brace expansion (up to 16) and safe fallback above 16
+    expect(doScopePatternsOverlap("src/{a,b}.ts", "src/b.ts")).toBe(true);
+    expect(doScopePatternsOverlap("src/{a,b}.ts", "src/c.ts")).toBe(false);
+    expect(doScopePatternsOverlap("src/{a,b}/*.{ts,tsx}", "src/b/widget.tsx")).toBe(true);
+    expect(doScopePatternsOverlap("src/{a,b}/*.{ts,tsx}", "src/b/widget.css")).toBe(false);
+    const largeBrace = `src/{${Array.from({ length: 20 }, (_, i) => `f${i}`).join(",")}}.ts`;
+    expect(doScopePatternsOverlap(largeBrace, "src/f18.ts")).toBe(true);
+    expect(doScopePatternsOverlap(largeBrace, "src/f18.md")).toBe(false);
+
+    // Glob-vs-glob static prefix, depth, and extension intersections
+    expect(doScopePatternsOverlap("src/**/*.ts", "src/utils/**")).toBe(true);
+    expect(doScopePatternsOverlap("src/**/*.ts", "src/**/*.md")).toBe(false);
+    expect(doScopePatternsOverlap("src/*.ts", "src/sub/*.ts")).toBe(false);
+    expect(doScopePatternsOverlap("src/state/*.ts", "src/pr/*.ts")).toBe(false);
+    expect(doScopePatternsOverlap("src/**/a/*.ts", "src/**/b/*.ts")).toBe(false);
+    expect(doScopePatternsOverlap("src/**/a/*.ts", "src/b/*.ts")).toBe(false);
+    expect(doScopePatternsOverlap("src/utils/", "src/utils/ntfs-io.ts")).toBe(true);
+    expect(doScopePatternsOverlap("src/utils/", "src/other/ntfs-io.ts")).toBe(false);
+  });
+
+  it("checks active scope overlaps, skips unstarted/merged/excluded scopes, and enforces disjointMode", async () => {
+    const { repoDir, mainSha } = createTempRepo();
+    const wtA = path.join(repoDir, "..", `wt-ov-a-${path.basename(repoDir)}`);
+    const wtB = path.join(repoDir, "..", `wt-ov-b-${path.basename(repoDir)}`);
+    const wtMerged = path.join(repoDir, "..", `wt-ov-m-${path.basename(repoDir)}`);
+    const wtUnstarted = path.join(repoDir, "..", `wt-ov-u-${path.basename(repoDir)}`);
+    tempRoots.push(wtA, wtB, wtMerged, wtUnstarted);
+
+    // Unscoped without allowedFiles throws SCOPE_UNSCOPED
+    expect(() => checkActiveScopeOverlapsSync({ cwd: repoDir })).toThrowError(SplitScopeError);
+    try {
+      checkActiveScopeOverlapsSync({ cwd: repoDir });
+    } catch (err) {
+      expect((err as SplitScopeError).code).toBe("SCOPE_UNSCOPED");
+    }
+
+    // Scope A: active on src/state/*.ts
+    git(repoDir, ["worktree", "add", "-b", "issue/141-alpha", wtA, mainSha]);
+    await initializeScopeState({ cwd: wtA, branch: "issue/141-alpha", baseRefOrSha: mainSha });
+    setOrQueueScopeTask({
+      cwd: wtA,
+      taskId: "T1",
+      title: "Alpha",
+      allowedFiles: ["src/state/*.ts"],
+      decisionBudget: "narrow",
+    });
+
+    // Scope Merged: touches src/pr/*.ts, already merged into main -> must be skipped
+    git(repoDir, ["worktree", "add", "-b", "issue/142-merged", wtMerged, mainSha]);
+    await initializeScopeState({
+      cwd: wtMerged,
+      branch: "issue/142-merged",
+      baseRefOrSha: mainSha,
+    });
+    setOrQueueScopeTask({
+      cwd: wtMerged,
+      taskId: "T1",
+      title: "Merged",
+      allowedFiles: ["src/pr/*.ts"],
+      decisionBudget: "narrow",
+    });
+    fs.mkdirSync(path.join(wtMerged, "src", "pr"), { recursive: true });
+    fs.writeFileSync(path.join(wtMerged, "src", "pr", "old.ts"), "export const old = 1;\n", "utf8");
+    git(wtMerged, ["add", "src/pr/old.ts"]);
+    git(wtMerged, ["commit", "-m", "feat(#142/T1): merged pr file"]);
+    git(repoDir, ["merge", "--no-ff", "-m", "Merge pull request #142", "issue/142-merged"]);
+
+    // Scope Unstarted: queued only (no activeTask, no startedAt) -> must be skipped
+    git(repoDir, ["worktree", "add", "-b", "issue/143-unstarted", wtUnstarted, mainSha]);
+    await initializeScopeState({
+      cwd: wtUnstarted,
+      branch: "issue/143-unstarted",
+      baseRefOrSha: mainSha,
+    });
+    setOrQueueScopeTask({
+      cwd: wtUnstarted,
+      taskId: "T1",
+      title: "Queued only",
+      allowedFiles: ["src/pr/*.ts"],
+      decisionBudget: "narrow",
+      queue: true,
+    });
+
+    // Unscoped with explicit allowedFiles checks all live started unmerged scopes
+    const unscopedHit = await checkActiveScopeOverlaps({
+      cwd: repoDir,
+      allowedFiles: ["src/state/split-scope.ts"],
+    });
+    expect(unscopedHit.checkedScopeKey).toBeNull();
+    expect(unscopedHit.overlaps).toEqual([
+      {
+        otherScopeKey: "issue__141-alpha",
+        otherBranch: "issue/141-alpha",
+        otherTaskId: "T1",
+        checkedPattern: "src/state/split-scope.ts",
+        otherPattern: "src/state/*.ts",
+      },
+    ]);
+
+    // Merged and unstarted scopes touching src/pr/*.ts are skipped
+    const unscopedClean = checkActiveScopeOverlapsSync({
+      cwd: repoDir,
+      allowedFiles: ["src/pr/seal.ts"],
+    });
+    expect(unscopedClean.overlaps).toEqual([]);
+
+    // excludeScopeKey skips the specified scope
+    const excluded = checkActiveScopeOverlapsSync({
+      cwd: repoDir,
+      allowedFiles: ["src/state/split-scope.ts"],
+      excludeScopeKey: "issue__141-alpha",
+    });
+    expect(excluded.overlaps).toEqual([]);
+
+    // Scope B: disjoint succeeds even under strict mode
+    git(repoDir, ["worktree", "add", "-b", "issue/144-beta", wtB, mainSha]);
+    await initializeScopeState({ cwd: wtB, branch: "issue/144-beta", baseRefOrSha: mainSha });
+    const disjointState = setOrQueueScopeTask({
+      cwd: wtB,
+      taskId: "T1",
+      title: "Beta disjoint",
+      allowedFiles: ["src/pr/merge.ts"],
+      decisionBudget: "narrow",
+      disjointMode: "strict",
+    });
+    expect(disjointState.activeTask).toBe("T1");
+
+    // Overlapping task in Scope B under strict mode throws SCOPE_OVERLAP_CONFLICT without mutating state
+    expect(() =>
+      setOrQueueScopeTask({
+        cwd: wtB,
+        taskId: "T2",
+        title: "Beta conflict",
+        allowedFiles: ["src/state/manager.ts"],
+        decisionBudget: "narrow",
+        disjointMode: "strict",
+      }),
+    ).toThrowError(SplitScopeError);
+    try {
+      setOrQueueScopeTask({
+        cwd: wtB,
+        taskId: "T2",
+        title: "Beta conflict",
+        allowedFiles: ["src/state/manager.ts"],
+        decisionBudget: "narrow",
+        disjointMode: "strict",
+      });
+    } catch (err) {
+      expect((err as SplitScopeError).code).toBe("SCOPE_OVERLAP_CONFLICT");
+    }
+    expect(inspectScopeContractSync({ cwd: wtB }).tasks.T2).toBeUndefined();
+
+    // Overlapping task in Scope B under warn mode emits stderr warning and saves task
+    const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const warned = setOrQueueScopeTask({
+        cwd: wtB,
+        taskId: "T2",
+        title: "Beta warn",
+        allowedFiles: ["src/state/manager.ts"],
+        decisionBudget: "narrow",
+        disjointMode: "warn",
+      });
+      expect(warned.activeTask).toBe("T2");
+      expect(stderrSpy).toHaveBeenCalled();
+      expect(String(stderrSpy.mock.calls[0]?.[0] ?? "")).toContain("issue__141-alpha");
+    } finally {
+      stderrSpy.mockRestore();
+    }
+
+    // Scoped checkActiveScopeOverlaps without explicit allowedFiles uses active task and skips self
+    const selfCheck = checkActiveScopeOverlapsSync({ cwd: wtA });
+    expect(selfCheck.checkedScopeKey).toBe("issue__141-alpha");
+    expect(selfCheck.overlaps.map((o) => o.otherScopeKey)).toEqual(["issue__144-beta"]);
   }, 120_000);
 });

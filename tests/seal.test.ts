@@ -9,8 +9,13 @@ import {
   TEST_TTY_BYPASS_SYMBOL,
 } from "../src/audit/sshsig-review.js";
 import { buildPrMergeTrailersBody, executeSafePrMerge } from "../src/pr/merge.js";
-import { executeSafeSeal, formatSealDryRunHud, listActiveScopes } from "../src/pr/seal.js";
-import { initializeScopeState } from "../src/state/split-scope.js";
+import {
+  discoverSealCandidate,
+  executeSafeSeal,
+  formatSealDryRunHud,
+  listActiveScopes,
+} from "../src/pr/seal.js";
+import { initializeScopeState, resolveGitWorkspace } from "../src/state/split-scope.js";
 import { SplitScopeError } from "../src/utils/ntfs-io.js";
 
 const tempDirs: string[] = [];
@@ -668,4 +673,167 @@ describe("Safe PR Merge & Deterministic Seal Pipeline (src/pr/merge.ts + src/pr/
     ).rejects.toMatchObject({ code: "REVIEW_VERIFICATION_FAILED" });
     expect(hookOrConfirmCalled).toBe(false);
   }, 240_000);
+
+  it("requires explicit --scope in discoverSealCandidate when >= 2 live unmerged scopes exist, while filtering merged scopes", async () => {
+    const fx = await setupSealFixture({ withAllowedSigners: false });
+    const branchA = "issue/140-seal-a";
+    const branchB = "issue/141-seal-b";
+    const wtB = `${fx.worktreeDir}-b`;
+    tempDirs.push(wtB);
+
+    git(["branch", branchA, fx.baseSha], fx.mainRepo);
+    git(["worktree", "add", fx.worktreeDir, branchA], fx.mainRepo);
+    await initializeScopeState({
+      cwd: fx.worktreeDir,
+      branch: branchA,
+      baseRefOrSha: fx.baseSha,
+    });
+    await fsp.mkdir(path.join(fx.worktreeDir, "src"), { recursive: true });
+    await fsp.writeFile(path.join(fx.worktreeDir, "src", "a.ts"), "export const a = 1;\n", "utf8");
+    git(["add", "src/a.ts"], fx.worktreeDir);
+    git(
+      [
+        "commit",
+        "-m",
+        "feat(#140/T1): scope A commit",
+        "-m",
+        "Authored-by: google/gemini-4-hydrogen-high (antigravity)",
+      ],
+      fx.worktreeDir,
+    );
+    await prepareTaskReview({
+      cwd: fx.worktreeDir,
+      taskId: "T1",
+      verdict: "APPROVED",
+      summary: "Approved A",
+      reviewer: "anthropic/claude-opus-4-6 (claude-code)",
+    });
+
+    // Scope B is live & unmerged with NO pending review yet
+    git(["branch", branchB, fx.baseSha], fx.mainRepo);
+    git(["worktree", "add", wtB, branchB], fx.mainRepo);
+    await initializeScopeState({
+      cwd: wtB,
+      branch: branchB,
+      baseRefOrSha: fx.baseSha,
+    });
+    await fsp.mkdir(path.join(wtB, "src"), { recursive: true });
+    await fsp.writeFile(path.join(wtB, "src", "b.ts"), "export const b = 1;\n", "utf8");
+    git(["add", "src/b.ts"], wtB);
+    git(
+      [
+        "commit",
+        "-m",
+        "feat(#141/T1): scope B commit",
+        "-m",
+        "Authored-by: google/gemini-4-hydrogen-high (antigravity)",
+      ],
+      wtB,
+    );
+
+    const ws = resolveGitWorkspace(fx.mainRepo);
+
+    // Omitting explicitScope must throw INVALID_SCOPE_KEY listing both scopes, branches, and review statuses
+    let capturedErr: unknown;
+    try {
+      await discoverSealCandidate(ws, undefined, "main");
+    } catch (err) {
+      capturedErr = err;
+    }
+    expect(capturedErr).toBeInstanceOf(SplitScopeError);
+    expect((capturedErr as SplitScopeError).code).toBe("INVALID_SCOPE_KEY");
+    const msg = (capturedErr as SplitScopeError).message;
+    expect(msg).toContain("issue__140-seal-a");
+    expect(msg).toContain(branchA);
+    expect(msg).toContain("APPROVED");
+    expect(msg).toContain("issue__141-seal-b");
+    expect(msg).toContain(branchB);
+    expect(msg).toContain("NONE");
+
+    // Passing explicitScope disambiguates cleanly
+    const explicit = await discoverSealCandidate(ws, "issue__140-seal-a", "main");
+    expect(explicit.scopeKey).toBe("issue__140-seal-a");
+
+    // Merging scope B into main filters it out so auto-discovery selects scope A
+    git(["merge", "--no-ff", "-m", "Merge PR #141", branchB], fx.mainRepo);
+    const autoAfterMerge = await discoverSealCandidate(ws, undefined, "main");
+    expect(autoAfterMerge.scopeKey).toBe("issue__140-seal-a");
+  }, 120_000);
+
+  it("omits --delete-branch and deletes remote branch via git push --delete when branch is held by another worktree", async () => {
+    const fx = await setupSealFixture({ withAllowedSigners: false });
+    const branch = "issue/142-held-merge";
+    git(["branch", branch, fx.baseSha], fx.mainRepo);
+    git(["worktree", "add", fx.worktreeDir, branch], fx.mainRepo);
+
+    await fsp.mkdir(path.join(fx.worktreeDir, "src"), { recursive: true });
+    await fsp.writeFile(
+      path.join(fx.worktreeDir, "src", "held.ts"),
+      "export const held = true;\n",
+      "utf8",
+    );
+    git(["add", "src/held.ts"], fx.worktreeDir);
+    git(
+      [
+        "commit",
+        "-m",
+        "feat(#142/T1): held branch commit",
+        "-m",
+        "Authored-by: google/gemini-4-hydrogen-high (antigravity)",
+      ],
+      fx.worktreeDir,
+    );
+    git(["push", "-u", "origin", branch], fx.worktreeDir);
+    const tipSha = git(["rev-parse", "HEAD"], fx.worktreeDir);
+
+    // Dry-run from mainRepo while branch is held by fx.worktreeDir omits --delete-branch
+    const dryHeld = await executeSafePrMerge({
+      cwd: fx.mainRepo,
+      prRef: "142",
+      baseRef: "main",
+      headRef: branch,
+      dryRun: true,
+      bootstrapReviewers: ["anthropic/claude-opus-4-6 (claude-code)"],
+      [TEST_TTY_BYPASS_SYMBOL]: true,
+      isTty: true,
+    });
+    expect(dryHeld.ghArgs).not.toContain("--delete-branch");
+
+    // Dry-run from inside fx.worktreeDir (not held by *another* worktree) retains --delete-branch
+    const drySelf = await executeSafePrMerge({
+      cwd: fx.worktreeDir,
+      prRef: "142",
+      baseRef: "main",
+      dryRun: true,
+      bootstrapReviewers: ["anthropic/claude-opus-4-6 (claude-code)"],
+      [TEST_TTY_BYPASS_SYMBOL]: true,
+      isTty: true,
+    });
+    expect(drySelf.ghArgs).toContain("--delete-branch");
+
+    // Live run from mainRepo omits --delete-branch and deletes remote branch via git push origin --delete
+    let recordedArgs: string[] = [];
+    const liveHeld = await executeSafePrMerge({
+      cwd: fx.mainRepo,
+      prRef: "142",
+      baseRef: "main",
+      headRef: tipSha,
+      bootstrapReviewers: ["anthropic/claude-opus-4-6 (claude-code)"],
+      inspectRemotePrFn: () => ({
+        number: 142,
+        state: "OPEN",
+        headRefOid: tipSha,
+        headRefName: branch,
+        baseRefName: "main",
+      }),
+      ghMergeExecFn: (args) => {
+        recordedArgs = args;
+      },
+      [TEST_TTY_BYPASS_SYMBOL]: true,
+      isTty: true,
+    });
+    expect(liveHeld.merged).toBe(true);
+    expect(recordedArgs).not.toContain("--delete-branch");
+    expect(git(["ls-remote", "--heads", "origin", branch], fx.mainRepo)).toBe("");
+  }, 120_000);
 });

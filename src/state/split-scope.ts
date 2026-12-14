@@ -996,6 +996,27 @@ export async function resolveScope(options: ResolveScopeOptions = {}): Promise<S
   return resolveScopeSync(options);
 }
 
+/** Resolves the active scope contract state or throws `SCOPE_UNSCOPED` when unscoped or uninitialized. */
+export function inspectScopeContractSync(options: ResolveScopeOptions = {}): ScopeStateV2 {
+  const resolved = resolveScopeSync(options);
+  if (resolved.kind !== "SCOPED" || !resolved.state) {
+    throw new SplitScopeError(
+      "SCOPE_UNSCOPED",
+      resolved.kind === "SCOPED"
+        ? `Scope "${resolved.scopeKey}" has no initialized contract state.`
+        : "No active scope found.",
+    );
+  }
+  return resolved.state;
+}
+
+/** Async wrapper for `inspectScopeContractSync`. */
+export async function inspectScopeContract(
+  options: ResolveScopeOptions = {},
+): Promise<ScopeStateV2> {
+  return inspectScopeContractSync(options);
+}
+
 export async function initializeScopeState(params: {
   cwd?: string;
   branch: string;
@@ -1128,6 +1149,8 @@ export async function mutateScopeState(
   });
 }
 
+export type DisjointMode = "off" | "warn" | "strict";
+
 export interface SetOrQueueTaskParams {
   cwd?: string;
   explicitScope?: string;
@@ -1143,6 +1166,7 @@ export interface SetOrQueueTaskParams {
   swarmWorkers?: number;
   swarmPosts?: number;
   queue?: boolean;
+  disjointMode?: DisjointMode;
   extraBranchPrefixes?: readonly string[];
   baseRef?: string;
 }
@@ -1163,6 +1187,38 @@ export function setOrQueueScopeTask(params: SetOrQueueTaskParams): ScopeStateV2 
   });
   if (resolved.kind !== "SCOPED") {
     throw new SplitScopeError("SCOPE_UNSCOPED", "No active scope to set task.");
+  }
+  const disjointMode = params.disjointMode ?? "off";
+  if (disjointMode !== "off") {
+    const patternsToCheck =
+      params.allowedFiles ?? resolved.state?.tasks[params.taskId]?.allowedFiles ?? [];
+    if (patternsToCheck.length > 0) {
+      const overlapReport = checkActiveScopeOverlapsSync({
+        cwd: params.cwd,
+        explicitScope: resolved.scopeKey,
+        allowedFiles: patternsToCheck,
+        excludeScopeKey: resolved.scopeKey,
+        extraBranchPrefixes: params.extraBranchPrefixes,
+        baseRef: params.baseRef,
+      });
+      if (overlapReport.overlaps.length > 0) {
+        const summary = overlapReport.overlaps
+          .map(
+            (m) =>
+              `${m.checkedPattern} <-> ${m.otherPattern} (${m.otherScopeKey}/${m.otherTaskId} on ${m.otherBranch})`,
+          )
+          .join("; ");
+        if (disjointMode === "strict") {
+          throw new SplitScopeError(
+            "SCOPE_OVERLAP_CONFLICT",
+            `Scope "${resolved.scopeKey}" task "${params.taskId}" overlaps active scopes: ${summary}.`,
+          );
+        }
+        process.stderr.write(
+          `[lognexus] WARNING: Scope "${resolved.scopeKey}" task "${params.taskId}" overlaps active scopes: ${summary}\n`,
+        );
+      }
+    }
   }
   const trimmedPlannedBy = params.plannedBy?.trim();
   const queueMode = Boolean(params.queue);
@@ -1518,6 +1574,311 @@ export function matchesAnyGlob(
   const posixPath = repoRelPath.replace(/\\/g, "/");
   const ic = Boolean(options.ignoreCase);
   return patterns.some((p) => expandBraces(p).some((e) => matchesSingleGlob(posixPath, e, ic)));
+}
+
+export interface ScopeOverlapMatch {
+  otherScopeKey: string;
+  otherBranch: string;
+  otherTaskId: string;
+  checkedPattern: string;
+  otherPattern: string;
+}
+
+export interface CheckActiveScopeOverlapsParams {
+  cwd?: string;
+  explicitScope?: string;
+  env?: NodeJS.ProcessEnv;
+  allowedFiles?: readonly string[];
+  excludeScopeKey?: string;
+  extraBranchPrefixes?: readonly string[];
+  baseRef?: string;
+}
+
+export interface CheckActiveScopeOverlapsResult {
+  checkedScopeKey: string | null;
+  checkedAllowedFiles: string[];
+  overlaps: ScopeOverlapMatch[];
+}
+
+const OVERLAP_MAX_BRACE_EXPANSIONS = 16;
+
+function normalizeScopePattern(raw: string): string {
+  return raw.trim().replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+/g, "/");
+}
+
+function expandScopePatternBraces(pattern: string): string[] {
+  let current = [pattern];
+  while (true) {
+    let expandedAny = false;
+    const next: string[] = [];
+    for (let idx = 0; idx < current.length; idx += 1) {
+      const item = current[idx] ?? "";
+      const match = /\{([^{}]+)\}/.exec(item);
+      if (!match) {
+        next.push(item);
+        continue;
+      }
+      expandedAny = true;
+      const prefix = item.slice(0, match.index);
+      const suffix = item.slice(match.index + match[0].length);
+      const alts = (match[1] ?? "").split(",");
+      const remaining = current.length - 1 - idx;
+      if (next.length + alts.length + remaining > OVERLAP_MAX_BRACE_EXPANSIONS) {
+        next.push(`${prefix}*${suffix}`);
+      } else {
+        for (const alt of alts) {
+          next.push(`${prefix}${alt}${suffix}`);
+        }
+      }
+    }
+    current = next;
+    if (!expandedAny) break;
+  }
+  return current.map((p) => p.replace(/\{([^{}]+)\}/g, "*"));
+}
+
+function doGlobSegmentsOverlap(rawA: string, rawB: string): boolean {
+  const a = rawA.toLowerCase();
+  const b = rawB.toLowerCase();
+  if (a === b) return true;
+  const m = a.length;
+  const n = b.length;
+  const dp: boolean[][] = Array.from({ length: m + 1 }, () =>
+    new Array<boolean>(n + 1).fill(false),
+  );
+  const row0 = dp[0];
+  if (row0) row0[0] = true;
+
+  for (let i = 0; i <= m; i += 1) {
+    const row = dp[i];
+    if (!row) continue;
+    for (let j = 0; j <= n; j += 1) {
+      if (i === 0 && j === 0) continue;
+      const ca = i > 0 ? a.charAt(i - 1) : "";
+      const cb = j > 0 ? b.charAt(j - 1) : "";
+      let ok = false;
+      if (ca === "*") {
+        ok = ok || Boolean(dp[i - 1]?.[j]);
+        if (j > 0) ok = ok || Boolean(row[j - 1]);
+      }
+      if (cb === "*") {
+        ok = ok || Boolean(row[j - 1]);
+        if (i > 0) ok = ok || Boolean(dp[i - 1]?.[j]);
+      }
+      if (i > 0 && j > 0 && ca !== "*" && cb !== "*") {
+        if (ca === "?" || cb === "?" || ca === cb) {
+          ok = ok || Boolean(dp[i - 1]?.[j - 1]);
+        }
+      }
+      row[j] = ok;
+    }
+  }
+  return Boolean(dp[m]?.[n]);
+}
+
+function collapseDoubleStars(segs: string[]): string[] {
+  const out: string[] = [];
+  for (const seg of segs) {
+    if (seg === "**" && out[out.length - 1] === "**") continue;
+    out.push(seg);
+  }
+  return out;
+}
+
+function doGlobPathsOverlap(normA: string, normB: string): boolean {
+  const prep = (p: string) =>
+    p.endsWith("/") && !p.includes("*") && !p.includes("?") ? `${p}**` : p;
+  const segsA = collapseDoubleStars(prep(normA).split("/").filter(Boolean));
+  const segsB = collapseDoubleStars(prep(normB).split("/").filter(Boolean));
+  if (segsA.length === 0 || segsB.length === 0) return false;
+
+  const m = segsA.length;
+  const n = segsB.length;
+  const dp: boolean[][] = Array.from({ length: m + 1 }, () =>
+    new Array<boolean>(n + 1).fill(false),
+  );
+  const row0 = dp[0];
+  if (row0) row0[0] = true;
+
+  for (let i = 0; i <= m; i += 1) {
+    const row = dp[i];
+    if (!row) continue;
+    for (let j = 0; j <= n; j += 1) {
+      if (i === 0 && j === 0) continue;
+      const sa = i > 0 ? (segsA[i - 1] ?? "") : "";
+      const sb = j > 0 ? (segsB[j - 1] ?? "") : "";
+      let ok = false;
+      if (sa === "**") {
+        ok = ok || Boolean(dp[i - 1]?.[j]);
+        if (j > 0) ok = ok || Boolean(row[j - 1]);
+      }
+      if (sb === "**") {
+        ok = ok || Boolean(row[j - 1]);
+        if (i > 0) ok = ok || Boolean(dp[i - 1]?.[j]);
+      }
+      if (i > 0 && j > 0 && sa !== "**" && sb !== "**") {
+        if (doGlobSegmentsOverlap(sa, sb)) {
+          ok = ok || Boolean(dp[i - 1]?.[j - 1]);
+        }
+      }
+      row[j] = ok;
+    }
+  }
+  return Boolean(dp[m]?.[n]);
+}
+
+/** Determines whether two scope file/glob patterns can match any common repository path. */
+export function doScopePatternsOverlap(a: string, b: string): boolean {
+  const normA = normalizeScopePattern(a);
+  const normB = normalizeScopePattern(b);
+  if (!normA || !normB || normA === "." || normB === ".") return false;
+
+  const listA = expandScopePatternBraces(normA);
+  const listB = expandScopePatternBraces(normB);
+
+  for (const pa of listA) {
+    if (!pa || pa === ".") continue;
+    for (const pb of listB) {
+      if (!pb || pb === ".") continue;
+      if (pa.toLowerCase() === pb.toLowerCase()) {
+        return true;
+      }
+      if (
+        !pa.includes("{") &&
+        !pb.includes("{") &&
+        (matchesAnyGlob(pa, [pb], { ignoreCase: true }) ||
+          matchesAnyGlob(pb, [pa], { ignoreCase: true }))
+      ) {
+        return true;
+      }
+      if (doGlobPathsOverlap(pa, pb)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** Checks `allowedFiles` (or the current scope's active task) against all live unmerged scopes for overlaps. */
+export function checkActiveScopeOverlapsSync(
+  params: CheckActiveScopeOverlapsParams = {},
+): CheckActiveScopeOverlapsResult {
+  const resolved = resolveScopeSync({
+    cwd: params.cwd,
+    explicitScope: params.explicitScope,
+    env: params.env,
+    extraBranchPrefixes: params.extraBranchPrefixes,
+    baseRef: params.baseRef,
+  });
+
+  let checkedScopeKey: string | null = null;
+  let checkedAllowedFiles: string[];
+  if (resolved.kind === "SCOPED") {
+    checkedScopeKey = resolved.scopeKey;
+    if (params.allowedFiles !== undefined) {
+      checkedAllowedFiles = [...params.allowedFiles];
+    } else {
+      if (!resolved.state) {
+        throw new SplitScopeError(
+          "SCOPE_UNSCOPED",
+          `Scope "${resolved.scopeKey}" has no initialized contract state.`,
+        );
+      }
+      const activeTask = resolved.state.activeTask
+        ? resolved.state.tasks[resolved.state.activeTask]
+        : undefined;
+      checkedAllowedFiles = activeTask ? [...activeTask.allowedFiles] : [];
+    }
+  } else {
+    if (params.allowedFiles === undefined) {
+      throw new SplitScopeError(
+        "SCOPE_UNSCOPED",
+        "No active scope found and no --allowed patterns were provided.",
+      );
+    }
+    checkedAllowedFiles = [...params.allowedFiles];
+  }
+
+  if (checkedAllowedFiles.length === 0) {
+    return { checkedScopeKey, checkedAllowedFiles: [], overlaps: [] };
+  }
+
+  const ws = resolved.workspace;
+  const scopesRoot = path.join(ws.gitCommonDir, "lognexus", "scopes");
+  if (!fs.existsSync(scopesRoot)) {
+    return { checkedScopeKey, checkedAllowedFiles, overlaps: [] };
+  }
+
+  const baseRef = params.baseRef ?? "main";
+  const extraPrefixes = resolveEffectiveExtraBranchPrefixes(
+    ws.worktreeRoot,
+    params.extraBranchPrefixes,
+    baseRef,
+  );
+  const strictKeyRegex = buildStrictScopeKeyRegex(extraPrefixes);
+  const entries = fs
+    .readdirSync(scopesRoot, { withFileTypes: true })
+    .sort((a, b) => a.name.localeCompare(b.name, "en"));
+  const branchTips = listLocalBranchTips(ws.worktreeRoot);
+  const resolvedBase = resolveBaseCommitRef(ws.worktreeRoot, baseRef);
+  const mergedBranches = resolvedBase
+    ? listMergedLocalBranches(ws.worktreeRoot, resolvedBase)
+    : new Set<string>();
+  const overlaps: ScopeOverlapMatch[] = [];
+
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !strictKeyRegex.test(entry.name)) continue;
+    if (entry.name === checkedScopeKey || entry.name === params.excludeScopeKey) continue;
+
+    let state: ScopeStateV2 | null = null;
+    try {
+      state = readJsonSync<ScopeStateV2>(path.join(scopesRoot, entry.name, "state.json"));
+    } catch {
+      continue;
+    }
+    if (!state) continue;
+    if (state.scopeKey === checkedScopeKey || state.scopeKey === params.excludeScopeKey) continue;
+    if (state.status === "ARCHIVED") continue;
+
+    const tasks = Object.values(state.tasks).sort((a, b) => compareTaskIdsNatural(a.id, b.id));
+    const isStarted =
+      state.activeTask !== null ||
+      tasks.some((t) => Boolean(t.startedAt || t.completed || t.completedCommitSha));
+    if (!isStarted) continue;
+
+    const tipSha = branchTips.get(state.branch);
+    if (
+      tipSha &&
+      isScopeMergedIntoBase(ws, state, tipSha, baseRef, { resolvedBase, mergedBranches })
+    ) {
+      continue;
+    }
+
+    for (const task of tasks) {
+      for (const checkedPattern of checkedAllowedFiles) {
+        for (const otherPattern of task.allowedFiles) {
+          if (doScopePatternsOverlap(checkedPattern, otherPattern)) {
+            overlaps.push({
+              otherScopeKey: state.scopeKey,
+              otherBranch: state.branch,
+              otherTaskId: task.id,
+              checkedPattern,
+              otherPattern,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  return { checkedScopeKey, checkedAllowedFiles, overlaps };
+}
+
+/** Async wrapper for `checkActiveScopeOverlapsSync`. */
+export async function checkActiveScopeOverlaps(
+  params: CheckActiveScopeOverlapsParams = {},
+): Promise<CheckActiveScopeOverlapsResult> {
+  return checkActiveScopeOverlapsSync(params);
 }
 
 /** Validates a full Git object ID (40-hex SHA-1 or 64-hex SHA-256) to prevent prefix brute-forcing. */
