@@ -104,7 +104,7 @@ describe("getProjectStatus", () => {
       mkdirSync(join(codexDir, ".codex"));
       const codexMain = getProjectStatus(codexDir);
       expect(codexMain.ecosystemProfile).toBe("single-client (codex)");
-      expect(codexMain.recommendedTier).toContain("OpenAI GPT-6.2 Astra");
+      expect(codexMain.recommendedTier).toContain("OpenAI GPT-6.3 Astra");
 
       execFileSync("git", ["checkout", "-b", "issue/76-codex"], {
         cwd: codexDir,
@@ -127,7 +127,7 @@ describe("getProjectStatus", () => {
       writeFileSync(join(copilotDir, ".github", "copilot-instructions.md"), "# Copilot\n", "utf8");
       const copilotMain = getProjectStatus(copilotDir);
       expect(copilotMain.ecosystemProfile).toBe("single-client (copilot)");
-      expect(copilotMain.recommendedTier).toContain("Claude Fable 5.2 / GPT-6.2 Astra");
+      expect(copilotMain.recommendedTier).toContain("Claude Fable 5.2 / GPT-6.3 Astra");
 
       execFileSync("git", ["checkout", "-b", "issue/76-copilot"], {
         cwd: copilotDir,

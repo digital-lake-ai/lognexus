@@ -68,10 +68,19 @@ LogNexus exposes a standard JSON-RPC 2.0 stdio interface compatible with Claude 
 - `lognexus-plan`: Decompose requirements into structured subtasks (T1..Tn) bounded by file allowlists and decision budgets.
 - `lognexus-review`: Independent reviewer checklist ensuring verification gates and non-self-approval enforcement.
 
+## Multi-Worktree Split-Scope & Deterministic Seal CLI
+
+- `lognexus scope show` / `lognexus scope tasks`: Inspect worktree-isolated contracts, queues, and completion telemetry without touching `HEAD`.
+- `lognexus scope check-overlap [--strict]`: Verify disjoint `allowedFiles` globs across active parallel worktrees prior to dispatch.
+- `lognexus task list` / `lognexus task set --strict-disjoint`: Root contract scheduling alias supporting `--verify-file`, `--stdin-json`, and fail-closed disjoint enforcement.
+- `lognexus seal --dry-run`: Preview review sign-off, optional `sshsig` gate validation, and `--no-ff` merge readiness.
+- `lognexus audit --v2`: Run `O(1)` batched Git Notes verification (`INV-1..INV-8`) and base-commit drift detection (`baseDrift`).
+- `lognexus review show [<taskId>] [--markdown]`: Inspect structured review snapshots and signed provenance trailers.
+
 ## Supported Clients & Ecosystems
 
 - **Google Antigravity:** Full compatibility with MCP stdio configuration; recommend `"eager": true` in `mcp_config.json`.
 - **Claude Code:** Official plugin support via `claude plugin add digital-lake-ai/lognexus`.
 - **Cursor & VS Code:** Project-level integration via `.cursor/mcp.json`.
 - **Codex & GitHub Copilot:** Native instruction files via `.github/copilot-instructions.md`.
-- **Dec 2026 Models:** DeepSeek V4-Pro, DeepSeek Flash, xAI Grok 4.7, Z.ai GLM-5.3, Qwen4 Max, Kimi K3.1 Pro, GPT-6-Cyber, Claude Fable 5.2 / Mythos 5.2 / Opus 5.5, Gemini 4 Neon / Carbon / Hydrogen.
+- **Dec 2026 Models:** DeepSeek V4-Pro, DeepSeek Flash, xAI Grok 4.7, Z.ai GLM-5.4 / GLM-5.3-Flash, Qwen4 Max, Kimi K3.1 Pro, GPT-6-Cyber, GPT-6.3 Astra, Claude Fable 5.2 / Mythos 5.2 / Opus 5.5, Gemini 4 Neon / Carbon / Hydrogen, Gemini 3.8 Flash.

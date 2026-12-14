@@ -428,7 +428,7 @@
               <td><code>lognexus_note_show</code></td>
               <td><span class="tag tag-ro">Read-Only</span></td>
               <td><code>ro=true, destr=false, idemp=true, ow=false</code></td>
-              <td>Reads structured LogNexus Git Notes attached to a commit under <code>refs/notes/lognexus</code> (standard git-ai v3 format).</td>
+              <td>Reads structured LogNexus Git Notes attached to a commit under <code>refs/notes/lognexus</code> (canonical 1-line NDJSON format).</td>
             </tr>
             <tr>
               <td><code>lognexus_timeline</code></td>
@@ -509,6 +509,28 @@
         </div>
       </section>
 
+      <section id="cli-governance">
+        <h2>Multi-Worktree Split-Scope &amp; Deterministic Seal CLI</h2>
+        <div class="grid">
+          <div class="card">
+            <h3>Split-Scope &amp; Task Orchestration</h3>
+            <ul>
+              <li><code>lognexus scope show</code> / <code>scope tasks</code> &mdash; Inspects worktree-isolated contracts, queues, and completion telemetry without touching <code>HEAD</code>.</li>
+              <li><code>lognexus scope check-overlap [--strict]</code> &mdash; Verifies disjoint <code>allowedFiles</code> globs across active parallel worktrees before dispatch.</li>
+              <li><code>lognexus task list|set --strict-disjoint</code> &mdash; Root alias for contract scheduling with fail-closed disjoint enforcement and <code>--verify-file</code> / <code>--stdin-json</code>.</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h3>Auditing, Review &amp; Deterministic Seal</h3>
+            <ul>
+              <li><code>lognexus seal --dry-run</code> &mdash; Previews independent review sign-off, optional <code>sshsig</code> verification, and <code>--no-ff</code> merge readiness.</li>
+              <li><code>lognexus audit --v2</code> &mdash; Runs <code>O(1)</code> batched Git Notes validation (<code>INV-1..INV-8</code>) and base-commit drift detection (<code>baseDrift</code>).</li>
+              <li><code>lognexus review show [&lt;taskId&gt;] [--markdown]</code> &mdash; Displays structured review snapshots and provenance trailers directly from local scope state.</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
       <section id="compatibility">
         <h2>Supported Models &amp; Client Ecosystems (December 2026)</h2>
         <div class="grid">
@@ -517,12 +539,12 @@
             <ul>
               <li><strong>DeepSeek:</strong> DeepSeek V4-Pro, DeepSeek R1, DeepSeek Flash, DeepSeek V3</li>
               <li><strong>xAI:</strong> Grok 4.7, Grok 4.6, Grok 4.5</li>
-              <li><strong>Z.ai:</strong> GLM-5.3, GLM-5.3-Flash</li>
+              <li><strong>Z.ai:</strong> GLM-5.4, GLM-5.3-Flash</li>
               <li><strong>Alibaba:</strong> Qwen4 Max, Qwen3.8 Max, Qwen3 Coder Plus</li>
               <li><strong>Moonshot AI:</strong> Kimi K3.1 Pro, Kimi K3</li>
-              <li><strong>OpenAI:</strong> GPT-6-Cyber, GPT-6.2 Astra / GPT-6.2 Sol / GPT-6.1 Terra / GPT-6 Luna</li>
+              <li><strong>OpenAI:</strong> GPT-6-Cyber, GPT-6.3 Astra / GPT-6.2 Sol / GPT-6.1 Terra / GPT-6 Luna</li>
               <li><strong>Anthropic:</strong> Claude Fable 5.2, Claude Mythos 5.2, Claude Opus / Sonnet / Haiku 5.5</li>
-              <li><strong>Google:</strong> Gemini 4 Neon / Carbon / Hydrogen, Gemini 3.8 Pro &amp; Flash</li>
+              <li><strong>Google:</strong> Gemini 4 Neon / Carbon / Hydrogen, Gemini 3.8 Flash</li>
             </ul>
           </div>
           <div class="card">
@@ -543,15 +565,15 @@
         <div class="kpi-grid">
           <div class="kpi-card">
             <div class="kpi-label">Weighted Cost Savings %</div>
-            <div class="kpi-value accent" id="kpi-savings">69.2%</div>
+            <div class="kpi-value accent" id="kpi-savings">69.3%</div>
           </div>
           <div class="kpi-card">
             <div class="kpi-label">Tokens Saved</div>
-            <div class="kpi-value" id="kpi-tokens">2,617,017</div>
+            <div class="kpi-value" id="kpi-tokens">2,752,336</div>
           </div>
           <div class="kpi-card">
             <div class="kpi-label">Governed Commits</div>
-            <div class="kpi-value" id="kpi-commits">550</div>
+            <div class="kpi-value" id="kpi-commits">623</div>
           </div>
           <div class="kpi-card">
             <div class="kpi-label">Projects in Cohort</div>
@@ -562,14 +584,14 @@
         <div class="card" style="margin-bottom: 1.25rem;">
           <h3>Model-Tier Routing Split (Tier-1 · Tier-2 · Tier-3)</h3>
           <div class="tier-bar" role="img" aria-label="Tier-1, Tier-2, and Tier-3 commit distribution">
-            <div class="tier-seg-1" id="tier-bar-1" style="width: 15.3%;" title="Tier-1: 84 commits (15.3%)"></div>
-            <div class="tier-seg-2" id="tier-bar-2" style="width: 45.6%;" title="Tier-2: 251 commits (45.6%)"></div>
-            <div class="tier-seg-3" id="tier-bar-3" style="width: 39.1%;" title="Tier-3: 215 commits (39.1%)"></div>
+            <div class="tier-seg-1" id="tier-bar-1" style="width: 13.5%;" title="Tier-1: 84 commits (13.5%)"></div>
+            <div class="tier-seg-2" id="tier-bar-2" style="width: 51.8%;" title="Tier-2: 323 commits (51.8%)"></div>
+            <div class="tier-seg-3" id="tier-bar-3" style="width: 34.7%;" title="Tier-3: 216 commits (34.7%)"></div>
           </div>
           <div class="tier-legend">
-            <span><span class="tier-dot tier-seg-1"></span><span id="tier-label-1">Tier-1: 84 (15.3%)</span></span>
-            <span><span class="tier-dot tier-seg-2"></span><span id="tier-label-2">Tier-2: 251 (45.6%)</span></span>
-            <span><span class="tier-dot tier-seg-3"></span><span id="tier-label-3">Tier-3: 215 (39.1%)</span></span>
+            <span><span class="tier-dot tier-seg-1"></span><span id="tier-label-1">Tier-1: 84 (13.5%)</span></span>
+            <span><span class="tier-dot tier-seg-2"></span><span id="tier-label-2">Tier-2: 323 (51.8%)</span></span>
+            <span><span class="tier-dot tier-seg-3"></span><span id="tier-label-3">Tier-3: 216 (34.7%)</span></span>
           </div>
         </div>
 
@@ -577,88 +599,101 @@
           <h3>Weekly Cohort Activity &amp; Cost Savings (Tier-1 &middot; Tier-2 &middot; Tier-3, &le; 12 ISO Weeks)</h3>
           <div class="chart-wrap">
             <svg id="cohort-weekly-svg" viewBox="0 0 720 190" width="100%" height="190" role="img" aria-label="Weekly cohort commits and cost savings chart" xmlns="http://www.w3.org/2000/svg">
-              <defs>
-                <clipPath id="static-bar-clip-0"><rect x="59" y="146" width="35" height="4" rx="4" /></clipPath>
-                <clipPath id="static-bar-clip-1"><rect x="123" y="142" width="35" height="8" rx="4" /></clipPath>
-                <clipPath id="static-bar-clip-2"><rect x="187" y="146" width="35" height="4" rx="4" /></clipPath>
-                <clipPath id="static-bar-clip-3"><rect x="251" y="100" width="35" height="50" rx="4" /></clipPath>
-                <clipPath id="static-bar-clip-4"><rect x="315" y="138" width="35" height="12" rx="4" /></clipPath>
-                <clipPath id="static-bar-clip-5"><rect x="379" y="140" width="35" height="10" rx="4" /></clipPath>
-                <clipPath id="static-bar-clip-6"><rect x="443" y="139" width="35" height="11" rx="4" /></clipPath>
-                <clipPath id="static-bar-clip-7"><rect x="507" y="49" width="35" height="101" rx="4" /></clipPath>
-                <clipPath id="static-bar-clip-8"><rect x="571" y="26" width="35" height="124" rx="4" /></clipPath>
-                <clipPath id="static-bar-clip-9"><rect x="635" y="125" width="35" height="25" rx="4" /></clipPath>
-              </defs>
               <line x1="36" y1="150" x2="700" y2="150" stroke="#30363d" stroke-width="1" />
-              <g clip-path="url(#static-bar-clip-0)">
-                <title>2025-W49: 6 commits (Tier-1: 0, Tier-2: 0, Tier-3: 6) · $0.91 saved</title>
-                <rect x="59" y="146" width="35" height="4" fill="#3fb950" />
+              <defs><clipPath id="bar-clip-0"><rect x="56" y="146" width="29" height="4" rx="5" /></clipPath></defs>
+              <g clip-path="url(#bar-clip-0)">
+                <rect x="56" y="146" width="29" height="4" fill="#2ea043" />
+                <title>2025-W49: 6 commits (T1:0 T2:0 T3:6), $0.91 saved</title>
               </g>
-              <text x="76.5" y="140" text-anchor="middle" fill="#c9d1d9" font-size="10">6c ($0.91)</text>
-              <text x="76.5" y="170" text-anchor="middle" fill="#8b949e" font-size="10">2025-W49</text>
-              <g clip-path="url(#static-bar-clip-1)">
-                <title>2025-W50: 13 commits (Tier-1: 0, Tier-2: 0, Tier-3: 13) · $1.10 saved</title>
-                <rect x="123" y="142" width="35" height="8" fill="#3fb950" />
+              <text x="70.5" y="140" fill="#e6edf3" font-size="10.5" font-weight="600" text-anchor="middle">6c ($0.91)</text>
+              <text x="70.5" y="170" fill="#8b949e" font-size="10" text-anchor="middle">2025-W49</text>
+              <defs><clipPath id="bar-clip-1"><rect x="110" y="142" width="29" height="8" rx="5" /></clipPath></defs>
+              <g clip-path="url(#bar-clip-1)">
+                <rect x="110" y="142" width="29" height="8" fill="#2ea043" />
+                <title>2025-W50: 13 commits (T1:0 T2:0 T3:13), $1.10 saved</title>
               </g>
-              <text x="140.5" y="136" text-anchor="middle" fill="#c9d1d9" font-size="10">13c ($1.10)</text>
-              <text x="140.5" y="170" text-anchor="middle" fill="#8b949e" font-size="10">2025-W50</text>
-              <g clip-path="url(#static-bar-clip-2)">
-                <title>2026-W32: 5 commits (Tier-1: 0, Tier-2: 0, Tier-3: 5) · $0.28 saved</title>
-                <rect x="187" y="146" width="35" height="4" fill="#3fb950" />
+              <text x="124.5" y="136" fill="#e6edf3" font-size="10.5" font-weight="600" text-anchor="middle">13c ($1.10)</text>
+              <text x="124.5" y="170" fill="#8b949e" font-size="10" text-anchor="middle">2025-W50</text>
+              <defs><clipPath id="bar-clip-2"><rect x="163" y="146" width="29" height="4" rx="5" /></clipPath></defs>
+              <g clip-path="url(#bar-clip-2)">
+                <rect x="163" y="146" width="29" height="4" fill="#2ea043" />
+                <title>2026-W32: 5 commits (T1:0 T2:0 T3:5), $0.28 saved</title>
               </g>
-              <text x="204.5" y="140" text-anchor="middle" fill="#c9d1d9" font-size="10">5c ($0.28)</text>
-              <text x="204.5" y="170" text-anchor="middle" fill="#8b949e" font-size="10">2026-W32</text>
-              <g clip-path="url(#static-bar-clip-3)">
-                <title>2026-W43: 79 commits (Tier-1: 44, Tier-2: 4, Tier-3: 31) · $3.47 saved</title>
-                <rect x="251" y="130" width="35" height="20" fill="#3fb950" />
-                <rect x="251" y="128" width="35" height="2" fill="#58a6ff" />
-                <rect x="251" y="100" width="35" height="28" fill="#a371f7" />
+              <text x="177.5" y="140" fill="#e6edf3" font-size="10.5" font-weight="600" text-anchor="middle">5c ($0.28)</text>
+              <text x="177.5" y="170" fill="#8b949e" font-size="10" text-anchor="middle">2026-W32</text>
+              <defs><clipPath id="bar-clip-3"><rect x="216" y="100" width="29" height="50" rx="5" /></clipPath></defs>
+              <g clip-path="url(#bar-clip-3)">
+                <rect x="216" y="130" width="29" height="20" fill="#2ea043" />
+                <rect x="216" y="127" width="29" height="3" fill="#58a6ff" />
+                <rect x="216" y="100" width="29" height="27" fill="#a371f7" />
+                <title>2026-W43: 79 commits (T1:44 T2:4 T3:31), $3.47 saved</title>
               </g>
-              <text x="268.5" y="94" text-anchor="middle" fill="#c9d1d9" font-size="10">79c ($3.47)</text>
-              <text x="268.5" y="170" text-anchor="middle" fill="#8b949e" font-size="10">2026-W43</text>
-              <g clip-path="url(#static-bar-clip-4)">
-                <title>2026-W44: 19 commits (Tier-1: 0, Tier-2: 0, Tier-3: 19) · $1.45 saved</title>
-                <rect x="315" y="138" width="35" height="12" fill="#3fb950" />
+              <text x="230.5" y="94" fill="#e6edf3" font-size="10.5" font-weight="600" text-anchor="middle">79c ($3.47)</text>
+              <text x="230.5" y="170" fill="#8b949e" font-size="10" text-anchor="middle">2026-W43</text>
+              <defs><clipPath id="bar-clip-4"><rect x="270" y="138" width="29" height="12" rx="5" /></clipPath></defs>
+              <g clip-path="url(#bar-clip-4)">
+                <rect x="270" y="138" width="29" height="12" fill="#2ea043" />
+                <title>2026-W44: 19 commits (T1:0 T2:0 T3:19), $1.45 saved</title>
               </g>
-              <text x="332.5" y="132" text-anchor="middle" fill="#c9d1d9" font-size="10">19c ($1.45)</text>
-              <text x="332.5" y="170" text-anchor="middle" fill="#8b949e" font-size="10">2026-W44</text>
-              <g clip-path="url(#static-bar-clip-5)">
-                <title>2026-W45: 16 commits (Tier-1: 1, Tier-2: 0, Tier-3: 15) · $1.01 saved</title>
-                <rect x="379" y="141" width="35" height="9" fill="#3fb950" />
-                <rect x="379" y="140" width="35" height="1" fill="#a371f7" />
+              <text x="284.5" y="132" fill="#e6edf3" font-size="10.5" font-weight="600" text-anchor="middle">19c ($1.45)</text>
+              <text x="284.5" y="170" fill="#8b949e" font-size="10" text-anchor="middle">2026-W44</text>
+              <defs><clipPath id="bar-clip-5"><rect x="323" y="140" width="29" height="10" rx="5" /></clipPath></defs>
+              <g clip-path="url(#bar-clip-5)">
+                <rect x="323" y="141" width="29" height="9" fill="#2ea043" />
+                <rect x="323" y="140" width="29" height="1" fill="#a371f7" />
+                <title>2026-W45: 16 commits (T1:1 T2:0 T3:15), $1.01 saved</title>
               </g>
-              <text x="396.5" y="134" text-anchor="middle" fill="#c9d1d9" font-size="10">16c ($1.01)</text>
-              <text x="396.5" y="170" text-anchor="middle" fill="#8b949e" font-size="10">2026-W45</text>
-              <g clip-path="url(#static-bar-clip-6)">
-                <title>2026-W46: 17 commits (Tier-1: 1, Tier-2: 0, Tier-3: 16) · $1.52 saved</title>
-                <rect x="443" y="140" width="35" height="10" fill="#3fb950" />
-                <rect x="443" y="139" width="35" height="1" fill="#a371f7" />
+              <text x="337.5" y="134" fill="#e6edf3" font-size="10.5" font-weight="600" text-anchor="middle">16c ($1.01)</text>
+              <text x="337.5" y="170" fill="#8b949e" font-size="10" text-anchor="middle">2026-W45</text>
+              <defs><clipPath id="bar-clip-6"><rect x="376" y="139" width="29" height="11" rx="5" /></clipPath></defs>
+              <g clip-path="url(#bar-clip-6)">
+                <rect x="376" y="140" width="29" height="10" fill="#2ea043" />
+                <rect x="376" y="139" width="29" height="1" fill="#a371f7" />
+                <title>2026-W46: 17 commits (T1:1 T2:0 T3:16), $1.52 saved</title>
               </g>
-              <text x="460.5" y="133" text-anchor="middle" fill="#c9d1d9" font-size="10">17c ($1.52)</text>
-              <text x="460.5" y="170" text-anchor="middle" fill="#8b949e" font-size="10">2026-W46</text>
-              <g clip-path="url(#static-bar-clip-7)">
-                <title>2026-W47: 159 commits (Tier-1: 7, Tier-2: 122, Tier-3: 30) · $10.80 saved</title>
-                <rect x="507" y="131" width="35" height="19" fill="#3fb950" />
-                <rect x="507" y="53" width="35" height="78" fill="#58a6ff" />
-                <rect x="507" y="49" width="35" height="4" fill="#a371f7" />
+              <text x="390.5" y="133" fill="#e6edf3" font-size="10.5" font-weight="600" text-anchor="middle">17c ($1.52)</text>
+              <text x="390.5" y="170" fill="#8b949e" font-size="10" text-anchor="middle">2026-W46</text>
+              <defs><clipPath id="bar-clip-7"><rect x="430" y="49" width="29" height="101" rx="5" /></clipPath></defs>
+              <g clip-path="url(#bar-clip-7)">
+                <rect x="430" y="131" width="29" height="19" fill="#2ea043" />
+                <rect x="430" y="54" width="29" height="77" fill="#58a6ff" />
+                <rect x="430" y="49" width="29" height="5" fill="#a371f7" />
+                <title>2026-W47: 159 commits (T1:7 T2:122 T3:30), $10.80 saved</title>
               </g>
-              <text x="524.5" y="43" text-anchor="middle" fill="#c9d1d9" font-size="10">159c ($10.80)</text>
-              <text x="524.5" y="170" text-anchor="middle" fill="#8b949e" font-size="10">2026-W47</text>
-              <g clip-path="url(#static-bar-clip-8)">
-                <title>2026-W48: 196 commits (Tier-1: 25, Tier-2: 91, Tier-3: 80) · $59.87 saved</title>
-                <rect x="571" y="99" width="35" height="51" fill="#3fb950" />
-                <rect x="571" y="42" width="35" height="57" fill="#58a6ff" />
-                <rect x="571" y="26" width="35" height="16" fill="#a371f7" />
+              <text x="444.5" y="43" fill="#e6edf3" font-size="10.5" font-weight="600" text-anchor="middle">159c ($10.80)</text>
+              <text x="444.5" y="170" fill="#8b949e" font-size="10" text-anchor="middle">2026-W47</text>
+              <defs><clipPath id="bar-clip-8"><rect x="483" y="26" width="29" height="124" rx="5" /></clipPath></defs>
+              <g clip-path="url(#bar-clip-8)">
+                <rect x="483" y="99" width="29" height="51" fill="#2ea043" />
+                <rect x="483" y="41" width="29" height="58" fill="#58a6ff" />
+                <rect x="483" y="26" width="29" height="15" fill="#a371f7" />
+                <title>2026-W48: 196 commits (T1:25 T2:91 T3:80), $59.87 saved</title>
               </g>
-              <text x="588.5" y="20" text-anchor="middle" fill="#c9d1d9" font-size="10">196c ($59.87)</text>
-              <text x="588.5" y="170" text-anchor="middle" fill="#8b949e" font-size="10">2026-W48</text>
-              <g clip-path="url(#static-bar-clip-9)">
-                <title>2026-W49: 40 commits (Tier-1: 6, Tier-2: 34, Tier-3: 0) · $1.66 saved</title>
-                <rect x="635" y="129" width="35" height="21" fill="#58a6ff" />
-                <rect x="635" y="125" width="35" height="4" fill="#a371f7" />
+              <text x="497.5" y="20" fill="#e6edf3" font-size="10.5" font-weight="600" text-anchor="middle">196c ($59.87)</text>
+              <text x="497.5" y="170" fill="#8b949e" font-size="10" text-anchor="middle">2026-W48</text>
+              <defs><clipPath id="bar-clip-9"><rect x="536" y="118" width="29" height="32" rx="5" /></clipPath></defs>
+              <g clip-path="url(#bar-clip-9)">
+                <rect x="536" y="122" width="29" height="28" fill="#58a6ff" />
+                <rect x="536" y="118" width="29" height="4" fill="#a371f7" />
+                <title>2026-W49: 51 commits (T1:6 T2:45 T3:0), $2.11 saved</title>
               </g>
-              <text x="652.5" y="119" text-anchor="middle" fill="#c9d1d9" font-size="10">40c ($1.66)</text>
-              <text x="652.5" y="170" text-anchor="middle" fill="#8b949e" font-size="10">2026-W49</text>
+              <text x="550.5" y="112" fill="#e6edf3" font-size="10.5" font-weight="600" text-anchor="middle">51c ($2.11)</text>
+              <text x="550.5" y="170" fill="#8b949e" font-size="10" text-anchor="middle">2026-W49</text>
+              <defs><clipPath id="bar-clip-10"><rect x="590" y="116" width="29" height="34" rx="5" /></clipPath></defs>
+              <g clip-path="url(#bar-clip-10)">
+                <rect x="590" y="149" width="29" height="1" fill="#2ea043" />
+                <rect x="590" y="116" width="29" height="33" fill="#58a6ff" />
+                <title>2026-W50: 54 commits (T1:0 T2:53 T3:1), $4.10 saved</title>
+              </g>
+              <text x="604.5" y="110" fill="#e6edf3" font-size="10.5" font-weight="600" text-anchor="middle">54c ($4.10)</text>
+              <text x="604.5" y="170" fill="#8b949e" font-size="10" text-anchor="middle">2026-W50</text>
+              <defs><clipPath id="bar-clip-11"><rect x="643" y="145" width="29" height="5" rx="5" /></clipPath></defs>
+              <g clip-path="url(#bar-clip-11)">
+                <rect x="643" y="145" width="29" height="5" fill="#58a6ff" />
+                <title>2026-W51: 8 commits (T1:0 T2:8 T3:0), $0.64 saved</title>
+              </g>
+              <text x="657.5" y="139" fill="#e6edf3" font-size="10.5" font-weight="600" text-anchor="middle">8c ($0.64)</text>
+              <text x="657.5" y="170" fill="#8b949e" font-size="10" text-anchor="middle">2026-W51</text>
             </svg>
           </div>
           <p class="cohort-note">Updated weekly via <code>lognexus telemetry benchmark --site-json</code>; zero project names or PII stored.</p>
