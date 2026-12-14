@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.8.0] - 2026-12-14
+
+### Added
+- **Multi-Worktree Split-Scope & Task Scheduling CLI (`src/cli-v17.ts`, `src/cli.ts`, `src/state/manager.ts`, `src/state/split-scope.ts`):** Added `lognexus scope show`, `lognexus scope tasks`, and `lognexus scope check-overlap [--scope] [--allowed] [--base] [--strict] [--json]` alongside the root alias `lognexus task <list|set>` (default `--disjoint warn`, `--strict-disjoint` / `--disjoint strict` fail-closed enforcement, `--verify-file`, and `--stdin-json` supporting `strictDisjoint`).
+- **Scope Review Inspector & Seal Preflight Parity (`src/cli-v17.ts`, `src/pr/seal.ts`, `src/pr/merge.ts`):** Added `lognexus review show [<taskId>] [--markdown] [--json]` reading local pending/completed review snapshots and provenance trailers, plus pre-merge seal checks for disjoint worktree scopes and base-commit drift (`AuditBaseDriftReport`, `resolveLatestPendingReview`).
+- **Batched Git Operations & Linear Parsers (`src/git/batch.ts`, `src/notes/ndjson-notes.ts`, `src/commit.ts`):** Added `execGitBatchCatFile()`, `readCommitNotesBatch()`, `validateSafeObjectId()`, and linear `O(N)` commit-message trailer and `parseSetTaskArgs` parsers safe under Windows PowerShell (`--stdin-json` / `--verify-file`).
+- **Complete Public SDK Exports (`src/index.ts`):** Exported all `1.8.0` Split-Scope, overlap-check, batch-cat, base-drift, review-snapshot, and PowerShell-safe task-scheduling helpers and types from `@digital-lake/lognexus`.
+- **ModelCanon December 2026 Catalog & Cohort Refresh (`src/status.ts`, `src/scaffold.ts`, `src/mcp/prompts.ts`, `site/`):** Updated active ecosystem references (`GPT-6.3 Astra`, `GLM-5.4` / `GLM-5.3-Flash`, `Gemini 4 Neon / Carbon / Hydrogen`, `Gemini 3.8 Flash`) and regenerated `site/cohort-metrics.json` and `site/index.html` static KPIs/SVG across 7 projects (`623` commits, `69.3%` weighted savings).
+
+### Changed
+- **Documentation & Version Alignment (`README.md`, `docs/TELEMETRY_PRIVACY.md`, `site/`):** Documented `scope`, `task`, `review show`, and `--verify-file` / `--stdin-json` flags across CLI help, `README.md`, `llms.txt`, and `sitemap.xml`, and synchronized all 7 package/plugin manifests to `1.8.0`.
+
+---
+
 ## [1.7.3] - 2026-12-13
 
 ### Fixed
@@ -662,6 +676,7 @@ Official General Availability (GA) release of **LogNexus** — the universal, Gi
   - Strict linting and formatting via Biome.
   - Automated CI workflow on GitHub Actions.
 
+[1.8.0]: https://github.com/digital-lake-ai/lognexus/compare/v1.7.3...v1.8.0
 [1.7.3]: https://github.com/digital-lake-ai/lognexus/compare/v1.7.2...v1.7.3
 [1.7.2]: https://github.com/digital-lake-ai/lognexus/compare/v1.7.1...v1.7.2
 [1.7.1]: https://github.com/digital-lake-ai/lognexus/compare/v1.7.0...v1.7.1
