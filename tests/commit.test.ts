@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   executeAtomicCommit,
   executeScopedCommit,
+  extractCommitTrailerValues,
   inferDefaultTier,
   parseCommitArgs,
 } from "../src/commit.js";
@@ -150,7 +151,7 @@ describe("Atomic Commit Engine (lognexus commit)", { timeout: 90_000 }, () => {
     setSubtask(
       "T3",
       "Stage allowed task",
-      { allowedFiles: ["src/allowed.ts"], decisionBudget: "narrow" },
+      { allowedFiles: ["src/allowed.ts"], forbiddenFiles: [], decisionBudget: "narrow" },
       tempDir,
     );
     mkdirSync(join(tempDir, "src"), { recursive: true });
@@ -1265,5 +1266,22 @@ describe("Scoped Commit Engine (executeScopedCommit)", () => {
         // best-effort cleanup
       }
     }
+  });
+
+  it("extracts commit trailers in O(N) time under 20k-newline and 20k-space adversarial inputs (< 20 ms)", () => {
+    const adversarialBody = `${"\n   ".repeat(20_000)}\n  authored-by: google/gemini-4-hydrogen-high (antigravity)\n  Planned-by: google/gemini-4-carbon-high (antigravity)\n`;
+    const noMatchBody = `${"\n".repeat(20_000)}${" ".repeat(20_000)}not-a-trailer: value`;
+
+    const t0 = performance.now();
+    expect(extractCommitTrailerValues(adversarialBody, "Authored-by")).toEqual([
+      "google/gemini-4-hydrogen-high (antigravity)",
+    ]);
+    expect(extractCommitTrailerValues(adversarialBody, "Planned-by")).toEqual([
+      "google/gemini-4-carbon-high (antigravity)",
+    ]);
+    expect(extractCommitTrailerValues(adversarialBody, "Reviewed-by")).toEqual([]);
+    expect(extractCommitTrailerValues(noMatchBody, "Authored-by")).toEqual([]);
+    const elapsedMs = performance.now() - t0;
+    expect(elapsedMs).toBeLessThan(20);
   });
 });

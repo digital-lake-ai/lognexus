@@ -502,11 +502,8 @@ export function executeAtomicCommit(options: CommitOptions): CommitResult {
 
   // 4. Construct complete commit message with trailers
   let fullMessage = trimmedMessage;
-  const hasAuthorTrailer = /^\s*Authored-by:/im.test(fullMessage);
-  const existingPlannedTrailers = fullMessage
-    .split(/\r?\n/)
-    .filter((line) => /^\s*Planned-by:/i.test(line))
-    .map((line) => line.replace(/^\s*Planned-by:\s*/i, "").trim());
+  const hasAuthorTrailer = extractCommitTrailerValues(fullMessage, "Authored-by").length > 0;
+  const existingPlannedTrailers = extractCommitTrailerValues(fullMessage, "Planned-by");
   for (const plannedVal of existingPlannedTrailers) {
     if (
       isInvalidPlaceholderIdentity(plannedVal) ||
@@ -520,7 +517,7 @@ export function executeAtomicCommit(options: CommitOptions): CommitResult {
       );
     }
   }
-  const hasReviewerTrailer = /^\s*Reviewed-by:/im.test(fullMessage);
+  const hasReviewerTrailer = extractCommitTrailerValues(fullMessage, "Reviewed-by").length > 0;
 
   const trailers: string[] = [];
   if (explicitPlannedBy && existingPlannedTrailers.length === 0) {
@@ -691,6 +688,37 @@ function parseStagedNameStatusPaths(rawStdout: string): string[] {
   return Array.from(staged).sort();
 }
 
+function matchTrailerLine(
+  line: string,
+  keys: readonly string[],
+): { key: string; value: string } | null {
+  const trimmed = line.trimStart();
+  const lower = trimmed.toLowerCase();
+  for (const key of keys) {
+    const prefix = `${key.toLowerCase()}:`;
+    if (lower.startsWith(prefix)) {
+      return {
+        key,
+        value: trimmed.slice(prefix.length).trim(),
+      };
+    }
+  }
+  return null;
+}
+
+/** Extracts trimmed values for all lines matching a given trailer key in O(N) time. */
+export function extractCommitTrailerValues(message: string, key: string): string[] {
+  const values: string[] = [];
+  const normalized = message.replace(/\r\n/g, "\n");
+  for (const line of normalized.split("\n")) {
+    const matched = matchTrailerLine(line, [key]);
+    if (matched !== null) {
+      values.push(matched.value);
+    }
+  }
+  return values;
+}
+
 function buildFinalScopedCommitMessage(
   rawMessage: string,
   author: string,
@@ -699,7 +727,7 @@ function buildFinalScopedCommitMessage(
   const normalizedLf = rawMessage.replace(/\r\n/g, "\n").trim();
   const lines = normalizedLf.split("\n");
   for (const line of lines) {
-    if (/^\s*Reviewed-by:/i.test(line)) {
+    if (matchTrailerLine(line, ["Reviewed-by"]) !== null) {
       throw new SplitScopeError(
         "REVIEW_GATE_VIOLATION",
         "Commits must NEVER carry Reviewed-by trailers; attach human reviews via PR review gate.",
@@ -708,7 +736,9 @@ function buildFinalScopedCommitMessage(
   }
 
   const normalizedAuthor = author.trim().toLowerCase();
-  const existingAuthored = lines.filter((l) => /^\s*Authored-by:/i.test(l));
+  const existingAuthored = lines
+    .map((l) => matchTrailerLine(l, ["Authored-by"]))
+    .filter((m): m is { key: string; value: string } => m !== null);
   if (existingAuthored.length > 1) {
     throw new SplitScopeError(
       "REVIEW_GATE_VIOLATION",
@@ -716,8 +746,7 @@ function buildFinalScopedCommitMessage(
     );
   }
   if (existingAuthored.length === 1) {
-    const firstAuthored = existingAuthored[0] ?? "";
-    const existingVal = firstAuthored.replace(/^\s*Authored-by:\s*/i, "").trim();
+    const existingVal = existingAuthored[0]?.value ?? "";
     if (
       isInvalidPlaceholderIdentity(existingVal) ||
       isInvalidScopePlaceholder(existingVal) ||
@@ -738,8 +767,9 @@ function buildFinalScopedCommitMessage(
   }
 
   const existingPlanned = lines
-    .filter((l) => /^\s*Planned-by:/i.test(l))
-    .map((l) => l.replace(/^\s*Planned-by:\s*/i, "").trim());
+    .map((l) => matchTrailerLine(l, ["Planned-by"]))
+    .filter((m): m is { key: string; value: string } => m !== null)
+    .map((m) => m.value);
   for (const plannedVal of existingPlanned) {
     if (
       isInvalidPlaceholderIdentity(plannedVal) ||
@@ -774,8 +804,8 @@ function buildFinalScopedCommitMessage(
     return `${normalizedLf}\n`;
   }
   const hasBlankSeparator = lines.length > 1 && lines.some((l, idx) => idx > 0 && l.trim() === "");
-  const hasExistingTrailer = lines.some((l) =>
-    /^\s*(Planned-by|Authored-by|Co-authored-by):/i.test(l),
+  const hasExistingTrailer = lines.some(
+    (l) => matchTrailerLine(l, ["Planned-by", "Authored-by", "Co-authored-by"]) !== null,
   );
   const sep = hasBlankSeparator && hasExistingTrailer ? "\n" : "\n\n";
   return `${normalizedLf}${sep}${trailersToAdd.join("\n")}\n`;
