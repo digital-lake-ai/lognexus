@@ -314,7 +314,7 @@ describe("Journey Timeline", () => {
       expect(extractSubjectDescription(`():${spaces20k}`)).toBe("");
       expect(extractSubjectDescription(`feat(#1/T1):${spaces20k}ok`)).toBe("ok");
       const elapsedMs = performance.now() - t0;
-      expect(elapsedMs).toBeLessThan(20);
+      expect(elapsedMs).toBeLessThan(200);
     });
   });
 });

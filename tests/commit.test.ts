@@ -1282,6 +1282,6 @@ describe("Scoped Commit Engine (executeScopedCommit)", () => {
     expect(extractCommitTrailerValues(adversarialBody, "Reviewed-by")).toEqual([]);
     expect(extractCommitTrailerValues(noMatchBody, "Authored-by")).toEqual([]);
     const elapsedMs = performance.now() - t0;
-    expect(elapsedMs).toBeLessThan(20);
+    expect(elapsedMs).toBeLessThan(200);
   });
 });

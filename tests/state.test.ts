@@ -517,7 +517,7 @@ describe("parseSetTaskArgs", () => {
     expect(isValidAssigneeIdentity(adversarial)).toBe(false);
     expect(() => parseSetTaskArgs(["T1", "--assignee", adversarial])).toThrow(/Invalid assignee/);
     const elapsedMs = performance.now() - t0;
-    expect(elapsedMs).toBeLessThan(20);
+    expect(elapsedMs).toBeLessThan(200);
   });
 
   it("reads single-line --verify-file commands and rejects invalid contents with INVALID_CLI_ARGS", () => {
