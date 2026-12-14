@@ -9,7 +9,9 @@ import {
   parseRoutingGatePolicy,
   prepareTaskReview,
   readPendingReview,
+  readRangeCommits,
   resolveEnforcedGateFromRef,
+  resolveLatestPendingReview,
   resolveSshKeygenBin,
   signTaskReview,
   TEST_TTY_BYPASS_SYMBOL,
@@ -20,8 +22,14 @@ import {
   appendCanonicalNote,
   REVIEWS_NOTES_REF,
   readCommitNotes,
+  readCommitNotesBatch,
 } from "../src/notes/ndjson-notes.js";
-import { initializeScopeState, resolveScope } from "../src/state/split-scope.js";
+import {
+  detectBranchRangeDrift,
+  initializeScopeState,
+  resolveGitWorkspace,
+  resolveScope,
+} from "../src/state/split-scope.js";
 import { SplitScopeError } from "../src/utils/ntfs-io.js";
 
 const tempDirs: string[] = [];
@@ -418,5 +426,125 @@ describe("Opt-In sshsig Review Attestation Engine (src/audit/sshsig-review.ts)",
     expect(verified.valid).toBe(false);
     expect(verified.errors.length).toBeGreaterThan(0);
     expect(keyPath).toBeTruthy();
+  }, 120_000);
+
+  it("T2 (#141): extends readRangeCommits (%T + Planned-by), honors preloaded verifyBranchReviews, and resolves latest pending review in reverse natural order", async () => {
+    const { repo, keyPath, baseSha } = await setupReviewFixtureRepo();
+
+    await fsp.writeFile(path.join(repo, "mod.ts"), "export const v = 1;\n", "utf8");
+    git(["add", "mod.ts"], repo);
+    git(
+      [
+        "commit",
+        "-m",
+        "feat(#141/T1): seed mod",
+        "-m",
+        "Planned-by: google/gemini-4-carbon-high (antigravity)\nAuthored-by: google/gemini-4-hydrogen-high (antigravity)",
+      ],
+      repo,
+    );
+    const t1Sha = git(["rev-parse", "HEAD"], repo);
+    const t1Tree = git(["rev-parse", "--verify", `${t1Sha}^{tree}`], repo);
+
+    await prepareTaskReview({
+      cwd: repo,
+      taskId: "T1",
+      verdict: "APPROVED",
+      summary: "T1 signed",
+      reviewer: "google/gemini-4-neon-high (antigravity)",
+    });
+    await signTaskReview({
+      cwd: repo,
+      taskId: "T1",
+      keyPath,
+      signer: "reviewer@example.com",
+      [TEST_TTY_BYPASS_SYMBOL]: true,
+    });
+
+    const rangeCommits = readRangeCommits(repo, baseSha, t1Sha);
+    expect(rangeCommits).toHaveLength(2);
+    expect(rangeCommits[1]?.treeSha).toBe(t1Tree);
+    expect(rangeCommits[1]?.plannedBy).toEqual(["google/gemini-4-carbon-high (antigravity)"]);
+
+    const reviewNotes = readCommitNotesBatch(
+      repo,
+      rangeCommits.map((c) => c.sha),
+      REVIEWS_NOTES_REF,
+    );
+    const ws = resolveGitWorkspace(repo);
+    const branchDrift = detectBranchRangeDrift(
+      ws,
+      baseSha,
+      t1Sha,
+      { allowedFiles: ["**/*"], forbiddenFiles: [] },
+      { ratifiedBlobs: {} },
+    );
+
+    const direct = await verifyBranchReviews({
+      cwd: repo,
+      baseRefOrSha: baseSha,
+      headRefOrSha: t1Sha,
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+    });
+    const preloaded = await verifyBranchReviews({
+      cwd: repo,
+      baseRefOrSha: baseSha,
+      headRefOrSha: t1Sha,
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+      preloaded: { rangeCommits, reviewNotes, branchDrift },
+    });
+    expect(preloaded.valid).toBe(true);
+    expect(preloaded).toEqual(direct);
+
+    // resolveLatestPendingReview: null before any new pending, reverse natural sort (T10 > T2 > T1), and explicit taskId delegation
+    const scope = await resolveScope({ cwd: repo });
+    if (scope.kind !== "SCOPED") throw new Error("expected SCOPED");
+    const reviewsDir = path.join(scope.scopeDir, "reviews");
+    await fsp.rm(reviewsDir, { recursive: true, force: true });
+    expect(await resolveLatestPendingReview({ cwd: repo })).toBeNull();
+
+    await fsp.mkdir(reviewsDir, { recursive: true });
+    await fsp.writeFile(path.join(reviewsDir, "..bad.pending.json"), "{}", "utf8");
+    await fsp.writeFile(path.join(reviewsDir, "ignored.txt"), "x", "utf8");
+
+    const basePending = await readPendingReview({ cwd: repo, taskId: "T1" });
+    expect(basePending).toBeNull();
+
+    const makeStubPending = (task: string) => ({
+      v: 1,
+      scope: scope.scopeKey,
+      task,
+      verdict: "APPROVED",
+      summary: `Summary ${task}`,
+      commits: [t1Sha],
+      taskBaseSha: baseSha,
+      tipSha: t1Sha,
+      treeSha: t1Tree,
+      authorFamily: "gemini/hydrogen",
+      reviewer: "google/gemini-4-neon-high (antigravity)",
+      reviewerFamily: "gemini/neon",
+      gateMode: "intra-fleet",
+      preparedAt: new Date().toISOString(),
+    });
+    await fsp.writeFile(
+      path.join(reviewsDir, "T2.pending.json"),
+      JSON.stringify(makeStubPending("T2")),
+      "utf8",
+    );
+    await fsp.writeFile(
+      path.join(reviewsDir, "T10.pending.json"),
+      JSON.stringify(makeStubPending("T10")),
+      "utf8",
+    );
+    await fsp.writeFile(
+      path.join(reviewsDir, "T1.pending.json"),
+      JSON.stringify(makeStubPending("T1")),
+      "utf8",
+    );
+
+    const latest = await resolveLatestPendingReview({ cwd: repo });
+    expect(latest?.task).toBe("T10");
+    const explicit = await resolveLatestPendingReview({ cwd: repo, taskId: "T2" });
+    expect(explicit?.task).toBe("T2");
   }, 120_000);
 });

@@ -9,10 +9,13 @@ import { rejectNotesReference } from "../git/safe.js";
 import {
   appendCanonicalNote,
   canonicalizeJson,
+  type ParsedNoteRecordsResult,
   REVIEWS_NOTES_REF,
-  readCommitNotes,
+  readCommitNotesBatch,
 } from "../notes/ndjson-notes.js";
 import {
+  compareTaskIdsNatural,
+  type DriftReport,
   detectBranchRangeDrift,
   isInvalidPlaceholderIdentity,
   isValidFullBlobOid,
@@ -103,15 +106,20 @@ export interface BranchVerificationResult {
   verifiedAttestations: ReviewAttestationV1[];
   ratifiedBlobs: Record<string, string>;
   sshKeygenBin: string;
+  branchDrift?: DriftReport;
 }
 
 export interface ParsedCommitMeta {
   sha: string;
   parents: string[];
   subject: string;
+  treeSha: string;
   authors: string[];
   reviewers: string[];
+  plannedBy: string[];
 }
+
+export type RangeCommitInfo = ParsedCommitMeta;
 
 const TASK_ID_REGEX = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const FULL_COMMIT_HEX_SHA_REGEX = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
@@ -235,29 +243,41 @@ export function evaluateReviewerSeparation(
   return checkReviewGate(authorRaw, reviewerRaw, mode);
 }
 
-export function readRangeCommits(cwd: string, baseSha: string, tipSha: string): ParsedCommitMeta[] {
+export function readRangeCommits(cwd: string, baseSha: string, tipSha: string): RangeCommitInfo[] {
   const fmt =
-    "%x1e%H%x00%P%x00%s%x00%(trailers:key=Authored-by,valueonly,separator=%x1f)%x00%(trailers:key=Reviewed-by,valueonly,separator=%x1f)";
+    "%x1e%H%x00%P%x00%s%x00%T%x00%(trailers:key=Authored-by,valueonly,separator=%x1f)%x00%(trailers:key=Reviewed-by,valueonly,separator=%x1f)%x00%(trailers:key=Planned-by,valueonly,separator=%x1f)";
   const res = execGitSafe(["log", "--reverse", `--format=${fmt}`, `${baseSha}..${tipSha}`], {
     cwd,
   });
   if (!res.stdout) return [];
 
-  const commits: ParsedCommitMeta[] = [];
+  const commits: RangeCommitInfo[] = [];
   for (const record of res.stdout.split("\u001e")) {
     const trimmed = record.trim();
     if (!trimmed) continue;
-    const [sha = "", parentsRaw = "", subject = "", authorsRaw = "", reviewersRaw = ""] =
-      trimmed.split("\u0000");
+    const [
+      sha = "",
+      parentsRaw = "",
+      subject = "",
+      treeSha = "",
+      authorsRaw = "",
+      reviewersRaw = "",
+      plannedByRaw = "",
+    ] = trimmed.split("\u0000");
     commits.push({
       sha: sha.trim(),
       parents: parentsRaw.trim() ? parentsRaw.trim().split(/\s+/) : [],
       subject: subject.trim(),
+      treeSha: treeSha.trim(),
       authors: authorsRaw
         .split("\u001f")
         .map((s) => s.trim())
         .filter(Boolean),
       reviewers: reviewersRaw
+        .split("\u001f")
+        .map((s) => s.trim())
+        .filter(Boolean),
+      plannedBy: plannedByRaw
         .split("\u001f")
         .map((s) => s.trim())
         .filter(Boolean),
@@ -396,9 +416,11 @@ export async function prepareTaskReview(params: {
     ...(params.allRangeCommits ? { allRangeCommits: true } : {}),
     taskBaseSha: firstCommit.parents[0] ?? baseSha,
     tipSha: lastCommit.sha,
-    treeSha: execGitSafe(["rev-parse", "--verify", `${lastCommit.sha}^{tree}`], {
-      cwd: ws.worktreeRoot,
-    }).stdout,
+    treeSha:
+      lastCommit.treeSha ||
+      execGitSafe(["rev-parse", "--verify", `${lastCommit.sha}^{tree}`], {
+        cwd: ws.worktreeRoot,
+      }).stdout,
     authorFamily: authorFamilyList.join(","),
     reviewer: params.reviewer.trim(),
     reviewerFamily: reviewerId.family,
@@ -422,13 +444,73 @@ export async function readPendingReview(params: {
   cwd?: string;
   explicitScope?: string;
   taskId: string;
+  env?: NodeJS.ProcessEnv;
 }): Promise<PendingReviewRecord | null> {
-  const resolved = await resolveScope({ cwd: params.cwd, explicitScope: params.explicitScope });
+  const resolved = await resolveScope({
+    cwd: params.cwd,
+    explicitScope: params.explicitScope,
+    env: params.env,
+  });
   if (resolved.kind !== "SCOPED") {
     throw new SplitScopeError("SCOPE_UNSCOPED", "No active scope.");
   }
   const { pendingPath } = resolvePendingReviewPath(resolved.scopeDir, params.taskId);
   return readJsonResilient<PendingReviewRecord>(pendingPath);
+}
+
+/**
+ * Resolves the pending review for `taskId` when specified, or scans `<scopeDir>/reviews/*.pending.json`
+ * and returns the newest valid pending review in reverse natural task ID order (`T10 > T2 > T1`).
+ */
+export async function resolveLatestPendingReview(
+  params: { cwd?: string; explicitScope?: string; taskId?: string; env?: NodeJS.ProcessEnv } = {},
+): Promise<PendingReviewRecord | null> {
+  if (params.taskId !== undefined) {
+    return readPendingReview({
+      cwd: params.cwd,
+      explicitScope: params.explicitScope,
+      taskId: params.taskId,
+      env: params.env,
+    });
+  }
+
+  const resolved = await resolveScope({
+    cwd: params.cwd,
+    explicitScope: params.explicitScope,
+    env: params.env,
+  });
+  if (resolved.kind !== "SCOPED") {
+    throw new SplitScopeError("SCOPE_UNSCOPED", "No active scope.");
+  }
+
+  const reviewsDir = path.resolve(resolved.scopeDir, "reviews");
+  let entries: fs.Dirent[];
+  try {
+    entries = await fsp.readdir(reviewsDir, { withFileTypes: true });
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return null;
+    }
+    throw err;
+  }
+
+  const taskIds: string[] = [];
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith(".pending.json")) continue;
+    const candidateId = entry.name.slice(0, -".pending.json".length);
+    if (!TASK_ID_REGEX.test(candidateId)) continue;
+    taskIds.push(candidateId);
+  }
+  if (taskIds.length === 0) return null;
+
+  taskIds.sort((a, b) => compareTaskIdsNatural(b, a));
+  for (const candidateId of taskIds) {
+    const pending = await readJsonResilient<PendingReviewRecord>(
+      path.join(reviewsDir, `${candidateId}.pending.json`),
+    );
+    if (pending) return pending;
+  }
+  return null;
 }
 
 /** Builds the exact unsigned canonical UTF-8 JSON payload signed by `ssh-keygen -Y sign`. */
@@ -869,6 +951,13 @@ export async function verifyBranchReviews(params: {
   allowedSignersContent?: string;
   gateMode?: ReviewGateMode;
   env?: NodeJS.ProcessEnv;
+  preloaded?: {
+    rangeCommits?: RangeCommitInfo[];
+    reviewNotes?:
+      | ReadonlyMap<string, ParsedNoteRecordsResult<ReviewAttestationV1>>
+      | ReadonlyMap<string, ParsedNoteRecordsResult>;
+    branchDrift?: DriftReport;
+  };
 }): Promise<BranchVerificationResult> {
   const ws = resolveGitWorkspace(params.cwd);
   const sshKeygenBin = resolveSshKeygenBin(params.env);
@@ -932,7 +1021,8 @@ export async function verifyBranchReviews(params: {
       sshKeygenBin,
     };
   }
-  const commits = readRangeCommits(ws.worktreeRoot, mergeBase, headSha);
+  const commits =
+    params.preloaded?.rangeCommits ?? readRangeCommits(ws.worktreeRoot, mergeBase, headSha);
   if (commits.length === 0) {
     return {
       valid: false,
@@ -958,16 +1048,26 @@ export async function verifyBranchReviews(params: {
     }
   }
 
+  const reviewNotesMap =
+    params.preloaded?.reviewNotes ??
+    readCommitNotesBatch<ReviewAttestationV1>(
+      ws.worktreeRoot,
+      commits.map((c) => c.sha),
+      REVIEWS_NOTES_REF,
+    );
+
   const coveredCommits = new Set<string>();
   const verifiedAttestations: ReviewAttestationV1[] = [];
   let headAttested = false;
 
   for (const commit of commits) {
-    const { records, malformedLines } = readCommitNotes<ReviewAttestationV1>(
-      ws.worktreeRoot,
-      commit.sha,
-      REVIEWS_NOTES_REF,
-    );
+    const parsedNote = reviewNotesMap.get(commit.sha) ?? {
+      records: [],
+      malformedLines: [],
+      isLegacyMultiline: false,
+    };
+    const records = parsedNote.records as ReviewAttestationV1[];
+    const malformedLines = parsedNote.malformedLines;
     for (const bad of malformedLines) {
       errors.push(`Malformed review NDJSON on ${commit.sha.slice(0, 7)}: ${bad.slice(0, 40)}`);
     }
@@ -980,10 +1080,11 @@ export async function verifyBranchReviews(params: {
       ) {
         continue;
       }
-      if (
+      const expectedTreeSha =
+        commit.treeSha ||
         execGitSafe(["rev-parse", "--verify", `${att.tipSha}^{tree}`], { cwd: ws.worktreeRoot })
-          .stdout !== att.treeSha
-      ) {
+          .stdout;
+      if (expectedTreeSha !== att.treeSha) {
         errors.push(`Attestation treeSha mismatch on ${commit.sha.slice(0, 7)}.`);
         continue;
       }
@@ -1037,13 +1138,15 @@ export async function verifyBranchReviews(params: {
   }
 
   const ratifiedBlobs = collectSignedRatifiedBlobs(verifiedAttestations);
-  const protectedDrift = detectBranchRangeDrift(
-    ws,
-    mergeBase,
-    headSha,
-    { allowedFiles: ["**/*"], forbiddenFiles: [] },
-    { ratifiedBlobs, protectedPatterns },
-  );
+  const protectedDrift =
+    params.preloaded?.branchDrift ??
+    detectBranchRangeDrift(
+      ws,
+      mergeBase,
+      headSha,
+      { allowedFiles: ["**/*"], forbiddenFiles: [] },
+      { ratifiedBlobs, protectedPatterns },
+    );
   if (protectedDrift.forbiddenTouched.length > 0) {
     errors.push(
       `Unratified protected files modified in range: ${protectedDrift.forbiddenTouched.join(", ")}`,
@@ -1058,5 +1161,6 @@ export async function verifyBranchReviews(params: {
     verifiedAttestations,
     ratifiedBlobs,
     sshKeygenBin,
+    branchDrift: protectedDrift,
   };
 }

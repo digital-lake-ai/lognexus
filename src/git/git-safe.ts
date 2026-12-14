@@ -22,6 +22,14 @@ export interface GitWorkspacePaths {
 const HEX_SHA_REGEX = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 let cachedEmptyHooksDir: string | null = null;
 
+/** Validates that a Git object ID is a strict 40- or 64-character hex SHA with no whitespace or flags. */
+export function validateSafeObjectId(objectId: string): string {
+  if (typeof objectId !== "string" || !HEX_SHA_REGEX.test(objectId)) {
+    throw new SplitScopeError("INVALID_CLI_ARGS", `Unsafe or invalid Git object ID "${objectId}".`);
+  }
+  return objectId;
+}
+
 function assertSafeEmptyHooksDir(dirPath: string): void {
   const stat = fs.lstatSync(dirPath);
   if (stat.isSymbolicLink() || !stat.isDirectory()) {
@@ -60,13 +68,8 @@ export function getSafeNullHooksPath(): string {
   return emptyHooksDir;
 }
 
-/** Runs Git hermetically with optional locks, hooksPath, fsmonitor, and replace-objects neutralized. */
-export function execGitSafe(
-  args: string[],
-  options: GitExecOptions = {},
-): { exitCode: number; stdout: string; stderr: string } {
-  const cwd = options.cwd ?? process.cwd();
-  const fullArgs = [
+function buildHermeticGitArgs(args: string[]): string[] {
+  return [
     "--no-optional-locks",
     "-c",
     `core.hooksPath=${getSafeNullHooksPath()}`,
@@ -78,7 +81,10 @@ export function execGitSafe(
     "maintenance.auto=false",
     ...args,
   ];
-  const safeEnv: NodeJS.ProcessEnv = {
+}
+
+function buildHermeticGitEnv(): NodeJS.ProcessEnv {
+  return {
     ...process.env,
     GIT_NO_REPLACE_OBJECTS: "1",
     GIT_OPTIONAL_LOCKS: "0",
@@ -86,6 +92,16 @@ export function execGitSafe(
     GIT_EDITOR: "true",
     GCM_INTERACTIVE: "never",
   };
+}
+
+/** Runs Git hermetically with optional locks, hooksPath, fsmonitor, and replace-objects neutralized. */
+export function execGitSafe(
+  args: string[],
+  options: GitExecOptions = {},
+): { exitCode: number; stdout: string; stderr: string } {
+  const cwd = options.cwd ?? process.cwd();
+  const fullArgs = buildHermeticGitArgs(args);
+  const safeEnv = buildHermeticGitEnv();
 
   try {
     const rawOut = execFileSync("git", fullArgs, {
@@ -165,4 +181,108 @@ export function resolveGitWorkspace(cwd: string = process.cwd()): GitWorkspacePa
       : null;
 
   return { worktreeRoot, gitDir, gitCommonDir, isLinkedWorktree, headSha, currentBranch };
+}
+
+/**
+ * Reads multiple Git objects in a single `git cat-file --batch` invocation using Buffer stdin
+ * and exact byte-length payload framing. Missing objects are omitted from the returned map.
+ */
+export function execGitBatchCatFile(
+  objectIds: readonly string[],
+  options: GitExecOptions = {},
+): Map<string, Buffer> {
+  const result = new Map<string, Buffer>();
+  if (objectIds.length === 0) return result;
+
+  const requestedByLower = new Map<string, string>();
+  for (const rawId of objectIds) {
+    const safeId = validateSafeObjectId(rawId);
+    const lower = safeId.toLowerCase();
+    if (!requestedByLower.has(lower)) {
+      requestedByLower.set(lower, safeId);
+    }
+  }
+  const uniqueIds = Array.from(requestedByLower.values());
+
+  const cwd = options.cwd ?? process.cwd();
+  const fullArgs = buildHermeticGitArgs(["cat-file", "--batch"]);
+  const safeEnv = buildHermeticGitEnv();
+  const stdinBuffer = Buffer.from(`${uniqueIds.join("\n")}\n`, "utf8");
+
+  let stdout: Buffer;
+  try {
+    stdout = execFileSync("git", fullArgs, {
+      cwd,
+      env: safeEnv,
+      input: stdinBuffer,
+      stdio: ["pipe", "pipe", "pipe"],
+      shell: false,
+      maxBuffer: 64 * 1024 * 1024,
+    });
+  } catch (err: unknown) {
+    const e = err as {
+      status?: number | null;
+      stderr?: string | Buffer;
+      message?: string;
+    };
+    const exitCode = typeof e.status === "number" ? e.status : 1;
+    const stderrStr =
+      typeof e.stderr === "string"
+        ? e.stderr
+        : Buffer.isBuffer(e.stderr)
+          ? e.stderr.toString("utf8")
+          : e.message || "Unknown git cat-file --batch error";
+    if (options.allowNonZero) {
+      return result;
+    }
+    throw new SplitScopeError(
+      "GIT_EXEC_FAILED",
+      `git cat-file --batch failed (${exitCode}): ${stderrStr.trim()}`,
+    );
+  }
+
+  let offset = 0;
+  while (offset < stdout.length) {
+    const newlineIdx = stdout.indexOf(0x0a, offset);
+    if (newlineIdx === -1) {
+      throw new SplitScopeError("GIT_EXEC_FAILED", "Truncated git cat-file --batch header.");
+    }
+    const header = stdout.subarray(offset, newlineIdx).toString("utf8");
+    offset = newlineIdx + 1;
+
+    const parts = header.split(" ");
+    if (parts.length === 2 && parts[1] === "missing") {
+      continue;
+    }
+    if (parts.length !== 3) {
+      throw new SplitScopeError(
+        "GIT_EXEC_FAILED",
+        `Unexpected git cat-file --batch header: "${header}".`,
+      );
+    }
+
+    const oid = parts[0] ?? "";
+    const size = Number(parts[2]);
+    if (!Number.isInteger(size) || size < 0 || offset + size > stdout.length) {
+      throw new SplitScopeError(
+        "GIT_EXEC_FAILED",
+        `Invalid or truncated git cat-file --batch payload for ${oid}.`,
+      );
+    }
+
+    const payload = Buffer.from(stdout.subarray(offset, offset + size));
+    offset += size;
+    if (offset >= stdout.length || stdout[offset] !== 0x0a) {
+      throw new SplitScopeError(
+        "GIT_EXEC_FAILED",
+        `Missing trailing LF after git cat-file --batch payload for ${oid}.`,
+      );
+    }
+    offset += 1;
+
+    const key = requestedByLower.get(oid.toLowerCase()) ?? oid;
+    result.set(key, payload);
+  }
+
+  return result;
 }

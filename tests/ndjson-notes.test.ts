@@ -3,15 +3,18 @@ import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { execGitBatchCatFile, validateSafeObjectId } from "../src/git/git-safe.js";
 import * as publicApi from "../src/index.js";
 import {
   appendCanonicalNote,
   assertReviewsNotRewritable,
   canonicalizeJson,
+  globPatternToCaseInsensitiveRegex,
   LOGNEXUS_NOTES_REF,
   parseNoteRecords,
   REVIEWS_NOTES_REF,
   readCommitNotes,
+  readCommitNotesBatch,
   syncNotes,
 } from "../src/notes/ndjson-notes.js";
 import { attachNote, exportNotesJsonl, getNote, searchNotesMemory } from "../src/notes/notes.js";
@@ -348,5 +351,119 @@ describe("Canonical NDJSON codec and dual reader (src/notes/ndjson-notes.ts)", (
     expect(typeof publicApi.syncNotes).toBe("function");
     expect(typeof publicApi.initializeScopeState).toBe("function");
     expect(Object.keys(publicApi).some((k) => /ship/i.test(k))).toBe(false);
+  });
+
+  it("T1 (#141): execGitBatchCatFile and readCommitNotesBatch achieve exact parity across missing, malformed, legacy multiline, and valid NDJSON notes", async () => {
+    const repo = await makeTempGitRepo("lognexus-batch-notes-");
+
+    const getHeadSha = () =>
+      execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: repo,
+        encoding: "utf8",
+        shell: false,
+      }).trim();
+
+    // Commit 1: missing note
+    const missingCommit = getHeadSha();
+
+    // Commit 2: legacy multiline JSON note
+    await fsp.writeFile(path.join(repo, "f2.txt"), "2\n", "utf8");
+    execFileSync("git", ["add", "f2.txt"], { cwd: repo, stdio: "ignore", shell: false });
+    execFileSync("git", ["commit", "-m", "feat(#141/T1): legacy note commit"], {
+      cwd: repo,
+      stdio: "ignore",
+      shell: false,
+    });
+    const legacyCommit = getHeadSha();
+    attachNote(
+      JSON.stringify({ issue: { id: 141 }, subtask: { id: "T1" }, utf8: "áéíóú 🚀" }, null, 2),
+      legacyCommit,
+      { cwd: repo },
+    );
+
+    // Commit 3: malformed mixed NDJSON note
+    await fsp.writeFile(path.join(repo, "f3.txt"), "3\n", "utf8");
+    execFileSync("git", ["add", "f3.txt"], { cwd: repo, stdio: "ignore", shell: false });
+    execFileSync("git", ["commit", "-m", "feat(#141/T1): malformed note commit"], {
+      cwd: repo,
+      stdio: "ignore",
+      shell: false,
+    });
+    const malformedCommit = getHeadSha();
+    attachNote(
+      `${canonicalizeJson({ issue: { id: 141 }, subtask: { id: "T1" } })}\n{broken-json\n[1,2]\n`,
+      malformedCommit,
+      { cwd: repo },
+    );
+
+    // Commit 4: valid multi-line NDJSON note
+    await fsp.writeFile(path.join(repo, "f4.txt"), "4\n", "utf8");
+    execFileSync("git", ["add", "f4.txt"], { cwd: repo, stdio: "ignore", shell: false });
+    execFileSync("git", ["commit", "-m", "feat(#141/T1): valid ndjson commit"], {
+      cwd: repo,
+      stdio: "ignore",
+      shell: false,
+    });
+    const ndjsonCommit = getHeadSha();
+    await appendCanonicalNote(repo, ndjsonCommit, {
+      issue: { id: 141 },
+      subtask: { id: "T1", title: "Alpha" },
+    });
+    await appendCanonicalNote(repo, ndjsonCommit, {
+      issue: { id: 141 },
+      subtask: { id: "T2", title: "Beta — ünicode" },
+    });
+
+    const commits = [missingCommit, legacyCommit, malformedCommit, ndjsonCommit];
+    const batch = readCommitNotesBatch(repo, commits, LOGNEXUS_NOTES_REF);
+
+    expect(batch.size).toBe(4);
+    for (const sha of commits) {
+      expect(batch.get(sha)).toEqual(readCommitNotes(repo, sha, LOGNEXUS_NOTES_REF));
+    }
+
+    expect(batch.get(missingCommit)).toEqual({
+      records: [],
+      malformedLines: [],
+      isLegacyMultiline: false,
+    });
+    expect(batch.get(legacyCommit)?.isLegacyMultiline).toBe(true);
+    expect(batch.get(malformedCommit)?.malformedLines).toEqual(["{broken-json", "[1,2]"]);
+    expect(batch.get(ndjsonCommit)?.records).toHaveLength(2);
+
+    // Verify execGitBatchCatFile handles missing OIDs, empty input, and invalid OID injection
+    expect(execGitBatchCatFile([], { cwd: repo }).size).toBe(0);
+    const missingOid = "0".repeat(40);
+    const catMap = execGitBatchCatFile([missingOid, ndjsonCommit], { cwd: repo });
+    expect(catMap.has(missingOid)).toBe(false);
+    expect(catMap.get(ndjsonCommit)?.toString("utf8")).toContain("valid ndjson commit");
+
+    expect(() => validateSafeObjectId("HEAD\n--flag")).toThrowError(SplitScopeError);
+    expect(() => validateSafeObjectId("--upload-pack=evil")).toThrowError(SplitScopeError);
+    expect(() => readCommitNotesBatch(repo, ["not-a-sha"], LOGNEXUS_NOTES_REF)).toThrowError(
+      SplitScopeError,
+    );
+    expect(() => readCommitNotesBatch(repo, commits, "--ref=evil")).toThrowError(SplitScopeError);
+  });
+
+  it("T1 (#141): globPatternToCaseInsensitiveRegex runs in O(N) < 50 ms on adversarial ****...*z ReDoS patterns", () => {
+    const adversarial = `${"*".repeat(64)}z`;
+    const re = globPatternToCaseInsensitiveRegex(adversarial);
+    expect(re.source).toBe("^.*z$");
+
+    const nonMatching = "refs/notes/lognexus-reviews".repeat(20);
+    const startMs = performance.now();
+    const matched = re.test(nonMatching);
+    const elapsedMs = performance.now() - startMs;
+
+    expect(matched).toBe(false);
+    expect(elapsedMs).toBeLessThan(50);
+
+    const guardPattern = `refs/notes/unrelated-${adversarial}`;
+    const guardStartMs = performance.now();
+    expect(() =>
+      assertReviewsNotRewritable(process.cwd(), { GIT_NOTES_REWRITE_REF: guardPattern }),
+    ).not.toThrow();
+    expect(performance.now() - guardStartMs).toBeLessThan(500);
   });
 });

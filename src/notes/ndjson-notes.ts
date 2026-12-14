@@ -2,7 +2,12 @@ import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as path from "node:path";
-import { execGitSafe, resolveGitWorkspace } from "../git/git-safe.js";
+import {
+  execGitBatchCatFile,
+  execGitSafe,
+  resolveGitWorkspace,
+  validateSafeObjectId,
+} from "../git/git-safe.js";
 import { rejectNotesReference, validateGitReference } from "../git/safe.js";
 import {
   atomicWriteText,
@@ -83,6 +88,8 @@ export interface ParsedNotesResult<T = Record<string, unknown>> {
   malformedLines: string[];
   isLegacyMultiline: boolean;
 }
+
+export type ParsedNoteRecordsResult<T = Record<string, unknown>> = ParsedNotesResult<T>;
 
 export interface ParseNoteRecordsOptions {
   strict?: boolean;
@@ -229,18 +236,86 @@ export function readCommitNotes<T = Record<string, unknown>>(
   return parseNoteRecords<T>(shown.stdout, options);
 }
 
-function globPatternToCaseInsensitiveRegex(pattern: string): RegExp {
+/**
+ * Reads and parses all records attached to a batch of commit SHAs under `notesRef`
+ * using 1 `git notes list` call and 1 `execGitBatchCatFile` call (`O(1)` git spawns).
+ */
+export function readCommitNotesBatch<T = Record<string, unknown>>(
+  cwd: string,
+  commitShas: readonly string[],
+  notesRef: string = LOGNEXUS_NOTES_REF,
+  options?: ParseNoteRecordsOptions,
+): Map<string, ParsedNoteRecordsResult<T>> {
+  const safeNotesRef = validateNotesRefInput(notesRef);
+  const result = new Map<string, ParsedNoteRecordsResult<T>>();
+  if (commitShas.length === 0) return result;
+
+  const requestedKeysByLower = new Map<string, string[]>();
+  for (const rawSha of commitShas) {
+    const safeSha = validateSafeObjectId(rawSha);
+    const lower = safeSha.toLowerCase();
+    const bucket = requestedKeysByLower.get(lower);
+    if (bucket) {
+      if (!bucket.includes(safeSha)) bucket.push(safeSha);
+    } else {
+      requestedKeysByLower.set(lower, [safeSha]);
+    }
+    result.set(safeSha, { records: [], malformedLines: [], isLegacyMultiline: false });
+  }
+
+  const listed = execGitSafe(["notes", `--ref=${safeNotesRef}`, "list"], {
+    cwd,
+    allowNonZero: true,
+  });
+  if (listed.exitCode !== 0 || !listed.stdout) {
+    return result;
+  }
+
+  const blobByLowerCommit = new Map<string, string>();
+  for (const line of listed.stdout.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const parts = trimmed.split(/\s+/);
+    const blobSha = parts[0];
+    const annotatedSha = parts[1];
+    if (!blobSha || !annotatedSha) continue;
+    const lowerCommit = annotatedSha.toLowerCase();
+    if (requestedKeysByLower.has(lowerCommit)) {
+      blobByLowerCommit.set(lowerCommit, blobSha);
+    }
+  }
+
+  if (blobByLowerCommit.size === 0) {
+    return result;
+  }
+
+  const blobs = execGitBatchCatFile(Array.from(new Set(blobByLowerCommit.values())), { cwd });
+  for (const [lowerCommit, blobSha] of blobByLowerCommit.entries()) {
+    const rawBuf = blobs.get(blobSha);
+    const rawNote = rawBuf ? rawBuf.toString("utf8") : null;
+    const parsed = parseNoteRecords<T>(rawNote, options);
+    for (const key of requestedKeysByLower.get(lowerCommit) ?? []) {
+      result.set(key, parsed);
+    }
+  }
+
+  return result;
+}
+
+/** Converts a glob pattern to a case-insensitive RegExp while collapsing consecutive `*` wildcards (CWE-1333). */
+export function globPatternToCaseInsensitiveRegex(pattern: string): RegExp {
+  const collapsed = pattern.replace(/\*+/g, "*");
   let re = "^";
-  for (let i = 0; i < pattern.length; i += 1) {
-    const ch = pattern.charAt(i);
+  for (let i = 0; i < collapsed.length; i += 1) {
+    const ch = collapsed.charAt(i);
     if (ch === "*") {
       re += ".*";
     } else if (ch === "?") {
       re += ".";
     } else if (ch === "[") {
-      const closeIdx = pattern.indexOf("]", i + 1);
+      const closeIdx = collapsed.indexOf("]", i + 1);
       if (closeIdx > i + 1) {
-        const inner = pattern.slice(i + 1, closeIdx);
+        const inner = collapsed.slice(i + 1, closeIdx);
         re += inner.startsWith("!") ? `[^${inner.slice(1)}]` : `[${inner}]`;
         i = closeIdx;
       } else {
