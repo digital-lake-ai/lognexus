@@ -628,13 +628,20 @@ export async function discoverSealCandidate(
       .filter(
         (e) => e.isDirectory() && isSupportedScopeDir(e.name, effectiveExtraPrefixes) !== null,
       )
-      .map((e) => e.name);
+      .map((e) => e.name)
+      .sort((a, b) => a.localeCompare(b, "en"));
   }
 
   const branchTips = listLocalBranchTips(ws.worktreeRoot);
   let mergedBranches: Set<string> | undefined;
   const candidates: SealCandidate[] = [];
   const blockedDiagnostics: string[] = [];
+  const liveUnmergedScopes: Array<{
+    scopeKey: string;
+    branch: string;
+    tipSha: string;
+    reviewStatus: string;
+  }> = [];
 
   for (const scopeKey of targetKeys) {
     const branch = scopeKeyToBranch(scopeKey, effectiveExtraPrefixes);
@@ -665,21 +672,35 @@ export async function discoverSealCandidate(
       }
     }
     const inspection = await inspectTipReviews(scopeDir, scopeKey, tipSha);
+    let reviewStatus = "NONE";
     if (inspection.rejectedTasks.length > 0) {
+      reviewStatus = `CHANGES_REQUESTED (${inspection.rejectedTasks.join(",")})`;
       blockedDiagnostics.push(
         `Scope "${scopeKey}" has CHANGES_REQUESTED (${inspection.rejectedTasks.join(",")}) at tip ${tipSha.slice(0, 7)}`,
       );
-      continue;
-    }
-    if (inspection.conflictingReviewers) {
+    } else if (inspection.conflictingReviewers) {
+      reviewStatus = "CONFLICTING_REVIEWERS";
       blockedDiagnostics.push(
         `Scope "${scopeKey}" has conflicting APPROVED reviewers at tip ${tipSha.slice(0, 7)}`,
       );
-      continue;
-    }
-    if (inspection.approved) {
+    } else if (inspection.approved) {
+      reviewStatus = `APPROVED (${inspection.approved.task} by ${inspection.approved.reviewer})`;
       candidates.push({ scopeKey, branch, tipSha, pending: inspection.approved });
     }
+    liveUnmergedScopes.push({ scopeKey, branch, tipSha, reviewStatus });
+  }
+
+  if ((!explicitScope || explicitScope.trim() === "") && liveUnmergedScopes.length >= 2) {
+    const scopeLines = liveUnmergedScopes
+      .map(
+        (s) =>
+          `  - ${s.scopeKey} (branch: ${s.branch} @ ${s.tipSha.slice(0, 7)}, review: ${s.reviewStatus})`,
+      )
+      .join("\n");
+    throw new SplitScopeError(
+      "INVALID_SCOPE_KEY",
+      `Multiple live unmerged scopes exist (${liveUnmergedScopes.length}); --scope is required to disambiguate:\n${scopeLines}\nDisambiguate with: npx lognexus seal --scope <scopeKey>`,
+    );
   }
 
   if (explicitScope && blockedDiagnostics.length > 0) {
