@@ -522,4 +522,126 @@ describe("Audit V2 Invariant Engine (src/audit/audit-v2.ts)", () => {
     expect(withMatch).toHaveLength(1);
     expect(withMatch[0]?.objects.has(seedSha)).toBe(true);
   });
+
+  it("T2 (#141): detects non-blocking [BASE DRIFT] via parseScopeIdentifier(headRef) and preserves batched rename/numstat parity for INV-5 & INV-8", async () => {
+    const fixture = await createAuditV2Repo({ withSigners: false });
+    const scopeBaseSha = git(["rev-parse", "HEAD"], fixture.repoDir);
+
+    git(["checkout", "-b", "issue/141-drift", scopeBaseSha], fixture.repoDir);
+    const s1 = await initializeScopeState({
+      cwd: fixture.repoDir,
+      branch: "issue/141-drift",
+      baseRefOrSha: scopeBaseSha,
+      linkedIssueId: 141,
+    });
+    if (s1.kind !== "SCOPED") throw new Error("expected SCOPED");
+    await mutateScopeState(s1, "set-t1", (st) => {
+      st.tasks.T1 = {
+        id: "T1",
+        title: "Work on src",
+        allowedFiles: ["src/**"],
+        forbiddenFiles: [],
+        decisionBudget: "none",
+        decisionsUsed: 0,
+      };
+      st.activeTask = "T1";
+      return st;
+    });
+
+    // Commit 1: modify src/app.ts and add binary asset (wait: out-of-contract rename tested separately)
+    await fsp.mkdir(path.join(fixture.repoDir, "src"), { recursive: true });
+    await fsp.writeFile(
+      path.join(fixture.repoDir, "src", "app.ts"),
+      "export const a = 1;\n",
+      "utf8",
+    );
+    git(["add", "src/app.ts"], fixture.repoDir);
+    git(
+      [
+        "commit",
+        "-m",
+        "feat(#141/T1): add app",
+        "-m",
+        "Planned-by: google/gemini-4-carbon-high (antigravity)\nAuthored-by: google/gemini-4-hydrogen-high (antigravity)",
+      ],
+      fixture.repoDir,
+    );
+
+    // Commit 2: rename within allowedFiles + add binary file (exercises batched --raw --numstat -M -z)
+    git(["mv", "src/app.ts", "src/app-v2.ts"], fixture.repoDir);
+    await fsp.writeFile(path.join(fixture.repoDir, "src", "icon.bin"), Buffer.from([0, 1, 2, 3]));
+    git(["add", "src"], fixture.repoDir);
+    git(
+      [
+        "commit",
+        "-m",
+        "refactor(#141/T1): rename app and add binary",
+        "-m",
+        "Authored-by: google/gemini-4-hydrogen-high (antigravity)",
+      ],
+      fixture.repoDir,
+    );
+
+    // No drift when auditing against scopeBaseSha
+    const noDriftAudit = await runAuditV2({
+      cwd: fixture.repoDir,
+      baseRefOrSha: scopeBaseSha,
+      headRefOrSha: "HEAD",
+    });
+    expect(noDriftAudit.valid).toBe(true);
+    expect(noDriftAudit.baseDrift).toBeUndefined();
+    expect(noDriftAudit.warnings.some((w) => w.includes("[BASE DRIFT]"))).toBe(false);
+
+    // Advance main upstream: touch allowed overlap (src/app.ts), protected (.lognexus/routing.md), and unrelated (README.md)
+    git(["checkout", "main"], fixture.repoDir);
+    await fsp.mkdir(path.join(fixture.repoDir, "src"), { recursive: true });
+    await fsp.writeFile(path.join(fixture.repoDir, "src", "app.ts"), "// upstream\n", "utf8");
+    await fsp.writeFile(
+      path.join(fixture.repoDir, ".lognexus", "routing.md"),
+      "routing: auto\nreview_gate: cross-vendor\n",
+      "utf8",
+    );
+    await fsp.writeFile(path.join(fixture.repoDir, "README.md"), "# updated upstream\n", "utf8");
+    git(["add", "src/app.ts", ".lognexus/routing.md", "README.md"], fixture.repoDir);
+    git(["commit", "-m", "chore(#0/T0): advance main upstream"], fixture.repoDir);
+    const targetBaseSha = git(["rev-parse", "HEAD"], fixture.repoDir);
+
+    // Audit issue/141-drift from main WITHOUT explicitScope (tests parseScopeIdentifier(headRef))
+    const driftAudit = await runAuditV2({
+      cwd: fixture.repoDir,
+      baseRefOrSha: "main",
+      headRefOrSha: "issue/141-drift",
+    });
+    expect(driftAudit.valid).toBe(true);
+    expect(driftAudit.baseDrift).toEqual({
+      scopeBaseSha,
+      targetBaseSha,
+      changedFiles: expect.arrayContaining(["README.md", ".lognexus/routing.md", "src/app.ts"]),
+      overlappingAllowedFiles: ["src/app.ts"],
+      protectedFilesChanged: [".lognexus/routing.md"],
+    });
+    expect(driftAudit.warnings.some((w) => w.startsWith("[BASE DRIFT]"))).toBe(true);
+
+    // Also verify batched rename detection catches out-of-contract rename destination under INV-5
+    git(["checkout", "issue/141-drift"], fixture.repoDir);
+    git(["mv", "src/app-v2.ts", "outside.ts"], fixture.repoDir);
+    git(
+      [
+        "commit",
+        "-m",
+        "feat(#141/T1): rename outside contract",
+        "-m",
+        "Authored-by: google/gemini-4-hydrogen-high (antigravity)",
+      ],
+      fixture.repoDir,
+    );
+    const renameAudit = await runAuditV2({
+      cwd: fixture.repoDir,
+      baseRefOrSha: "main",
+      headRefOrSha: "HEAD",
+    });
+    expect(renameAudit.valid).toBe(false);
+    expect(renameAudit.checks.find((c) => c.id === "INV-5")?.passed).toBe(false);
+    expect(renameAudit.errors.some((e) => e.includes("outside.ts"))).toBe(true);
+  }, 120_000);
 });
