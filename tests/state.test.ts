@@ -7,13 +7,19 @@ import {
   clearState,
   createEmptyState,
   finishSubtask,
+  isValidAssigneeIdentity,
   loadState,
   parseSetTaskArgs,
+  readTaskSetStdinJson,
+  readVerifyFileCommand,
   saveState,
   setSubtask,
+  type TaskSetStdinPayload,
 } from "../src/state/manager.js";
 import { LognexusStateSchema } from "../src/state/schema.js";
+import { initializeScopeState, resolveScopeSync } from "../src/state/split-scope.js";
 import { inferActiveIssueFromBranch, syncStateFromGit } from "../src/state/sync.js";
+import { SplitScopeError } from "../src/utils/ntfs-io.js";
 
 describe("State Manager & Schema", () => {
   let tempDir: string;
@@ -486,6 +492,239 @@ describe("parseSetTaskArgs", () => {
     );
     expect(() => parseSetTaskArgs(["T4", "Word", "--title", "Other"])).toThrow(/Cannot combine/);
   });
+
+  it("validates assignee identities in O(N) linear time including 60,000-space adversarial input", () => {
+    expect(isValidAssigneeIdentity("google/gemini-4-hydrogen-high (antigravity)")).toBe(true);
+    expect(isValidAssigneeIdentity("claude/sonnet")).toBe(true);
+    expect(isValidAssigneeIdentity("provider/model name (client/v1)")).toBe(true);
+
+    expect(isValidAssigneeIdentity("")).toBe(false);
+    expect(isValidAssigneeIdentity("no-slash")).toBe(false);
+    expect(isValidAssigneeIdentity("/model")).toBe(false);
+    expect(isValidAssigneeIdentity("provider/")).toBe(false);
+    expect(isValidAssigneeIdentity("provider/   (client)")).toBe(false);
+    expect(isValidAssigneeIdentity("provider/model ()")).toBe(false);
+    expect(isValidAssigneeIdentity("provider/model (   )")).toBe(false);
+    expect(isValidAssigneeIdentity("provider/model ((nested))")).toBe(false);
+    expect(isValidAssigneeIdentity("provider/model (unclosed")).toBe(false);
+    expect(isValidAssigneeIdentity("provider/model closed)")).toBe(false);
+    expect(isValidAssigneeIdentity("provider/model (ok) extra")).toBe(false);
+    expect(isValidAssigneeIdentity("provider/model\nReviewed-by: x")).toBe(false);
+    expect(isValidAssigneeIdentity("provider/model\r")).toBe(false);
+
+    const adversarial = `google/gemini-4-hydrogen-high${" ".repeat(60_000)}!`;
+    const t0 = performance.now();
+    expect(isValidAssigneeIdentity(adversarial)).toBe(false);
+    expect(() => parseSetTaskArgs(["T1", "--assignee", adversarial])).toThrow(/Invalid assignee/);
+    const elapsedMs = performance.now() - t0;
+    expect(elapsedMs).toBeLessThan(200);
+  });
+
+  it("reads single-line --verify-file commands and rejects invalid contents with INVALID_CLI_ARGS", () => {
+    const verifyDir = mkdtempSync(join(tmpdir(), "lognexus-verify-file-"));
+    try {
+      const okFile = join(verifyDir, "verify-ok.txt");
+      writeFileSync(okFile, "npm run lint && npm test\r\n", "utf8");
+      expect(readVerifyFileCommand(okFile)).toBe("npm run lint && npm test");
+
+      const parsed = parseSetTaskArgs(["T1", "Check", "--verify-file", okFile]);
+      expect(parsed.contract?.verificationCmd).toBe("npm run lint && npm test");
+
+      const multilineFile = join(verifyDir, "verify-multi.txt");
+      writeFileSync(multilineFile, "npm run lint\nnpm test\n", "utf8");
+      expect(() => readVerifyFileCommand(multilineFile)).toThrow(SplitScopeError);
+      try {
+        readVerifyFileCommand(multilineFile);
+      } catch (err) {
+        expect((err as SplitScopeError).code).toBe("INVALID_CLI_ARGS");
+      }
+
+      const nulFile = join(verifyDir, "verify-nul.txt");
+      writeFileSync(nulFile, "npm test\0echo", "utf8");
+      expect(() => readVerifyFileCommand(nulFile)).toThrow(/NUL or newline/);
+
+      const emptyFile = join(verifyDir, "verify-empty.txt");
+      writeFileSync(emptyFile, "\r\n\n", "utf8");
+      expect(() => readVerifyFileCommand(emptyFile)).toThrow(/cannot be empty/);
+
+      expect(() =>
+        parseSetTaskArgs(["T1", "--verify", "npm test", "--verify-file", okFile]),
+      ).toThrow(/Cannot combine --verify and --verify-file/);
+    } finally {
+      rmSync(verifyDir, { recursive: true, force: true });
+    }
+  });
+
+  it("parses --scope, --queue, --planned-by, --disjoint, and --stdin-json aliases", () => {
+    const verifyDir = mkdtempSync(join(tmpdir(), "lognexus-stdin-verify-"));
+    try {
+      const verifyFile = join(verifyDir, "cmd.txt");
+      writeFileSync(verifyFile, "npx vitest run tests/state.test.ts\n", "utf8");
+
+      const payload: TaskSetStdinPayload = {
+        id: "T2",
+        title: "Implement linear scanners",
+        tier: "tier-2",
+        allowed: ["src/commit.ts", "tests/commit.test.ts"],
+        forbidden: ["src/index.ts"],
+        budget: "narrow",
+        verifyFile,
+        assignee: "google/gemini-4-hydrogen-high (antigravity)",
+        isolation: "worktree",
+        swarmWorkers: 2,
+        swarmPosts: 4,
+        scope: "security__142-test",
+        noActivate: true,
+        plannedBy: "google/gemini-4-carbon-high (antigravity)",
+        disjoint: "strict",
+      };
+
+      const parsed = parseSetTaskArgs(["--stdin-json"], {
+        readStdinSync: () => JSON.stringify(payload),
+      });
+
+      expect(parsed).toEqual({
+        taskId: "T2",
+        title: "Implement linear scanners",
+        tier: "tier-2",
+        scope: "security__142-test",
+        queue: true,
+        plannedBy: "google/gemini-4-carbon-high (antigravity)",
+        disjoint: "strict",
+        contract: {
+          allowedFiles: ["src/commit.ts", "tests/commit.test.ts"],
+          forbiddenFiles: ["src/index.ts"],
+          decisionBudget: "narrow",
+          verificationCmd: "npx vitest run tests/state.test.ts",
+          assignee: "google/gemini-4-hydrogen-high (antigravity)",
+          isolation: "worktree",
+          swarmWorkers: 2,
+          swarmPosts: 4,
+        },
+      });
+
+      const canonicalPayload: TaskSetStdinPayload = {
+        taskId: "T3",
+        title: "Canonical keys",
+        allowedFiles: ["src/a.ts"],
+        forbiddenFiles: ["src/b.ts"],
+        decisionBudget: "full",
+        verificationCmd: "npm test",
+        queue: false,
+      };
+      const parsedCanonical = parseSetTaskArgs(["T3", "--stdin-json"], {
+        readStdinSync: () => JSON.stringify(canonicalPayload),
+      });
+      expect(parsedCanonical.taskId).toBe("T3");
+      expect(parsedCanonical.queue).toBe(false);
+      expect(parsedCanonical.contract?.allowedFiles).toEqual(["src/a.ts"]);
+      expect(parsedCanonical.contract?.verificationCmd).toBe("npm test");
+
+      // CLI flags --scope, --queue, --planned-by, --disjoint without stdin
+      const cliFlags = parseSetTaskArgs([
+        "T4",
+        "CLI",
+        "flags",
+        "--scope=my__scope",
+        "--queue",
+        "--planned-by",
+        "google/gemini-4-carbon-high (antigravity)",
+        "--disjoint",
+        "warn",
+      ]);
+      expect(cliFlags.scope).toBe("my__scope");
+      expect(cliFlags.queue).toBe(true);
+      expect(cliFlags.plannedBy).toBe("google/gemini-4-carbon-high (antigravity)");
+      expect(cliFlags.disjoint).toBe("warn");
+
+      // Rejects conflicting CLI vs stdin task IDs
+      expect(() =>
+        parseSetTaskArgs(["T1", "--stdin-json"], {
+          readStdinSync: () => JSON.stringify({ id: "T2" }),
+        }),
+      ).toThrow(/Conflicting subtask ID/);
+
+      // Rejects CLI --verify combined with stdin verifyFile
+      expect(() =>
+        parseSetTaskArgs(["T1", "--verify", "npm test", "--stdin-json"], {
+          readStdinSync: () => JSON.stringify({ verifyFile }),
+        }),
+      ).toThrow(/Cannot combine --verify and --verify-file/);
+
+      // Rejects invalid --disjoint
+      expect(() => parseSetTaskArgs(["T1", "--disjoint", "always"])).toThrow(
+        /Invalid disjoint mode/,
+      );
+
+      // Rejects malformed or non-object stdin JSON
+      expect(() => readTaskSetStdinJson(() => "")).toThrow(/Empty --stdin-json/);
+      expect(() => readTaskSetStdinJson(() => "[1, 2]")).toThrow(/Expected a JSON object/);
+      expect(() => readTaskSetStdinJson(() => "{bad")).toThrow(/Invalid JSON/);
+    } finally {
+      rmSync(verifyDir, { recursive: true, force: true });
+    }
+  });
+
+  it("forwards scope, queue, and plannedBy safely in setSubtask", async () => {
+    const repoDir = mkdtempSync(join(tmpdir(), "lognexus-setsubtask-opts-"));
+    try {
+      const git = (args: string[]) =>
+        execFileSync("git", args, { cwd: repoDir, stdio: "ignore", shell: false });
+      git(["init", "-q", "-b", "main"]);
+      git(["config", "user.name", "Test Runner"]);
+      git(["config", "user.email", "test@example.com"]);
+      git(["config", "commit.gpgsign", "false"]);
+      writeFileSync(join(repoDir, "README.md"), "# fixture\n", "utf8");
+      git(["add", "README.md"]);
+      git(["commit", "-qm", "docs: init"]);
+      git(["checkout", "-q", "-b", "security/142-test"]);
+
+      const initRes = await initializeScopeState({
+        cwd: repoDir,
+        branch: "security/142-test",
+        baseRefOrSha: "main",
+        linkedIssueId: 142,
+      });
+      expect(initRes.kind).toBe("SCOPED");
+      const scopeKey = initRes.scopeKey;
+
+      setSubtask(
+        "T1",
+        "First active task",
+        { allowedFiles: ["src/a.ts"], forbiddenFiles: [], decisionBudget: "narrow" },
+        repoDir,
+        { scope: scopeKey, plannedBy: "google/gemini-4-carbon-high (antigravity)" },
+      );
+
+      setSubtask(
+        "T2",
+        "Queued follow-up task",
+        { allowedFiles: ["src/b.ts"], forbiddenFiles: [], decisionBudget: "narrow" },
+        repoDir,
+        {
+          scope: scopeKey,
+          queue: true,
+          plannedBy: "google/gemini-4-carbon-high (antigravity)",
+        },
+      );
+
+      const resolved = resolveScopeSync({ cwd: repoDir, explicitScope: scopeKey });
+      expect(resolved.kind).toBe("SCOPED");
+      if (resolved.kind !== "SCOPED") {
+        throw new Error("Expected scoped resolution");
+      }
+      expect(resolved.state?.activeTask).toBe("T1");
+      expect(resolved.state?.tasks.T1?.plannedBy).toBe("google/gemini-4-carbon-high (antigravity)");
+      expect(resolved.state?.tasks.T2?.startedAt).toBeUndefined();
+      expect(resolved.state?.tasks.T2?.plannedBy).toBe("google/gemini-4-carbon-high (antigravity)");
+
+      expect(() => setSubtask("T3", "Bad scope", undefined, repoDir, { scope: "   " })).toThrow(
+        /Scope key cannot be empty/,
+      );
+    } finally {
+      rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("syncStateFromGit — cross-issue reset", () => {
@@ -508,7 +747,6 @@ describe("syncStateFromGit — cross-issue reset", () => {
     state.currentSubtask = {
       id: "T1",
       title: "Old subtask",
-      tier: "tier-3",
       status: "in-progress",
       contract: {
         allowedFiles: ["src/old.ts"],

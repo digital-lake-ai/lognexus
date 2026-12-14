@@ -58,7 +58,15 @@ interface InferredSubjectMeta {
 
 const SUBJECT_ISSUE_PATTERN = /#(\d+)/;
 const SUBJECT_SUBTASK_PATTERN = /\((?:#\d+|[A-Z][A-Z0-9]*-\d+)\/(T\d+(?:-[a-zA-Z0-9]+)?)\)/i;
-const SUBJECT_DESCRIPTION_PATTERN = /\):\s*(.+)$/;
+
+/** Extracts the trimmed subject description after the first `):` marker in O(N) time. */
+export function extractSubjectDescription(subject: string): string {
+  const markerIndex = subject.indexOf("):");
+  if (markerIndex === -1) {
+    return "";
+  }
+  return subject.slice(markerIndex + 2).trim();
+}
 
 /**
  * Reads the conventional subject of the commit being noted, so a note attached to a
@@ -80,7 +88,6 @@ function inferCommitSubjectMeta(commitSha: string, cwd: string): InferredSubject
 
   const issueMatch = subject.match(SUBJECT_ISSUE_PATTERN);
   const subtaskMatch = subject.match(SUBJECT_SUBTASK_PATTERN);
-  const descriptionMatch = subject.match(SUBJECT_DESCRIPTION_PATTERN);
 
   const parsedIssue = issueMatch ? Number.parseInt(issueMatch[1], 10) : Number.NaN;
   const rawSubtask = subtaskMatch?.[1] ?? null;
@@ -88,7 +95,7 @@ function inferCommitSubjectMeta(commitSha: string, cwd: string): InferredSubject
   return {
     issueId: Number.isNaN(parsedIssue) ? null : parsedIssue,
     subtaskId: rawSubtask === null ? null : `T${rawSubtask.slice(1)}`,
-    description: descriptionMatch?.[1]?.trim() ?? "",
+    description: extractSubjectDescription(subject),
     subject,
   };
 }

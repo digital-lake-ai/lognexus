@@ -39,13 +39,34 @@ export interface JourneyTimelineResult {
   prBodyDraft: string;
 }
 
-const TRAILER_PATTERN = /^\s*(Authored-by|Reviewed-by|Last-code-by|Updated-by):\s*(.+)$/gim;
+const TIMELINE_TRAILER_KEYS = [
+  "Authored-by",
+  "Planned-by",
+  "Reviewed-by",
+  "Co-authored-by",
+] as const;
 const TASK_ID_PATTERN = /\((?:#\d+|[A-Z][A-Z0-9]*-\d+)\/(T\d+(?:-[a-zA-Z0-9]+)?)\)/i;
 const SUBJECT_TASK_PATTERN = /\b(T\d+(?:-[a-zA-Z0-9]+)?)\b/;
 const TIER_PATTERN = /\[(tier-\d)\]|(?:^|\s)(tier-\d)(?:\s|$)/i;
 const FIELD_SEPARATOR = "\x1f";
 const RECORD_SEPARATOR = "\x1e";
 const NO_VALUE = "—";
+
+/** Extracts an exact recognized Git trailer key/value pair from a single line in O(N) time. */
+export function extractTrailerKeyValue(
+  line: string,
+): { key: (typeof TIMELINE_TRAILER_KEYS)[number]; value: string } | null {
+  const trimmed = line.trimStart();
+  const lower = trimmed.toLowerCase();
+  for (const key of TIMELINE_TRAILER_KEYS) {
+    const prefix = `${key.toLowerCase()}:`;
+    if (lower.startsWith(prefix)) {
+      const value = trimmed.slice(prefix.length).trim();
+      return value !== "" ? { key, value } : null;
+    }
+  }
+  return null;
+}
 
 interface RawCommit {
   sha: string;
@@ -141,11 +162,12 @@ function listCommits(base: string | null, targetDir: string): RawCommit[] {
 function readTrailer(body: string, trailer: string): string | null {
   const target = trailer.toLowerCase();
   let value: string | null = null;
+  const normalized = body.replace(/\r\n/g, "\n");
 
-  for (const match of body.matchAll(TRAILER_PATTERN)) {
-    if (match[1].toLowerCase() === target) {
-      const trimmed = match[2].trim();
-      if (trimmed !== "") value = trimmed;
+  for (const line of normalized.split("\n")) {
+    const extracted = extractTrailerKeyValue(line);
+    if (extracted && extracted.key.toLowerCase() === target) {
+      value = extracted.value;
     }
   }
 
@@ -238,12 +260,52 @@ export function buildTimelineTable(items: TimelineItem[]): string {
   return lines.join("\n");
 }
 
+function isAsciiLetter(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isAsciiDigit(code: number): boolean {
+  return code >= 48 && code <= 57;
+}
+
+/** Scans a branch name in O(N) time for an alphanumeric ticket scheme like `SLM-201`. */
+export function extractTicketFromBranch(branch: string): string | null {
+  const len = branch.length;
+  for (let i = 0; i < len; i += 1) {
+    if (!isAsciiLetter(branch.charCodeAt(i))) {
+      continue;
+    }
+    const start = i;
+    let j = i + 1;
+    while (j < len) {
+      const code = branch.charCodeAt(j);
+      if (!isAsciiLetter(code) && !isAsciiDigit(code)) {
+        break;
+      }
+      j += 1;
+    }
+    if (
+      j < len &&
+      branch.charCodeAt(j) === 45 &&
+      j + 1 < len &&
+      isAsciiDigit(branch.charCodeAt(j + 1))
+    ) {
+      let k = j + 2;
+      while (k < len && isAsciiDigit(branch.charCodeAt(k))) {
+        k += 1;
+      }
+      return branch.slice(start, k).toUpperCase();
+    }
+    // No '-' exists inside [start, j), so no suffix can match before j.
+    i = j;
+  }
+  return null;
+}
+
 function extractIssueNumber(branch: string): string | null {
   const scopedIssue = extractScopedIssueNumber(branch);
   if (scopedIssue) return `#${scopedIssue}`;
-  const alphanumericMatch = branch.match(/([A-Z][A-Z0-9]*-\d+)/i);
-  if (alphanumericMatch) return alphanumericMatch[1].toUpperCase();
-  return null;
+  return extractTicketFromBranch(branch);
 }
 
 function buildPrBodyDraft(branch: string, baseBranch: string, items: TimelineItem[]): string {

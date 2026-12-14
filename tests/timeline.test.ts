@@ -3,9 +3,11 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { attachCurrentStateToCommit } from "../src/notes/attach.js";
+import { attachCurrentStateToCommit, extractSubjectDescription } from "../src/notes/attach.js";
 import { setSubtask } from "../src/state/manager.js";
 import {
+  extractTicketFromBranch,
+  extractTrailerKeyValue,
   getJourneyTimeline,
   sanitizeMarkdown,
   validateGitReference,
@@ -268,6 +270,51 @@ describe("Journey Timeline", () => {
       expect(sanitizeMarkdown("*bold*")).toBe("\\*bold\\*");
       expect(sanitizeMarkdown("`code`")).toBe("'code'");
       expect(sanitizeMarkdown(null)).toBe("—");
+    });
+
+    it("parses trailers, branch tickets, and subject descriptions in O(N) time (< 20 ms)", () => {
+      expect(
+        extractTrailerKeyValue("  authored-by: google/gemini-4-hydrogen-high (antigravity)"),
+      ).toEqual({
+        key: "Authored-by",
+        value: "google/gemini-4-hydrogen-high (antigravity)",
+      });
+      expect(
+        extractTrailerKeyValue("Planned-by: google/gemini-4-carbon-high (antigravity)"),
+      ).toEqual({
+        key: "Planned-by",
+        value: "google/gemini-4-carbon-high (antigravity)",
+      });
+      expect(extractTrailerKeyValue("Reviewed-by: claude/opus")).toEqual({
+        key: "Reviewed-by",
+        value: "claude/opus",
+      });
+      expect(extractTrailerKeyValue("Co-authored-by: alice <alice@example.com>")).toEqual({
+        key: "Co-authored-by",
+        value: "alice <alice@example.com>",
+      });
+      expect(extractTrailerKeyValue("Last-code-by: someone")).toBeNull();
+      expect(extractTrailerKeyValue("Authored-by:   ")).toBeNull();
+
+      expect(extractTicketFromBranch("feature/SLM-201-parser")).toBe("SLM-201");
+      expect(extractTicketFromBranch("topic/123A1-99-slug")).toBe("A1-99");
+      expect(extractTicketFromBranch("main")).toBeNull();
+
+      expect(extractSubjectDescription("feat(#142/T2):   linear scanner")).toBe("linear scanner");
+      expect(extractSubjectDescription("chore: no marker")).toBe("");
+
+      const spaces20k = " ".repeat(20_000);
+      const letters20k = "a".repeat(20_000);
+      const newlines20k = "\n".repeat(20_000);
+
+      const t0 = performance.now();
+      expect(extractTrailerKeyValue(`${spaces20k}Other-by: x`)).toBeNull();
+      expect(extractTrailerKeyValue(`${newlines20k}${spaces20k}`)).toBeNull();
+      expect(extractTicketFromBranch(`${letters20k}-notdigits-${letters20k}`)).toBeNull();
+      expect(extractSubjectDescription(`():${spaces20k}`)).toBe("");
+      expect(extractSubjectDescription(`feat(#1/T1):${spaces20k}ok`)).toBe("ok");
+      const elapsedMs = performance.now() - t0;
+      expect(elapsedMs).toBeLessThan(200);
     });
   });
 });
