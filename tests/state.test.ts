@@ -657,18 +657,25 @@ describe("parseSetTaskArgs", () => {
       );
 
       // Supports --strict-disjoint, strictDisjoint in --stdin-json, defaultDisjoint, and rejects conflicts
-      expect(parseSetTaskArgs(["T5", "--strict-disjoint"]).disjoint).toBe("strict");
-      expect(parseSetTaskArgs(["T5", "--strict-disjoint=false"]).disjoint).toBe("off");
-      expect(
-        parseSetTaskArgs(["T5", "--stdin-json"], {
-          readStdinSync: () => JSON.stringify({ strictDisjoint: true }),
-        }).disjoint,
-      ).toBe("strict");
-      expect(
-        parseSetTaskArgs(["T5", "--stdin-json"], {
-          readStdinSync: () => JSON.stringify({ strictDisjoint: false }),
-        }).disjoint,
-      ).toBe("off");
+      const cliStrictTrue = parseSetTaskArgs(["T5", "--strict-disjoint"]);
+      expect(cliStrictTrue.disjoint).toBe("strict");
+      expect(cliStrictTrue.strictDisjoint).toBe(true);
+      const cliStrictFalse = parseSetTaskArgs(["T5", "--strict-disjoint=false"]);
+      expect(cliStrictFalse.disjoint).toBe("off");
+      expect(cliStrictFalse.strictDisjoint).toBe(false);
+      const stdinStrictTrue = parseSetTaskArgs(["T5", "--stdin-json"], {
+        readStdinSync: () => JSON.stringify({ strictDisjoint: true }),
+      });
+      expect(stdinStrictTrue.disjoint).toBe("strict");
+      expect(stdinStrictTrue.strictDisjoint).toBe(true);
+      const stdinStrictFalse = parseSetTaskArgs(["T5", "--stdin-json"], {
+        readStdinSync: () => JSON.stringify({ strictDisjoint: false }),
+      });
+      expect(stdinStrictFalse.disjoint).toBe("off");
+      expect(stdinStrictFalse.strictDisjoint).toBe(false);
+      const cliDisjointOnly = parseSetTaskArgs(["T5", "--disjoint", "strict"]);
+      expect(cliDisjointOnly.disjoint).toBe("strict");
+      expect("strictDisjoint" in cliDisjointOnly).toBe(false);
       expect(parseSetTaskArgs(["T5"], { defaultDisjoint: "warn" }).disjoint).toBe("warn");
       expect(() => parseSetTaskArgs(["T5", "--strict-disjoint", "--disjoint", "warn"])).toThrow(
         /Conflicting --strict-disjoint and --disjoint/,
@@ -746,6 +753,132 @@ describe("parseSetTaskArgs", () => {
       );
     } finally {
       rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
+
+  it("allows primary checkout explicit --scope in setSubtask while blocking secondary linked worktree cross-scope and LOGNEXUS_SCOPE mutations (#148)", async () => {
+    const rootDir = mkdtempSync(join(tmpdir(), "lognexus-main-scope-set-"));
+    const repoDir = join(rootDir, "repo");
+    const wtBeta = join(rootDir, "wt-beta");
+    const prevEnvScope = process.env.LOGNEXUS_SCOPE;
+    delete process.env.LOGNEXUS_SCOPE;
+
+    try {
+      mkdirSync(repoDir, { recursive: true });
+      const git = (args: string[], cwd = repoDir) =>
+        execFileSync("git", args, { cwd, stdio: "ignore", shell: false });
+
+      git(["init", "-q", "-b", "main"]);
+      git(["config", "user.name", "Test Runner"]);
+      git(["config", "user.email", "test@example.com"]);
+      git(["config", "commit.gpgsign", "false"]);
+      writeFileSync(join(repoDir, "README.md"), "# fixture\n", "utf8");
+      git(["add", "README.md"]);
+      git(["commit", "-qm", "docs: init"]);
+      git(["branch", "issue/148-primary-scope"]);
+      git(["worktree", "add", "-q", "-b", "issue/149-beta-scope", wtBeta, "main"]);
+
+      // Seed active beta scope with src/shared.ts so strict disjoint conflict can be verified from main
+      await initializeScopeState({
+        cwd: wtBeta,
+        branch: "issue/149-beta-scope",
+        baseRefOrSha: "main",
+        linkedIssueId: 149,
+      });
+      setSubtask(
+        "T1",
+        "Beta active task",
+        { allowedFiles: ["src/shared.ts"], forbiddenFiles: [], decisionBudget: "narrow" },
+        wtBeta,
+      );
+
+      // Primary checkout on main with explicit scope lazily initializes scope with linkedIssueId inferred from resolution.branch
+      const activeState = setSubtask(
+        "T1",
+        "Primary explicit task",
+        { allowedFiles: ["src/alpha.ts"], forbiddenFiles: [], decisionBudget: "narrow" },
+        repoDir,
+        {
+          scope: "issue__148-primary-scope",
+          plannedBy: "google/gemini-4-carbon-high (antigravity)",
+        },
+      );
+      expect(activeState.activeIssue?.id).toBe(148);
+      expect(activeState.currentSubtask?.id).toBe("T1");
+
+      const queuedState = setSubtask(
+        "T2",
+        "Queued from main",
+        { allowedFiles: ["tests/alpha.test.ts"], forbiddenFiles: [], decisionBudget: "none" },
+        repoDir,
+        {
+          scope: "issue__148-primary-scope",
+          queue: true,
+          plannedBy: "google/gemini-4-carbon-high (antigravity)",
+        },
+      );
+      expect(queuedState.currentSubtask?.id).toBe("T1");
+
+      const resolvedAlpha = resolveScopeSync({
+        cwd: repoDir,
+        explicitScope: "issue__148-primary-scope",
+      });
+      expect(resolvedAlpha.kind).toBe("SCOPED");
+      if (resolvedAlpha.kind !== "SCOPED") throw new Error("Expected SCOPED resolution");
+      expect(resolvedAlpha.state?.linkedIssueId).toBe(148);
+      expect(resolvedAlpha.state?.activeTask).toBe("T1");
+      expect(resolvedAlpha.state?.tasks.T2?.startedAt).toBeUndefined();
+      expect(resolvedAlpha.state?.tasks.T2?.plannedBy).toBe(
+        "google/gemini-4-carbon-high (antigravity)",
+      );
+      expect(existsSync(join(repoDir, ".lognexus", "handoff.md"))).toBe(false);
+
+      // Disjoint strict conflict enforced from primary checkout
+      expect(() =>
+        setSubtask(
+          "T3",
+          "Strict overlap from main",
+          { allowedFiles: ["src/shared.ts"], forbiddenFiles: [], decisionBudget: "narrow" },
+          repoDir,
+          {
+            scope: "issue__148-primary-scope",
+            queue: true,
+            disjoint: "strict",
+          },
+        ),
+      ).toThrow(/SCOPE_OVERLAP_CONFLICT|overlaps active scopes/);
+
+      // LOGNEXUS_SCOPE alone on main MUST still fail closed with SCOPE_UNSCOPED
+      process.env.LOGNEXUS_SCOPE = "issue__148-primary-scope";
+      expect(() => setSubtask("T9", "Env only from main", undefined, repoDir)).toThrow(
+        /SCOPE_UNSCOPED/,
+      );
+
+      // Secondary linked worktree MUST still fail closed with SCOPE_UNSCOPED (both LOGNEXUS_SCOPE and explicit --scope)
+      expect(() => setSubtask("T9", "Env from linked wt", undefined, wtBeta)).toThrow(
+        /SCOPE_UNSCOPED/,
+      );
+      delete process.env.LOGNEXUS_SCOPE;
+      expect(() =>
+        setSubtask("T9", "Explicit scope from linked wt", undefined, wtBeta, {
+          scope: "issue__148-primary-scope",
+        }),
+      ).toThrow(/SCOPE_UNSCOPED/);
+
+      const afterReject = resolveScopeSync({
+        cwd: repoDir,
+        explicitScope: "issue__148-primary-scope",
+      });
+      if (afterReject.kind === "SCOPED") {
+        expect(afterReject.state?.tasks.T9).toBeUndefined();
+      }
+    } finally {
+      if (prevEnvScope === undefined) {
+        delete process.env.LOGNEXUS_SCOPE;
+      } else {
+        process.env.LOGNEXUS_SCOPE = prevEnvScope;
+      }
+      rmSync(rootDir, { recursive: true, force: true });
     }
   });
 });

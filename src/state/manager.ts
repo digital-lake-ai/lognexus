@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { parseScopedBranch } from "../branch.js";
 import { recordTaskFinish, recordTaskStart } from "../telemetry/collector.js";
 import { SplitScopeError } from "../utils/ntfs-io.js";
 import { refreshContextHandoff } from "./handoff.js";
@@ -52,6 +53,7 @@ function resolveFailClosedScope(
     mutating: boolean;
     allowReadOnly?: boolean;
     allowUninitialized?: boolean;
+    allowPrimaryExplicitFlag?: boolean;
   },
 ): ScopedResolution {
   let resolution: ReturnType<typeof resolveScopeSync>;
@@ -88,7 +90,12 @@ function resolveFailClosedScope(
     );
   }
 
-  if (options.mutating && resolution.accessMode !== "READ_WRITE") {
+  const allowPrimaryExplicitScope =
+    options.allowPrimaryExplicitFlag === true &&
+    resolution.source === "explicit-flag" &&
+    !resolution.workspace.isLinkedWorktree;
+
+  if (options.mutating && resolution.accessMode !== "READ_WRITE" && !allowPrimaryExplicitScope) {
     throw new SplitScopeError(
       "SCOPE_UNSCOPED",
       `[SCOPE_UNSCOPED] Working directory "${targetDir}" is outside the owning worktree for scope "${resolution.scopeKey}".`,
@@ -376,6 +383,7 @@ export function setSubtask(
       scope: normalizedScope,
       mutating: true,
       allowUninitialized: true,
+      allowPrimaryExplicitFlag: true,
     });
     if (resolved.state === null) {
       const baseRef = resolveBaseCommitRef(resolved.workspace.worktreeRoot) ?? "HEAD";
@@ -384,7 +392,7 @@ export function setSubtask(
         baseRef,
         resolved.branch,
       );
-      const inferred = inferActiveIssueFromBranch(targetDir);
+      const inferredIssueId = parseScopedBranch(resolved.branch)?.issueId;
       const guardHashes = computeLocalGuardHashes(resolved.workspace.worktreeRoot);
       const now = new Date().toISOString();
       withScopeLockSync(resolved.lockFilePath, resolved.scopeKey, "init-scope", () => {
@@ -394,7 +402,7 @@ export function setSubtask(
             scopeKey: resolved.scopeKey,
             branch: resolved.branch,
             baseSha,
-            ...(inferred?.id !== undefined ? { linkedIssueId: inferred.id } : {}),
+            ...(inferredIssueId !== undefined ? { linkedIssueId: inferredIssueId } : {}),
             ...(normalizedPlannedBy ? { plannedBy: normalizedPlannedBy } : {}),
             guardHashes,
             status: "ACTIVE" as const,
@@ -1054,6 +1062,7 @@ export function parseSetTaskArgs(
       "Conflicting --strict-disjoint and --disjoint values.",
     );
   }
+  let strictDisjoint: boolean | undefined = cliStrictDisjoint;
   let disjoint: DisjointMode | undefined =
     cliStrictDisjoint === true
       ? "strict"
@@ -1410,6 +1419,9 @@ export function parseSetTaskArgs(
     if (resolvedStdinDisjoint !== undefined) {
       disjoint ??= resolvedStdinDisjoint;
     }
+    if (payload.strictDisjoint !== undefined && cliDisjoint === undefined) {
+      strictDisjoint ??= payload.strictDisjoint;
+    }
   }
   disjoint ??= defaultDisjoint;
 
@@ -1476,5 +1488,6 @@ export function parseSetTaskArgs(
     ...(queue !== undefined ? { queue } : {}),
     ...(plannedBy !== undefined ? { plannedBy } : {}),
     ...(disjoint !== undefined ? { disjoint } : {}),
+    ...(strictDisjoint !== undefined ? { strictDisjoint } : {}),
   };
 }

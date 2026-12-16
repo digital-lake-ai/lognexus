@@ -559,19 +559,17 @@ function configureNotesSyncUnlocked(
       allowNonZero: true,
     }).exitCode === 0;
   if (hasRemote) {
-    for (const name of NOTE_NAMES) {
-      const refspec = `+refs/notes/${name}:refs/notes/remotes/${safeRemote}/${name}`;
-      execGitSafe(
-        [
-          "config",
-          "--replace-all",
-          `remote.${safeRemote}.fetch`,
-          refspec,
-          `^\\+?refs/notes/${name}:`,
-        ],
-        { cwd: ws.worktreeRoot },
-      );
-    }
+    const refspec = `+refs/notes/lognexus*:refs/notes/remotes/${safeRemote}/lognexus*`;
+    execGitSafe(
+      [
+        "config",
+        "--replace-all",
+        `remote.${safeRemote}.fetch`,
+        refspec,
+        "^\\+?refs/notes/lognexus(-reviews|\\*)?:",
+      ],
+      { cwd: ws.worktreeRoot },
+    );
   }
   return normalizedCount;
 }
