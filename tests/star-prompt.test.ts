@@ -1,6 +1,4 @@
-import { execFileSync } from "node:child_process";
 import * as fsp from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { appendCanonicalNote, LOGNEXUS_NOTES_REF } from "../src/notes/ndjson-notes.js";
@@ -12,23 +10,9 @@ import {
   STAR_SNOOZE_CLEAN_CYCLES,
   STAR_SNOOZE_COOLDOWN_MS,
 } from "../src/ui/star-prompt.js";
+import { cleanupFixtureDirs, createGitFixture, makeTempDir } from "./helpers/git-fixture.js";
 
-const tempDirs: string[] = [];
-
-async function makeTempDir(prefix: string): Promise<string> {
-  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
-}
-
-function git(args: string[], cwd: string): string {
-  return execFileSync("git", args, {
-    cwd,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-    shell: false,
-  }).trim();
-}
+const { git, initRepo } = createGitFixture({ name: "Tester", email: "tester@example.com" });
 
 async function commitGovernedBranch(
   repo: string,
@@ -87,10 +71,7 @@ async function createGovernedRepo(options: {
   const root = await makeTempDir("lognexus-star-");
   const repo = path.join(root, "repo");
   await fsp.mkdir(path.join(repo, ".lognexus"), { recursive: true });
-  git(["init", "-b", "main"], repo);
-  git(["config", "user.name", "Tester"], repo);
-  git(["config", "user.email", "tester@example.com"], repo);
-  git(["config", "commit.gpgsign", "false"], repo);
+  initRepo(repo);
   await fsp.writeFile(
     path.join(repo, ".lognexus", "routing.md"),
     "routing: auto\nreview_gate: intra-fleet\n",
@@ -133,11 +114,7 @@ async function addMergedCycleBranch(repo: string, id: number) {
   return { repo, tipSha };
 }
 
-afterEach(async () => {
-  for (const dir of tempDirs.splice(0, tempDirs.length)) {
-    await fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  }
-});
+afterEach(cleanupFixtureDirs);
 
 describe("Earned Clean-Cycle GitHub Star Prompt (src/ui/star-prompt.ts)", () => {
   it("defers when cycle is dirty (mid-plan fix rework, missing note, < 2 commits, or CHANGES_REQUESTED)", async () => {

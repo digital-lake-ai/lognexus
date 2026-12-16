@@ -1,13 +1,7 @@
-import { execFileSync } from "node:child_process";
 import * as fsp from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import {
-  prepareTaskReview,
-  resolveSshKeygenBin,
-  TEST_TTY_BYPASS_SYMBOL,
-} from "../src/audit/sshsig-review.js";
+import { prepareTaskReview, TEST_TTY_BYPASS_SYMBOL } from "../src/audit/sshsig-review.js";
 import { buildPrMergeTrailersBody, executeSafePrMerge } from "../src/pr/merge.js";
 import {
   discoverSealCandidate,
@@ -17,23 +11,20 @@ import {
 } from "../src/pr/seal.js";
 import { initializeScopeState, resolveGitWorkspace } from "../src/state/split-scope.js";
 import { SplitScopeError } from "../src/utils/ntfs-io.js";
+import {
+  cleanupFixtureDirs,
+  createGitFixture,
+  getCachedEd25519Keypair,
+  makeTempDir,
+  writeRepoIdentity,
+} from "./helpers/git-fixture.js";
 
-const tempDirs: string[] = [];
-
-async function makeTempDir(prefix: string): Promise<string> {
-  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
-}
-
-function git(args: string[], cwd: string): string {
-  return execFileSync("git", args, {
-    cwd,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-    shell: false,
-  }).trim();
-}
+const { git, initRepo } = createGitFixture({
+  name: "Maintainer",
+  email: "maintainer@example.com",
+});
+const GITHUB_IDENTITY = { name: "GitHub", email: "gh@example.com" };
+const { git: ghGit } = createGitFixture(GITHUB_IDENTITY);
 
 async function setupSealFixture(opts: { withAllowedSigners?: boolean; routing?: string } = {}) {
   const root = await makeTempDir("lognexus-seal-");
@@ -41,12 +32,8 @@ async function setupSealFixture(opts: { withAllowedSigners?: boolean; routing?: 
   const mainRepo = path.join(root, "main-checkout");
   const worktreeDir = path.join(root, "feature-wt");
 
-  git(["init", "--bare", bareOrigin], root);
-  await fsp.mkdir(mainRepo, { recursive: true });
-  git(["init", "-b", "main"], mainRepo);
-  git(["config", "user.name", "Maintainer"], mainRepo);
-  git(["config", "user.email", "maintainer@example.com"], mainRepo);
-  git(["config", "commit.gpgsign", "false"], mainRepo);
+  initRepo(bareOrigin, { bare: true });
+  initRepo(mainRepo);
   git(["remote", "add", "origin", bareOrigin], mainRepo);
 
   await fsp.mkdir(path.join(mainRepo, ".lognexus"), { recursive: true });
@@ -59,12 +46,9 @@ async function setupSealFixture(opts: { withAllowedSigners?: boolean; routing?: 
   let keyPath = "";
   const signer = "maintainer@example.com";
   if (opts.withAllowedSigners) {
-    keyPath = path.join(root, "id_ed25519_seal");
-    execFileSync(resolveSshKeygenBin(), ["-q", "-t", "ed25519", "-N", "", "-f", keyPath], {
-      stdio: "ignore",
-      shell: false,
-    });
-    const pub = (await fsp.readFile(`${keyPath}.pub`, "utf8")).trim();
+    const cached = getCachedEd25519Keypair();
+    keyPath = cached.keyPath;
+    const pub = cached.publicKey;
     await fsp.writeFile(
       path.join(mainRepo, ".lognexus", "allowed_signers"),
       `${signer} namespaces="lognexus-review" ${pub}\n`,
@@ -81,11 +65,7 @@ async function setupSealFixture(opts: { withAllowedSigners?: boolean; routing?: 
   return { root, bareOrigin, mainRepo, worktreeDir, baseSha, keyPath, signer };
 }
 
-afterEach(async () => {
-  for (const dir of tempDirs.splice(0, tempDirs.length)) {
-    await fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  }
-});
+afterEach(cleanupFixtureDirs);
 
 describe("Safe PR Merge & Deterministic Seal Pipeline (src/pr/merge.ts + src/pr/seal.ts)", () => {
   it("runs standard trailer gate (100% opt-in sshsig, zero SSH keys), renders native HUD, and seals/merges via stubbed gh", async () => {
@@ -217,12 +197,11 @@ describe("Safe PR Merge & Deterministic Seal Pipeline (src/pr/merge.ts + src/pr/
         mergedBody = body;
         // Simulate GitHub --no-ff merge in a temporary clone pushing updated main to bareOrigin
         const simClone = path.join(fx.root, "sim-gh-merge");
-        git(["clone", "--branch", "main", fx.bareOrigin, simClone], fx.root);
-        git(["config", "user.name", "GitHub"], simClone);
-        git(["config", "user.email", "gh@example.com"], simClone);
-        git(["fetch", "origin", branch], simClone);
-        git(["merge", "--no-ff", "-m", "Merge PR #126", `origin/${branch}`], simClone);
-        git(["push", "origin", "main"], simClone);
+        ghGit(["clone", "--branch", "main", fx.bareOrigin, simClone], fx.root);
+        writeRepoIdentity(simClone, GITHUB_IDENTITY);
+        ghGit(["fetch", "origin", branch], simClone);
+        ghGit(["merge", "--no-ff", "-m", "Merge PR #126", `origin/${branch}`], simClone);
+        ghGit(["push", "origin", "main"], simClone);
       },
       [TEST_TTY_BYPASS_SYMBOL]: true,
       isTty: true,
@@ -321,12 +300,11 @@ describe("Safe PR Merge & Deterministic Seal Pipeline (src/pr/merge.ts + src/pr/
         // Held by worktreeDir, so --delete-branch must be omitted to protect worktree checkout
         expect(ghArgs).not.toContain("--delete-branch");
         const simClone = path.join(fx.root, "sim-gh-merge-strict");
-        git(["clone", "--branch", "main", fx.bareOrigin, simClone], fx.root);
-        git(["config", "user.name", "GitHub"], simClone);
-        git(["config", "user.email", "gh@example.com"], simClone);
-        git(["fetch", "origin", branch], simClone);
-        git(["merge", "--no-ff", "-m", "Merge PR #128", `origin/${branch}`], simClone);
-        git(["push", "origin", "main"], simClone);
+        ghGit(["clone", "--branch", "main", fx.bareOrigin, simClone], fx.root);
+        writeRepoIdentity(simClone, GITHUB_IDENTITY);
+        ghGit(["fetch", "origin", branch], simClone);
+        ghGit(["merge", "--no-ff", "-m", "Merge PR #128", `origin/${branch}`], simClone);
+        ghGit(["push", "origin", "main"], simClone);
       },
       env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
       [TEST_TTY_BYPASS_SYMBOL]: true,
@@ -679,7 +657,6 @@ describe("Safe PR Merge & Deterministic Seal Pipeline (src/pr/merge.ts + src/pr/
     const branchA = "issue/140-seal-a";
     const branchB = "issue/141-seal-b";
     const wtB = `${fx.worktreeDir}-b`;
-    tempDirs.push(wtB);
 
     git(["branch", branchA, fx.baseSha], fx.mainRepo);
     git(["worktree", "add", fx.worktreeDir, branchA], fx.mainRepo);
