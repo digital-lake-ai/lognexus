@@ -136,6 +136,8 @@ describe("initProject", () => {
     expect(content).toContain("GPT-6-Cyber");
     expect(content).toContain("DeepSeek R1 / V4-Pro");
     expect(content).toContain("DeepSeek Flash / V3 (Chat)");
+    expect(content).toContain("Grok 4.7");
+    expect(content).toContain("GLM-5.4");
     expect(content).toContain("GLM-5.3-Flash");
     expect(content).toContain("Kimi K3");
     expect(content).not.toContain("o3");
@@ -153,6 +155,10 @@ describe("initProject", () => {
     expect(tier1Line).not.toBe("");
     expect(tier2Line).not.toBe("");
     expect(tier3Line).not.toBe("");
+    expect(tier1Line).toContain("Grok 4.7");
+    expect(tier1Line).toContain("GLM-5.4");
+    expect(tier2Line).not.toContain("Grok 4.7");
+    expect(tier3Line).not.toContain("Grok 4.7");
     expect(tier1Line).not.toContain("GPT-6.1 Terra");
     expect(tier2Line).toContain("GPT-6.1 Terra");
     expect(tier3Line).not.toContain("GPT-6.1 Terra");

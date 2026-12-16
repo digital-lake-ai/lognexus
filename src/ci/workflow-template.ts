@@ -23,17 +23,26 @@ export interface BuildIsolatedAuditWorkflowOptions {
   workflowName?: string;
   baseBranch?: string;
   nodeVersion?: string;
+  /** GitHub checkout action (`<owner>/<repo>@<ref>`). Defaults to `"actions/checkout@v7"`. */
+  checkoutAction?: string;
+  /** GitHub Node.js setup action (`<owner>/<repo>@<ref>`). Defaults to `"actions/setup-node@v7"`. */
+  setupNodeAction?: string;
+  /** Emits the `test:` job before `audit-v2:` when `true`. Set `false` for standalone `audit-v2:` with no `needs:`. */
+  includeTestJob?: boolean;
   anchor: AuditorAnchorConfig;
 }
 
 const DEFAULT_WORKFLOW_NAME = "LogNexus Audit v2";
 const DEFAULT_BASE_BRANCH = "main";
 const DEFAULT_NODE_VERSION = "22";
+const DEFAULT_CHECKOUT_ACTION = "actions/checkout@v7";
+const DEFAULT_SETUP_NODE_ACTION = "actions/setup-node@v7";
 const DEFAULT_NPM_PACKAGE = "@digital-lake/lognexus";
 
 const SAFE_BRANCH_REGEX = /^[A-Za-z0-9._/][A-Za-z0-9._/-]*$/;
 const SAFE_BUNDLE_PATH_REGEX = /^[A-Za-z0-9._][A-Za-z0-9._/-]*$/;
 const SAFE_NODE_VERSION_REGEX = /^[0-9]+(?:\.[0-9]+)*$/;
+const SAFE_GITHUB_ACTION_REGEX = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+$/;
 const SAFE_NPM_PACKAGE_REGEX = /^(?:@[a-z0-9~][a-z0-9-._~]*\/)?[a-z0-9~][a-z0-9-._~]*$/;
 
 function stripControlChars(raw: string): string {
@@ -147,10 +156,35 @@ function validateSafeBranch(raw: string): string {
   }
 }
 
+function validateSafeAction(raw: string, optionName: "checkoutAction" | "setupNodeAction"): string {
+  if (
+    typeof raw !== "string" ||
+    raw !== raw.trim() ||
+    raw.startsWith("-") ||
+    raw.includes("..") ||
+    !SAFE_GITHUB_ACTION_REGEX.test(raw)
+  ) {
+    throw new SplitScopeError(
+      "INVALID_CLI_ARGS",
+      `Invalid CI ${optionName} "${String(raw)}". Expected "<owner>/<repo>@<ref>".`,
+    );
+  }
+  const [, rest = ""] = raw.split("/");
+  const [repo = "", ref = ""] = rest.split("@");
+  if (repo.startsWith("-") || ref.startsWith("-")) {
+    throw new SplitScopeError(
+      "INVALID_CLI_ARGS",
+      `Invalid CI ${optionName} "${raw}". Expected "<owner>/<repo>@<ref>".`,
+    );
+  }
+  return raw;
+}
+
 /**
- * Generates an isolated 2-job GitHub Actions workflow (`test` + `audit-v2`) with
- * zero execution of PR build scripts during audit, `--no-ff` merge enforcement, and
- * first-parent auditor deletion protection (`I22-M1`, `I22-N6`, `I22-N7`, `I22-N9`, `B-m4`).
+ * Generates an isolated GitHub Actions workflow (`test` + `audit-v2`, or standalone `audit-v2`
+ * when `includeTestJob` is `false`) with zero execution of PR build scripts during audit,
+ * `--no-ff` merge enforcement, and first-parent auditor deletion protection
+ * (`I22-M1`, `I22-N6`, `I22-N7`, `I22-N9`, `B-m4`).
  */
 export function buildIsolatedAuditWorkflowYaml(options: BuildIsolatedAuditWorkflowOptions): string {
   const validatedAnchor = validateAuditorAnchor(options.anchor);
@@ -159,9 +193,45 @@ export function buildIsolatedAuditWorkflowYaml(options: BuildIsolatedAuditWorkfl
   if (!SAFE_NODE_VERSION_REGEX.test(nodeVersion)) {
     throw new SplitScopeError("INVALID_CLI_ARGS", `Invalid Node.js version "${nodeVersion}".`);
   }
+  const checkoutAction = validateSafeAction(
+    options.checkoutAction ?? DEFAULT_CHECKOUT_ACTION,
+    "checkoutAction",
+  );
+  const setupNodeAction = validateSafeAction(
+    options.setupNodeAction ?? DEFAULT_SETUP_NODE_ACTION,
+    "setupNodeAction",
+  );
+  const includeTestJob = options.includeTestJob ?? true;
   const workflowName =
     stripControlChars(options.workflowName ?? DEFAULT_WORKFLOW_NAME).trim() ||
     DEFAULT_WORKFLOW_NAME;
+
+  const testJobLines = includeTestJob
+    ? [
+        "  test:",
+        "    runs-on: ubuntu-latest",
+        "    steps:",
+        "      - name: Checkout repository at target commit",
+        `        uses: ${checkoutAction}`,
+        "        with:",
+        `          ref: ${GHA_TARGET_REF}`,
+        "",
+        "      - name: Setup Node.js",
+        `        uses: ${setupNodeAction}`,
+        "        with:",
+        `          node-version: "${nodeVersion}"`,
+        "",
+        "      - name: Install project dependencies and run tests",
+        "        run: |",
+        "          if [ -f package-lock.json ]; then",
+        "            npm ci --no-audit --no-fund",
+        "          elif [ -f package.json ]; then",
+        "            npm install --no-audit --no-fund",
+        "          fi",
+        "          if [ -f package.json ]; then npm test; fi",
+        "",
+      ]
+    : [];
 
   const headerLines = [
     `name: ${JSON.stringify(workflowName)}`,
@@ -187,33 +257,12 @@ export function buildIsolatedAuditWorkflowYaml(options: BuildIsolatedAuditWorkfl
     "  contents: read",
     "",
     "jobs:",
-    "  test:",
-    "    runs-on: ubuntu-latest",
-    "    steps:",
-    "      - name: Checkout repository at target commit",
-    "        uses: actions/checkout@v4",
-    "        with:",
-    `          ref: ${GHA_TARGET_REF}`,
-    "",
-    "      - name: Setup Node.js",
-    "        uses: actions/setup-node@v4",
-    "        with:",
-    `          node-version: "${nodeVersion}"`,
-    "",
-    "      - name: Install project dependencies and run tests",
-    "        run: |",
-    "          if [ -f package-lock.json ]; then",
-    "            npm ci --no-audit --no-fund",
-    "          elif [ -f package.json ]; then",
-    "            npm install --no-audit --no-fund",
-    "          fi",
-    "          if [ -f package.json ]; then npm test; fi",
-    "",
+    ...testJobLines,
     "  audit-v2:",
     "    runs-on: ubuntu-latest",
     "    steps:",
     "      - name: Checkout repository with full history (no untrusted build/install)",
-    "        uses: actions/checkout@v4",
+    `        uses: ${checkoutAction}`,
     "        with:",
     `          ref: ${GHA_TARGET_REF}`,
     "          fetch-depth: 0",
@@ -223,7 +272,7 @@ export function buildIsolatedAuditWorkflowYaml(options: BuildIsolatedAuditWorkfl
     `          git fetch --no-tags origin "+refs/heads/${baseBranch}:refs/remotes/origin/${baseBranch}" "+refs/notes/lognexus*:refs/notes/lognexus*" || git fetch --no-tags origin "+refs/heads/${baseBranch}:refs/remotes/origin/${baseBranch}"`,
     "",
     "      - name: Setup Node.js",
-    "        uses: actions/setup-node@v4",
+    `        uses: ${setupNodeAction}`,
     "        with:",
     `          node-version: "${nodeVersion}"`,
     "",
