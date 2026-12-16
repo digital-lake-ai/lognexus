@@ -8,6 +8,7 @@ import { handleTaskCli } from "../src/cli-v17.js";
 import type { EnforcedReviewGateMode, ReviewGateMode } from "../src/index.js";
 import { LOGNEXUS_NOTES_REF, readCommitNotes } from "../src/notes/ndjson-notes.js";
 import { attachNote } from "../src/notes/notes.js";
+import { resolveScopeSync } from "../src/state/split-scope.js";
 
 let activeGhViewPayload: string | null = null;
 
@@ -490,6 +491,215 @@ describe("LogNexus v1.7.0 CLI surface (src/cli.ts + src/cli-v17.ts)", () => {
       expect(after.isLegacyMultiline).toBe(false);
       expect(after.records).toHaveLength(1);
     } finally {
+      process.chdir(prevCwd);
+    }
+  }, 180_000);
+
+  it("T2 (#148): supports task set --scope and state set-task --scope from primary main while keeping role guards, strictDisjoint, and linked-worktree SCOPE_UNSCOPED", async () => {
+    const root = await makeTempDir("lognexus-cli-main-scope-");
+    const repo = path.join(root, "repo");
+    const wtBeta = path.join(root, "wt-beta");
+    await fsp.mkdir(path.join(repo, ".lognexus"), { recursive: true });
+    git(["init", "-b", "main"], repo);
+    git(["config", "user.name", "Cli Tester"], repo);
+    git(["config", "user.email", "tester@example.com"], repo);
+    git(["config", "commit.gpgsign", "false"], repo);
+    await fsp.writeFile(
+      path.join(repo, ".lognexus", "routing.md"),
+      "routing: auto\nreview_gate: intra-fleet\n",
+      "utf8",
+    );
+    await fsp.writeFile(path.join(repo, "README.md"), "# Seed\n", "utf8");
+    git(["add", "-A"], repo);
+    git(["commit", "-m", "chore(#0/T0): seed base"], repo);
+    git(["branch", "issue/148-main-scope"], repo);
+    git(["worktree", "add", "-b", "issue/149-linked-beta", wtBeta, "main"], repo);
+
+    const prevCwd = process.cwd();
+    const prevRole = process.env.LOGNEXUS_ROLE;
+    const prevEnvScope = process.env.LOGNEXUS_SCOPE;
+    delete process.env.LOGNEXUS_ROLE;
+    delete process.env.LOGNEXUS_SCOPE;
+
+    const logs: string[] = [];
+    const errs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((...parts: unknown[]) => {
+      logs.push(parts.map(String).join(" "));
+    });
+    vi.spyOn(console, "error").mockImplementation((...parts: unknown[]) => {
+      errs.push(parts.map(String).join(" "));
+    });
+
+    try {
+      // Seed active beta task in linked worktree so disjoint conflict checks can run against it
+      process.chdir(wtBeta);
+      expect(
+        await main(["scope", "init", "--branch", "issue/149-linked-beta", "--linked-issue", "149"]),
+      ).toBe(0);
+      expect(
+        await main([
+          "task",
+          "set",
+          "T1",
+          "Beta active",
+          "--allowed",
+          "src/beta.ts",
+          "--budget",
+          "narrow",
+        ]),
+      ).toBe(0);
+
+      // Return to primary checkout on main
+      process.chdir(repo);
+
+      // Role guards still block builder/reviewer even when --scope is passed from main
+      process.env.LOGNEXUS_ROLE = "builder";
+      await expect(
+        handleTaskCli(["set", "T1", "Blocked", "--scope", "issue__148-main-scope"], repo),
+      ).rejects.toMatchObject({ code: "REVIEW_ROLE_FORBIDDEN" });
+      process.env.LOGNEXUS_ROLE = "reviewer";
+      await expect(
+        handleTaskCli(["set", "T1", "Blocked", "--scope", "issue__148-main-scope"], repo),
+      ).rejects.toMatchObject({ code: "REVIEW_ROLE_FORBIDDEN" });
+      delete process.env.LOGNEXUS_ROLE;
+
+      // task set --scope and --queue from main
+      logs.length = 0;
+      expect(
+        await main([
+          "task",
+          "set",
+          "T1",
+          "Primary task set",
+          "--scope",
+          "issue__148-main-scope",
+          "--allowed",
+          "src/alpha.ts",
+          "--budget",
+          "narrow",
+          "--planned-by",
+          "google/gemini-4-carbon-high (antigravity)",
+        ]),
+      ).toBe(0);
+      expect(logs.join("\n")).toContain("Active subtask set: T1");
+
+      logs.length = 0;
+      expect(
+        await main([
+          "task",
+          "set",
+          "T2",
+          "Queued task set",
+          "--scope",
+          "issue__148-main-scope",
+          "--queue",
+          "--allowed",
+          "tests/alpha.test.ts",
+          "--planned-by",
+          "google/gemini-4-carbon-high (antigravity)",
+        ]),
+      ).toBe(0);
+      expect(logs.join("\n")).toContain("Queued subtask set: T2");
+
+      // state set-task --scope --queue from main
+      expect(
+        await main([
+          "state",
+          "set-task",
+          "T3",
+          "Queued via state set-task",
+          "--scope",
+          "issue__148-main-scope",
+          "--queue",
+          "--allowed",
+          "tests/beta.test.ts",
+        ]),
+      ).toBe(0);
+
+      // --strict-disjoint and --stdin-json strictDisjoint enforce overlap conflict from main
+      errs.length = 0;
+      expect(
+        await main([
+          "task",
+          "set",
+          "T4",
+          "Overlap strict CLI",
+          "--scope",
+          "issue__148-main-scope",
+          "--queue",
+          "--allowed",
+          "src/beta.ts",
+          "--strict-disjoint",
+        ]),
+      ).toBe(1);
+      expect(errs.join("\n")).toContain("SCOPE_OVERLAP_CONFLICT");
+
+      await expect(
+        handleTaskCli(["set", "T4", "--scope", "issue__148-main-scope", "--stdin-json"], repo, {
+          readStdinSync: () =>
+            JSON.stringify({
+              title: "Overlap strict stdin",
+              allowed: ["src/beta.ts"],
+              queue: true,
+              strictDisjoint: true,
+            }),
+        }),
+      ).rejects.toMatchObject({ code: "SCOPE_OVERLAP_CONFLICT" });
+
+      const resolved = resolveScopeSync({ cwd: repo, explicitScope: "issue__148-main-scope" });
+      expect(resolved.kind).toBe("SCOPED");
+      if (resolved.kind !== "SCOPED") throw new Error("Expected SCOPED resolution");
+      expect(resolved.state?.linkedIssueId).toBe(148);
+      expect(resolved.state?.activeTask).toBe("T1");
+      expect(resolved.state?.tasks.T2?.startedAt).toBeUndefined();
+      expect(resolved.state?.tasks.T3?.allowedFiles).toEqual(["tests/beta.test.ts"]);
+      expect(resolved.state?.tasks.T4).toBeUndefined();
+      await expect(fsp.access(path.join(repo, ".lognexus", "handoff.md"))).rejects.toThrow();
+
+      // LOGNEXUS_SCOPE alone on main MUST fail with SCOPE_UNSCOPED
+      process.env.LOGNEXUS_SCOPE = "issue__148-main-scope";
+      errs.length = 0;
+      expect(await main(["task", "set", "T9", "Env on main"])).toBe(1);
+      expect(errs.join("\n")).toContain("SCOPE_UNSCOPED");
+      errs.length = 0;
+      expect(await main(["state", "set-task", "T9", "Env state on main"])).toBe(1);
+      expect(errs.join("\n")).toContain("SCOPE_UNSCOPED");
+
+      // Secondary linked worktree MUST reject both LOGNEXUS_SCOPE and explicit --scope
+      process.chdir(wtBeta);
+      errs.length = 0;
+      expect(await main(["task", "set", "T9", "Env on linked wt"])).toBe(1);
+      expect(errs.join("\n")).toContain("SCOPE_UNSCOPED");
+
+      delete process.env.LOGNEXUS_SCOPE;
+      errs.length = 0;
+      expect(
+        await main(["task", "set", "T9", "Flag on linked wt", "--scope", "issue__148-main-scope"]),
+      ).toBe(1);
+      expect(errs.join("\n")).toContain("SCOPE_UNSCOPED");
+
+      errs.length = 0;
+      expect(
+        await main([
+          "state",
+          "set-task",
+          "T9",
+          "State flag on linked wt",
+          "--scope",
+          "issue__148-main-scope",
+        ]),
+      ).toBe(1);
+      expect(errs.join("\n")).toContain("SCOPE_UNSCOPED");
+
+      const finalScope = resolveScopeSync({ cwd: repo, explicitScope: "issue__148-main-scope" });
+      if (finalScope.kind === "SCOPED") {
+        expect(finalScope.state?.tasks.T9).toBeUndefined();
+      }
+    } finally {
+      if (prevRole === undefined) delete process.env.LOGNEXUS_ROLE;
+      else process.env.LOGNEXUS_ROLE = prevRole;
+      if (prevEnvScope === undefined) delete process.env.LOGNEXUS_SCOPE;
+      else process.env.LOGNEXUS_SCOPE = prevEnvScope;
       process.chdir(prevCwd);
     }
   }, 180_000);

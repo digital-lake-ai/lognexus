@@ -9,6 +9,7 @@ import {
   appendCanonicalNote,
   assertReviewsNotRewritable,
   canonicalizeJson,
+  configureNotesSync,
   globPatternToCaseInsensitiveRegex,
   LOGNEXUS_NOTES_REF,
   parseNoteRecords,
@@ -466,4 +467,108 @@ describe("Canonical NDJSON codec and dual reader (src/notes/ndjson-notes.ts)", (
     ).not.toThrow();
     expect(performance.now() - guardStartMs).toBeLessThan(500);
   });
+
+  it("T2 (#148): migrates legacy remote fetch refspecs to wildcard +refs/notes/lognexus* idempotently and fetches both note refs", async () => {
+    const bareRemote = await fsp.mkdtemp(path.join(os.tmpdir(), "lognexus-wildcard-remote-"));
+    tempDirs.push(bareRemote);
+    execFileSync("git", ["init", "--bare", bareRemote], { stdio: "ignore", shell: false });
+
+    const repo = await makeTempGitRepo("lognexus-wildcard-cfg-");
+    execFileSync("git", ["remote", "add", "origin", bareRemote], {
+      cwd: repo,
+      stdio: "ignore",
+      shell: false,
+    });
+    execFileSync("git", ["push", "-u", "origin", "main"], {
+      cwd: repo,
+      stdio: "ignore",
+      shell: false,
+    });
+
+    // Seed legacy exact refspecs (plus a non-'+' variant and unrelated refspecs) in .git/config
+    for (const refspec of [
+      "+refs/notes/lognexus:refs/notes/remotes/origin/lognexus",
+      "+refs/notes/lognexus-reviews:refs/notes/remotes/origin/lognexus-reviews",
+      "refs/notes/lognexus:refs/notes/remotes/origin/lognexus",
+      "+refs/notes/other:refs/notes/remotes/origin/other",
+    ]) {
+      execFileSync("git", ["config", "--add", "remote.origin.fetch", refspec], {
+        cwd: repo,
+        stdio: "ignore",
+        shell: false,
+      });
+    }
+
+    configureNotesSync(repo, "origin");
+
+    const getFetchSpecs = () =>
+      execFileSync("git", ["config", "--get-all", "remote.origin.fetch"], {
+        cwd: repo,
+        encoding: "utf8",
+        shell: false,
+      })
+        .trim()
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+
+    const firstPass = getFetchSpecs();
+    expect(firstPass).toContain("+refs/heads/*:refs/remotes/origin/*");
+    expect(firstPass).toContain("+refs/notes/other:refs/notes/remotes/origin/other");
+    expect(firstPass.filter((s) => s.includes("refs/notes/lognexus"))).toEqual([
+      "+refs/notes/lognexus*:refs/notes/remotes/origin/lognexus*",
+    ]);
+    expect(
+      execFileSync("git", ["config", "--get", "notes.lognexus.mergeStrategy"], {
+        cwd: repo,
+        encoding: "utf8",
+        shell: false,
+      }).trim(),
+    ).toBe("cat_sort_uniq");
+    expect(
+      execFileSync("git", ["config", "--get", "notes.lognexus-reviews.mergeStrategy"], {
+        cwd: repo,
+        encoding: "utf8",
+        shell: false,
+      }).trim(),
+    ).toBe("cat_sort_uniq");
+
+    // Re-running configureNotesSync stays idempotent with zero duplicate wildcard entries
+    configureNotesSync(repo, "origin");
+    const secondPass = getFetchSpecs();
+    expect(secondPass).toEqual(firstPass);
+
+    // Real git fetch using the wildcard refspec pulls both lognexus and lognexus-reviews notes
+    await appendCanonicalNote(
+      repo,
+      "HEAD",
+      { issue: { id: 148 }, subtask: { id: "T1" } },
+      LOGNEXUS_NOTES_REF,
+    );
+    await appendCanonicalNote(repo, "HEAD", { task: "T1", verdict: "APPROVED" }, REVIEWS_NOTES_REF);
+    execFileSync("git", ["push", "origin", LOGNEXUS_NOTES_REF, REVIEWS_NOTES_REF], {
+      cwd: repo,
+      stdio: "ignore",
+      shell: false,
+    });
+
+    const clone = await fsp.mkdtemp(path.join(os.tmpdir(), "lognexus-wildcard-clone-"));
+    tempDirs.push(clone);
+    execFileSync("git", ["clone", bareRemote, clone], { stdio: "ignore", shell: false });
+    configureNotesSync(clone, "origin");
+    execFileSync("git", ["fetch", "origin"], { cwd: clone, stdio: "ignore", shell: false });
+
+    const fetchedRefs = execFileSync(
+      "git",
+      ["for-each-ref", "--format=%(refname)", "refs/notes/remotes/origin/"],
+      { cwd: clone, encoding: "utf8", shell: false },
+    )
+      .trim()
+      .split(/\r?\n/)
+      .sort();
+    expect(fetchedRefs).toEqual([
+      "refs/notes/remotes/origin/lognexus",
+      "refs/notes/remotes/origin/lognexus-reviews",
+    ]);
+  }, 120_000);
 });
