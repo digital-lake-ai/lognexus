@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.8.1] - 2026-12-16
+
+### Fixed
+- **Wildcard Notes Fetch Refspec (`src/notes/ndjson-notes.ts`, `#148`):** Updated `configureNotesSync` / `configureNotesSyncUnlocked` to write `+refs/notes/lognexus*:refs/notes/remotes/<remote>/lognexus*` using POSIX ERE replacement (`^\+?refs/notes/lognexus(-reviews|\*)?:`), collapsing legacy two-line `remote.<remote>.fetch` entries and preventing `git fetch` exit `128` when `refs/notes/lognexus-reviews` does not exist yet on remote.
+- **Primary-Checkout `task set --scope` Delegation (`src/state/manager.ts`, `#148`):** Enabled `lognexus task set --scope <key>` and `state set-task --scope <key>` from the primary checkout (`!isLinkedWorktree` with `resolution.source === "explicit-flag"`), preserving role guards, `--disjoint` enforcement, and `linkedIssueId` inference from `resolution.branch` while keeping cross-worktree `LOGNEXUS_SCOPE` hijack attempts blocked (`SCOPE_UNSCOPED`). Also populated `ParsedSetTaskArgs.strictDisjoint` in `parseSetTaskArgs`.
+- **Win32 Pipe & GPG Signing Isolation (`src/git/git-safe.ts`, `src/git/safe.ts`, `#149`):** Added `windowsHide: true` to `execFileSync` subprocess calls and `GitExecOptions.allowGpgSign` (default `false`) prepending `-c commit.gpgsign=false -c tag.gpgSign=false` in `buildHermeticGitArgs` to prevent host `gpg-agent` processes from holding open Win32 `stdout` pipes under `stdio: "pipe"`.
+- **Vitest 5 NTFS & SSH Fixture Harness (`vitest.config.ts`, `tests/helpers/git-fixture.ts`, `#149`):** Added `maxWorkers: process.platform === "win32" ? 2 : undefined`, hermetic `spawnSync` Git execution with worker-scoped `GIT_CONFIG_GLOBAL` isolation, Win32 timeout tree cleanup (`taskkill /T /F`), per-worker cached `ed25519` keypairs, `LOGNEXUS_TEST_TMPDIR`, and retry-hardened temp-dir removal.
+
+### Added
+- **Node 24 Action Defaults & `includeTestJob` (`src/ci/workflow-template.ts`, `#150`):** Added `checkoutAction` (default `"actions/checkout@v7"`), `setupNodeAction` (default `"actions/setup-node@v7"`), strict action validation against YAML injection, and `includeTestJob?: boolean` (default `true`; omits `test:` and `needs:` when `false`) to `BuildIsolatedAuditWorkflowOptions`.
+
+### Changed
+- **ModelCanon Doc Parity & Cohort Telemetry Refresh (`src/scaffold.ts`, `README.md`, `site/`, `docs/TELEMETRY_PRIVACY.md`):** Added `Grok 4.7` to `DEFAULT_ROUTING_TEMPLATE`, refreshed remaining `GPT-6.3 Astra` / `GLM-5.4` references in `README.md`, updated Zero-PII cohort telemetry (`651` commits across `7` projects, `68.5%` weighted savings), and synchronized all `7` version surfaces to `1.8.1`.
+
+---
+
 ## [1.8.0] - 2026-12-14
 
 ### Added
@@ -676,6 +692,7 @@ Official General Availability (GA) release of **LogNexus** — the universal, Gi
   - Strict linting and formatting via Biome.
   - Automated CI workflow on GitHub Actions.
 
+[1.8.1]: https://github.com/digital-lake-ai/lognexus/compare/v1.8.0...v1.8.1
 [1.8.0]: https://github.com/digital-lake-ai/lognexus/compare/v1.7.3...v1.8.0
 [1.7.3]: https://github.com/digital-lake-ai/lognexus/compare/v1.7.2...v1.7.3
 [1.7.2]: https://github.com/digital-lake-ai/lognexus/compare/v1.7.1...v1.7.2
