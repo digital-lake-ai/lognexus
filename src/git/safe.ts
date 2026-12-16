@@ -44,6 +44,7 @@ export function detectBaseBranch(targetDir: string): string {
         cwd: targetDir,
         stdio: ["pipe", "pipe", "pipe"],
         shell: false,
+        windowsHide: true,
       });
       return candidate;
     } catch {
@@ -115,12 +116,14 @@ export function fetchNpmPackagePolicy(
             encoding: "utf8",
             stdio: ["ignore", "pipe", "ignore"],
             shell: false,
+            windowsHide: true,
             timeout: timeoutMs,
           })
         : execFileSync("npm", args, {
             encoding: "utf8",
             stdio: ["ignore", "pipe", "ignore"],
             shell: false,
+            windowsHide: true,
             timeout: timeoutMs,
           });
 
@@ -184,7 +187,13 @@ export function verifyCommitish(ref: string, cwd: string): string {
     const resolved = execFileSync(
       "git",
       ["rev-parse", "--verify", "--quiet", `${safeRef}^{commit}`],
-      { cwd, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], shell: false },
+      {
+        cwd,
+        encoding: "utf8",
+        stdio: ["pipe", "pipe", "pipe"],
+        shell: false,
+        windowsHide: true,
+      },
     ).trim();
 
     if (resolved === "") {

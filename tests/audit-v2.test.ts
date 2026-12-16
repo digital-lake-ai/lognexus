@@ -1,7 +1,5 @@
-import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -12,49 +10,34 @@ import {
 } from "../src/audit/audit-v2.js";
 import {
   prepareTaskReview,
-  resolveSshKeygenBin,
   signTaskReview,
   TEST_TTY_BYPASS_SYMBOL,
 } from "../src/audit/sshsig-review.js";
 import { appendCanonicalNote, LOGNEXUS_NOTES_REF } from "../src/notes/ndjson-notes.js";
 import { initializeScopeState, mutateScopeState } from "../src/state/split-scope.js";
+import {
+  cleanupFixtureDirs,
+  createGitFixture,
+  getCachedEd25519Keypair,
+  makeTempDir,
+} from "./helpers/git-fixture.js";
 
-const tempDirs: string[] = [];
-
-async function makeTempDir(prefix: string): Promise<string> {
-  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
-}
-
-function git(args: string[], cwd: string): string {
-  return execFileSync("git", args, {
-    cwd,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-    shell: false,
-  }).trim();
-}
+const { git, initRepo } = createGitFixture({ name: "Test Runner", email: "test@example.com" });
+const seedFixture = createGitFixture({ name: "Test", email: "test@example.com" });
 
 async function createAuditV2Repo(opts: { withSigners?: boolean; policyJson?: unknown } = {}) {
   const root = await makeTempDir("lognexus-av2-");
   const repoDir = path.join(root, "repo");
   await fsp.mkdir(path.join(repoDir, ".lognexus"), { recursive: true });
 
-  git(["init", "-b", "main"], repoDir);
-  git(["config", "user.name", "Test Runner"], repoDir);
-  git(["config", "user.email", "test@example.com"], repoDir);
-  git(["config", "commit.gpgsign", "false"], repoDir);
+  initRepo(repoDir);
 
   let keyPath = "";
   const signer = "reviewer@digital-lake.local";
   if (opts.withSigners !== false) {
-    keyPath = path.join(root, "reviewer_ed25519");
-    execFileSync(resolveSshKeygenBin(), ["-q", "-t", "ed25519", "-N", "", "-f", keyPath], {
-      stdio: "ignore",
-      shell: false,
-    });
-    const pub = (await fsp.readFile(`${keyPath}.pub`, "utf8")).trim();
+    const cached = getCachedEd25519Keypair();
+    keyPath = cached.keyPath;
+    const pub = cached.publicKey;
     await fsp.writeFile(
       path.join(repoDir, ".lognexus", "allowed_signers"),
       `${signer} namespaces="lognexus-review" ${pub}\n`,
@@ -81,11 +64,7 @@ async function createAuditV2Repo(opts: { withSigners?: boolean; policyJson?: unk
   return { root, repoDir, baseSha, keyPath, signer };
 }
 
-afterEach(async () => {
-  for (const dir of tempDirs.splice(0, tempDirs.length)) {
-    await fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  }
-});
+afterEach(cleanupFixtureDirs);
 
 describe("Audit V2 Invariant Engine (src/audit/audit-v2.ts)", () => {
   it("keeps sshsig 100% opt-in in standard repos and enforces INV-6 when allowed_signers@base or --require-sshsig is active", async () => {
@@ -498,11 +477,8 @@ describe("Audit V2 Invariant Engine (src/audit/audit-v2.ts)", () => {
     expect(helperElapsedMs).toBeLessThan(100);
 
     const repoDir = await makeTempDir("lognexus-audit-v2-refs-");
-    git(["init", "-b", "main"], repoDir);
-    git(["config", "user.name", "Test"], repoDir);
-    git(["config", "user.email", "test@example.com"], repoDir);
-    git(["config", "commit.gpgsign", "false"], repoDir);
-    git(["commit", "--allow-empty", "-m", "chore: seed"], repoDir);
+    seedFixture.initRepo(repoDir);
+    seedFixture.git(["commit", "--allow-empty", "-m", "chore: seed"], repoDir);
     const seedSha = git(["rev-parse", "HEAD"], repoDir);
 
     git(["update-ref", "refs/checkpoints-evil/cp0", seedSha], repoDir);

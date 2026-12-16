@@ -4,7 +4,14 @@ import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { execGitSafe, getSafeNullHooksPath, resolveGitWorkspace } from "../src/git/git-safe.js";
+import {
+  buildHermeticGitArgs,
+  execGitBatchCatFile,
+  execGitSafe,
+  getSafeNullHooksPath,
+  resolveGitWorkspace,
+} from "../src/git/git-safe.js";
+import { detectBaseBranch, verifyCommitish } from "../src/git/safe.js";
 import {
   atomicWriteJson,
   atomicWriteText,
@@ -18,34 +25,18 @@ import {
   sleep,
   withScopeLock,
 } from "../src/utils/ntfs-io.js";
+import { cleanupFixtureDirs, createGitFixture, makeTempDir } from "./helpers/git-fixture.js";
 
-const tempDirs: string[] = [];
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return { ...actual, execFileSync: vi.fn(actual.execFileSync) };
+});
 
-async function makeTempDir(prefix: string): Promise<string> {
-  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
-}
-
-function initTempGitRepo(dir: string): void {
-  execFileSync("git", ["init", "-b", "main"], { cwd: dir, stdio: "ignore", shell: false });
-  execFileSync("git", ["config", "user.name", "Test Bot"], {
-    cwd: dir,
-    stdio: "ignore",
-    shell: false,
-  });
-  execFileSync("git", ["config", "user.email", "test@example.com"], {
-    cwd: dir,
-    stdio: "ignore",
-    shell: false,
-  });
-}
+const { git, initRepo: initTempGitRepo } = createGitFixture();
 
 afterEach(async () => {
   vi.restoreAllMocks();
-  for (const dir of tempDirs.splice(0, tempDirs.length)) {
-    await fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  }
+  await cleanupFixtureDirs();
 });
 
 describe("Resilient NTFS atomic I/O and mutex locking (src/utils/ntfs-io.ts)", () => {
@@ -213,7 +204,7 @@ describe("Hermetic Git execution and worktree path resolution (src/git/git-safe.
     initTempGitRepo(repo);
 
     await fsp.writeFile(path.join(repo, "README.md"), "# Init\n", "utf8");
-    execFileSync("git", ["add", "README.md"], { cwd: repo, stdio: "ignore", shell: false });
+    git(["add", "README.md"], repo);
 
     const preCommitHook = path.join(repo, ".git", "hooks", "pre-commit");
     await fsp.writeFile(preCommitHook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
@@ -275,5 +266,85 @@ describe("Hermetic Git execution and worktree path resolution (src/git/git-safe.
 
     const ws = resolveGitWorkspace(sha256Repo);
     expect(ws.headSha).toMatch(/^[0-9a-f]{64}$/);
+  });
+});
+
+describe("Win32 console isolation and signing neutralisation (#149)", () => {
+  function gitCallOptions(): Array<Record<string, unknown>> {
+    return vi
+      .mocked(execFileSync)
+      .mock.calls.filter(([file]) => file === "git")
+      .map(([, , opts]) => (opts ?? {}) as Record<string, unknown>);
+  }
+
+  it("prepends commit/tag signing overrides by default and omits them with allowGpgSign", () => {
+    const hermetic = buildHermeticGitArgs(["status"]);
+    expect(hermetic.slice(-5)).toEqual([
+      "-c",
+      "commit.gpgsign=false",
+      "-c",
+      "tag.gpgSign=false",
+      "status",
+    ]);
+    expect(buildHermeticGitArgs(["status"], { allowGpgSign: false })).toEqual(hermetic);
+
+    const signing = buildHermeticGitArgs(["status"], { allowGpgSign: true });
+    expect(signing).not.toContain("commit.gpgsign=false");
+    expect(signing).not.toContain("tag.gpgSign=false");
+    expect(signing.at(-1)).toBe("status");
+    expect(signing[0]).toBe("--no-optional-locks");
+  });
+
+  it("commits hermetically despite a repo-level commit.gpgsign=true with a broken signer", async () => {
+    const repo = await makeTempDir("lognexus-gpg-off-");
+    initTempGitRepo(repo);
+    execGitSafe(["config", "commit.gpgsign", "true"], { cwd: repo });
+    execGitSafe(["config", "tag.gpgSign", "true"], { cwd: repo });
+    execGitSafe(["config", "gpg.program", path.join(repo, "missing-gpg-binary")], { cwd: repo });
+    await fsp.writeFile(path.join(repo, "a.txt"), "a\n", "utf8");
+    execGitSafe(["add", "a.txt"], { cwd: repo });
+
+    const signed = execGitSafe(["commit", "-m", "feat: must try to sign"], {
+      cwd: repo,
+      allowNonZero: true,
+      allowGpgSign: true,
+    });
+    expect(signed.exitCode).not.toBe(0);
+
+    const hermetic = execGitSafe(["commit", "-m", "feat: hermetic unsigned"], { cwd: repo });
+    expect(hermetic.exitCode).toBe(0);
+    expect(execGitSafe(["tag", "-a", "v0.0.1", "-m", "unsigned tag"], { cwd: repo }).exitCode).toBe(
+      0,
+    );
+    const raw = execGitSafe(["cat-file", "commit", "HEAD"], { cwd: repo }).stdout;
+    expect(raw).not.toMatch(/^gpgsig/m);
+  });
+
+  it("spawns every git-safe and safe.ts child with windowsHide: true", async () => {
+    const repo = await makeTempDir("lognexus-winhide-");
+    initTempGitRepo(repo);
+    await fsp.writeFile(path.join(repo, "b.txt"), "b\n", "utf8");
+    execGitSafe(["add", "b.txt"], { cwd: repo });
+    execGitSafe(["commit", "-m", "feat: base"], { cwd: repo });
+    const head = execGitSafe(["rev-parse", "HEAD"], { cwd: repo }).stdout;
+
+    vi.mocked(execFileSync).mockClear();
+    execGitSafe(["status", "--porcelain"], { cwd: repo });
+    execGitBatchCatFile([head], { cwd: repo });
+    expect(detectBaseBranch(repo)).toBe("main");
+    expect(verifyCommitish("main", repo)).toBe(head);
+
+    const calls = gitCallOptions();
+    expect(calls.length).toBeGreaterThanOrEqual(4);
+    for (const opts of calls) {
+      expect(opts.windowsHide).toBe(true);
+      expect(opts.shell).toBe(false);
+    }
+  });
+
+  it("caps Vitest workers at 2 on win32 only", async () => {
+    const { default: config } = await import("../vitest.config.js");
+    const maxWorkers = (config as { test?: { maxWorkers?: unknown } }).test?.maxWorkers;
+    expect(maxWorkers).toBe(process.platform === "win32" ? 2 : undefined);
   });
 });

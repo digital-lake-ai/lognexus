@@ -8,6 +8,12 @@ export interface GitExecOptions {
   cwd?: string;
   allowNonZero?: boolean;
   trimOutput?: boolean;
+  /**
+   * Opt in to the user's commit/tag GPG/SSH signing configuration. Defaults to `false`,
+   * which forces `commit.gpgsign=false` and `tag.gpgSign=false` so a hermetic call can
+   * never block on a pinentry/agent prompt or spawn a signing helper window.
+   */
+  allowGpgSign?: boolean;
 }
 
 export interface GitWorkspacePaths {
@@ -68,7 +74,14 @@ export function getSafeNullHooksPath(): string {
   return emptyHooksDir;
 }
 
-function buildHermeticGitArgs(args: string[]): string[] {
+/** @internal Exported for unit tests; builds the hermetic `-c` prefix for a Git invocation. */
+export function buildHermeticGitArgs(
+  args: string[],
+  options?: Pick<GitExecOptions, "allowGpgSign">,
+): string[] {
+  const signingOverrides = options?.allowGpgSign
+    ? []
+    : ["-c", "commit.gpgsign=false", "-c", "tag.gpgSign=false"];
   return [
     "--no-optional-locks",
     "-c",
@@ -79,6 +92,7 @@ function buildHermeticGitArgs(args: string[]): string[] {
     "gc.auto=0",
     "-c",
     "maintenance.auto=false",
+    ...signingOverrides,
     ...args,
   ];
 }
@@ -100,7 +114,7 @@ export function execGitSafe(
   options: GitExecOptions = {},
 ): { exitCode: number; stdout: string; stderr: string } {
   const cwd = options.cwd ?? process.cwd();
-  const fullArgs = buildHermeticGitArgs(args);
+  const fullArgs = buildHermeticGitArgs(args, options);
   const safeEnv = buildHermeticGitEnv();
 
   try {
@@ -110,6 +124,7 @@ export function execGitSafe(
       stdio: ["ignore", "pipe", "pipe"],
       encoding: "utf8",
       shell: false,
+      windowsHide: true,
       maxBuffer: 16 * 1024 * 1024,
     });
     return {
@@ -205,7 +220,7 @@ export function execGitBatchCatFile(
   const uniqueIds = Array.from(requestedByLower.values());
 
   const cwd = options.cwd ?? process.cwd();
-  const fullArgs = buildHermeticGitArgs(["cat-file", "--batch"]);
+  const fullArgs = buildHermeticGitArgs(["cat-file", "--batch"], options);
   const safeEnv = buildHermeticGitEnv();
   const stdinBuffer = Buffer.from(`${uniqueIds.join("\n")}\n`, "utf8");
 
@@ -217,6 +232,7 @@ export function execGitBatchCatFile(
       input: stdinBuffer,
       stdio: ["pipe", "pipe", "pipe"],
       shell: false,
+      windowsHide: true,
       maxBuffer: 64 * 1024 * 1024,
     });
   } catch (err: unknown) {
