@@ -25,39 +25,18 @@ import {
   sleep,
   withScopeLock,
 } from "../src/utils/ntfs-io.js";
+import { cleanupFixtureDirs, createGitFixture, makeTempDir } from "./helpers/git-fixture.js";
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   return { ...actual, execFileSync: vi.fn(actual.execFileSync) };
 });
 
-const tempDirs: string[] = [];
-
-async function makeTempDir(prefix: string): Promise<string> {
-  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
-}
-
-function initTempGitRepo(dir: string): void {
-  execFileSync("git", ["init", "-b", "main"], { cwd: dir, stdio: "ignore", shell: false });
-  execFileSync("git", ["config", "user.name", "Test Bot"], {
-    cwd: dir,
-    stdio: "ignore",
-    shell: false,
-  });
-  execFileSync("git", ["config", "user.email", "test@example.com"], {
-    cwd: dir,
-    stdio: "ignore",
-    shell: false,
-  });
-}
+const { git, initRepo: initTempGitRepo } = createGitFixture();
 
 afterEach(async () => {
   vi.restoreAllMocks();
-  for (const dir of tempDirs.splice(0, tempDirs.length)) {
-    await fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  }
+  await cleanupFixtureDirs();
 });
 
 describe("Resilient NTFS atomic I/O and mutex locking (src/utils/ntfs-io.ts)", () => {
@@ -225,7 +204,7 @@ describe("Hermetic Git execution and worktree path resolution (src/git/git-safe.
     initTempGitRepo(repo);
 
     await fsp.writeFile(path.join(repo, "README.md"), "# Init\n", "utf8");
-    execFileSync("git", ["add", "README.md"], { cwd: repo, stdio: "ignore", shell: false });
+    git(["add", "README.md"], repo);
 
     const preCommitHook = path.join(repo, ".git", "hooks", "pre-commit");
     await fsp.writeFile(preCommitHook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });

@@ -1,7 +1,5 @@
-import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -12,7 +10,6 @@ import {
   readRangeCommits,
   resolveEnforcedGateFromRef,
   resolveLatestPendingReview,
-  resolveSshKeygenBin,
   signTaskReview,
   TEST_TTY_BYPASS_SYMBOL,
   verifyAttestationSignature,
@@ -31,36 +28,22 @@ import {
   resolveScope,
 } from "../src/state/split-scope.js";
 import { SplitScopeError } from "../src/utils/ntfs-io.js";
+import {
+  cleanupFixtureDirs,
+  createGitFixture,
+  getCachedEd25519Keypair,
+  makeTempDir,
+} from "./helpers/git-fixture.js";
 
-const tempDirs: string[] = [];
+const { git, initRepo } = createGitFixture({ name: "Test Bot", email: "test@example.com" });
 
-async function makeTempDir(prefix: string): Promise<string> {
-  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
-}
-
-function git(args: string[], cwd: string): string {
-  return execFileSync("git", args, {
-    cwd,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-    shell: false,
-  }).trim();
-}
-
-async function generateEd25519Keypair(
-  dir: string,
+/** Cached per-worker keypair (`slot` 1 is a distinct foreign signer) as an allowed_signers line. */
+function cachedKeypair(
+  slot: number,
   principal = "reviewer@example.com",
-): Promise<{ keyPath: string; allowedSignersContent: string }> {
-  const keyPath = path.join(dir, "id_ed25519_test");
-  const sshKeygen = resolveSshKeygenBin();
-  execFileSync(sshKeygen, ["-t", "ed25519", "-N", "", "-q", "-f", keyPath], {
-    stdio: "ignore",
-    shell: false,
-  });
-  const pubKey = (await fsp.readFile(`${keyPath}.pub`, "utf8")).trim();
-  return { keyPath, allowedSignersContent: `${principal} ${pubKey}\n` };
+): { keyPath: string; allowedSignersContent: string } {
+  const { keyPath, publicKey } = getCachedEd25519Keypair(slot);
+  return { keyPath, allowedSignersContent: `${principal} ${publicKey}\n` };
 }
 
 async function setupReviewFixtureRepo(): Promise<{
@@ -70,20 +53,13 @@ async function setupReviewFixtureRepo(): Promise<{
   baseSha: string;
 }> {
   const repo = await makeTempDir("lognexus-sshsig-repo-");
-  const keysDir = await makeTempDir("lognexus-sshsig-keys-");
-  const { keyPath, allowedSignersContent } = await generateEd25519Keypair(
-    keysDir,
-    "reviewer@example.com",
-  );
-  const { allowedSignersContent: otherKeyAllowedSigners } = await generateEd25519Keypair(
-    await makeTempDir("lognexus-sshsig-otherkey-"),
+  const { keyPath, allowedSignersContent } = cachedKeypair(0, "reviewer@example.com");
+  const { allowedSignersContent: otherKeyAllowedSigners } = cachedKeypair(
+    1,
     "reviewer@example.com",
   );
 
-  git(["init", "-b", "main"], repo);
-  git(["config", "user.name", "Test Bot"], repo);
-  git(["config", "user.email", "test@example.com"], repo);
-  git(["config", "commit.gpgsign", "false"], repo);
+  initRepo(repo);
 
   await fsp.mkdir(path.join(repo, ".lognexus"), { recursive: true });
   await fsp.writeFile(
@@ -127,11 +103,7 @@ async function setupReviewFixtureRepo(): Promise<{
   return { repo, keyPath, otherKeyAllowedSigners, baseSha };
 }
 
-afterEach(async () => {
-  for (const dir of tempDirs.splice(0, tempDirs.length)) {
-    await fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  }
-});
+afterEach(cleanupFixtureDirs);
 
 describe("Opt-In sshsig Review Attestation Engine (src/audit/sshsig-review.ts)", () => {
   it("resolves routing policy from base ref, classifies pairings, and enforces builder/gate blocks", async () => {
