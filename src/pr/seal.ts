@@ -25,14 +25,22 @@ import { execGitSafe, type GitWorkspacePaths, resolveGitWorkspace } from "../git
 import { rejectNotesReference } from "../git/safe.js";
 import { LOGNEXUS_NOTES_REF, REVIEWS_NOTES_REF, syncNotes } from "../notes/ndjson-notes.js";
 import {
+  collectActiveScopeBranches,
   compareTaskIdsNatural,
+  type GitWorktreeEntry,
   gcOrphanScopes,
+  hasZeroCommitsAheadOfBase,
   isInvalidPlaceholderIdentity,
+  isResidualBranchName,
   isScopeMergedIntoBase,
+  listGitWorktrees,
   listLocalBranchTips,
   listMergedLocalBranches,
+  listRemoteTrackingBranches,
   parseScopeIdentifier,
+  pruneGitWorktrees,
   resolveBaseCommitRef,
+  resolveResidualBranchPrefixes,
   scopeKeyToBranch,
 } from "../state/split-scope.js";
 import type { ScopeStateV2 } from "../state/upstream-adapter.js";
@@ -49,7 +57,6 @@ import {
 export { formatSealDryRunHud } from "../ui/banner.js";
 
 const SIGNER_PRINCIPAL_REGEX = /^[^\s,"'<>]+$/;
-const SAFE_BRANCH_PREFIX_REGEX = /^[a-z][a-z0-9-]{0,31}$/;
 
 function quoteShellArg(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
@@ -215,15 +222,6 @@ interface TipReviewInspection {
   conflictingReviewers: boolean;
 }
 
-interface GitWorktreeEntry {
-  worktreePath: string;
-  headSha: string | null;
-  branch: string | null;
-  detached: boolean;
-  bare: boolean;
-  prunable: boolean;
-}
-
 function normalizeFsPath(p: string): string {
   let resolved: string;
   try {
@@ -234,75 +232,12 @@ function normalizeFsPath(p: string): string {
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
-function resolveAllowedScopePrefixes(extraPrefixes?: readonly string[]): string[] {
-  const prefixes = new Set<string>(["issue", "security"]);
-  for (const raw of extraPrefixes ?? []) {
-    const clean = raw.trim().toLowerCase();
-    if (SAFE_BRANCH_PREFIX_REGEX.test(clean)) {
-      prefixes.add(clean);
-    }
-  }
-  return Array.from(prefixes);
-}
-
 function isSupportedScopeDir(dirName: string, extraPrefixes?: readonly string[]): string | null {
   try {
     return parseScopeIdentifier(dirName, extraPrefixes).branch;
   } catch {
     return null;
   }
-}
-
-function isResidualBranchName(branch: string, allowedPrefixes: readonly string[]): boolean {
-  if (/^lognexus\/[0-9a-f]{8}$/.test(branch)) return true;
-  const slashIdx = branch.indexOf("/");
-  if (slashIdx <= 0) return false;
-  return allowedPrefixes.includes(branch.slice(0, slashIdx).toLowerCase());
-}
-
-function listGitWorktrees(ws: GitWorkspacePaths): GitWorktreeEntry[] {
-  const res = execGitSafe(["worktree", "list", "--porcelain"], {
-    cwd: ws.worktreeRoot,
-    allowNonZero: true,
-  });
-  if (res.exitCode !== 0 || !res.stdout) return [];
-
-  const entries: GitWorktreeEntry[] = [];
-  let current: GitWorktreeEntry | null = null;
-  const flush = () => {
-    if (current) {
-      entries.push(current);
-      current = null;
-    }
-  };
-
-  for (const rawLine of res.stdout.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (line === "") {
-      flush();
-      continue;
-    }
-    if (line.startsWith("worktree ")) {
-      flush();
-      current = {
-        worktreePath: line.slice("worktree ".length).trim(),
-        headSha: null,
-        branch: null,
-        detached: false,
-        bare: false,
-        prunable: false,
-      };
-    } else if (current) {
-      if (line.startsWith("HEAD ")) current.headSha = line.slice("HEAD ".length).trim();
-      else if (line.startsWith("branch refs/heads/")) {
-        current.branch = line.slice("branch refs/heads/".length).trim();
-      } else if (line === "detached") current.detached = true;
-      else if (line === "bare") current.bare = true;
-      else if (line === "prunable" || line.startsWith("prunable ")) current.prunable = true;
-    }
-  }
-  flush();
-  return entries;
 }
 
 export function isBranchHeldByOtherWorktree(
@@ -312,7 +247,11 @@ export function isBranchHeldByOtherWorktree(
 ): boolean {
   const selfNorm = normalizeFsPath(ws.worktreeRoot);
   return worktrees.some(
-    (wt) => !wt.bare && wt.branch === branch && normalizeFsPath(wt.worktreePath) !== selfNorm,
+    (wt) =>
+      !wt.bare &&
+      !wt.prunable &&
+      wt.branch === branch &&
+      normalizeFsPath(wt.worktreePath) !== selfNorm,
   );
 }
 
@@ -324,7 +263,11 @@ function findOtherWorktreeHoldingBranch(
   const selfNorm = normalizeFsPath(ws.worktreeRoot);
   return (
     worktrees.find(
-      (wt) => !wt.bare && wt.branch === branch && normalizeFsPath(wt.worktreePath) !== selfNorm,
+      (wt) =>
+        !wt.bare &&
+        !wt.prunable &&
+        wt.branch === branch &&
+        normalizeFsPath(wt.worktreePath) !== selfNorm,
     ) ?? null
   );
 }
@@ -336,38 +279,7 @@ function inspectWorktreeCleanState(worktreePath: string): WorktreeCleanState {
   return res.stdout.trim() === "" ? "clean" : "dirty";
 }
 
-async function collectActiveUnmergedScopeBranches(
-  ws: GitWorkspacePaths,
-  candidateBranches: ReadonlySet<string>,
-  mergedBranches: ReadonlySet<string>,
-  extraPrefixes?: readonly string[],
-): Promise<Set<string>> {
-  const scopesRoot = path.join(ws.gitCommonDir, "lognexus", "scopes");
-  const protectedBranches = new Set<string>();
-  if (!fs.existsSync(scopesRoot) || candidateBranches.size === 0) return protectedBranches;
-
-  const entries = await fsp.readdir(scopesRoot, { withFileTypes: true });
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-    const branch = isSupportedScopeDir(entry.name, extraPrefixes);
-    if (!branch || !candidateBranches.has(branch)) continue;
-    const tipRes = execGitSafe(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], {
-      cwd: ws.worktreeRoot,
-      allowNonZero: true,
-    });
-    if (tipRes.exitCode !== 0 || !tipRes.stdout) continue;
-    const tipSha = tipRes.stdout.trim();
-    const state = await readJsonResilient<ScopeStateV2>(
-      path.join(scopesRoot, entry.name, "state.json"),
-    );
-    if (!state?.baseSha || tipSha === state.baseSha || !mergedBranches.has(branch)) {
-      protectedBranches.add(branch);
-    }
-  }
-  return protectedBranches;
-}
-
-async function inspectAndCleanResiduals(params: {
+export async function inspectAndCleanResiduals(params: {
   ws: GitWorkspacePaths;
   baseBranch: string;
   baseRefOrSha: string;
@@ -390,20 +302,36 @@ async function inspectAndCleanResiduals(params: {
     allowSafeBranchDelete,
     extraPrefixes,
   } = params;
+  pruneGitWorktrees(ws.worktreeRoot);
+
   const selfNorm = normalizeFsPath(ws.worktreeRoot);
   const isHexSha = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(baseRefOrSha.trim());
   const resolvedBaseCommit = isHexSha
     ? baseRefOrSha.trim()
     : resolveBaseCommitRef(ws.worktreeRoot, baseRefOrSha);
-  const worktrees = params.worktrees ?? listGitWorktrees(ws);
+  const worktrees =
+    params.worktrees && !params.worktrees.some((wt) => wt.prunable)
+      ? params.worktrees
+      : listGitWorktrees(ws, { prune: false });
   const heldByOtherWt = new Map<string, GitWorktreeEntry>();
+  const activeWorktreeBranches = new Set<string>();
   for (const wt of worktrees) {
-    if (!wt.bare && wt.branch && normalizeFsPath(wt.worktreePath) !== selfNorm) {
-      heldByOtherWt.set(wt.branch, wt);
+    if (!wt.bare && !wt.prunable && wt.branch) {
+      activeWorktreeBranches.add(wt.branch);
+      if (normalizeFsPath(wt.worktreePath) !== selfNorm) {
+        heldByOtherWt.set(wt.branch, wt);
+      }
     }
   }
 
-  const allowedPrefixes = resolveAllowedScopePrefixes(extraPrefixes);
+  const allowedPrefixes = resolveResidualBranchPrefixes(
+    ws.worktreeRoot,
+    extraPrefixes,
+    baseRefOrSha || baseBranch,
+  );
+  const resolvedExtraPrefixes = allowedPrefixes.filter(
+    (prefix) => prefix !== "issue" && prefix !== "security",
+  );
   const mergedBranches = resolvedBaseCommit
     ? listMergedLocalBranches(ws.worktreeRoot, resolvedBaseCommit)
     : new Set<string>();
@@ -430,19 +358,17 @@ async function inspectAndCleanResiduals(params: {
     .filter(
       (b) =>
         b !== baseBranch &&
+        b !== "main" &&
+        b !== "master" &&
         isResidualBranchName(b, allowedPrefixes) &&
         !(includeCandidateInRetained && b === candidateBranch),
     )
     .sort();
-  const activeUnmergedBranches = await collectActiveUnmergedScopeBranches(
-    ws,
-    new Set(residualCandidates),
-    mergedBranches,
-    extraPrefixes,
-  );
+  const activeScopeBranches = await collectActiveScopeBranches(ws, resolvedExtraPrefixes);
+  const remoteBranches = listRemoteTrackingBranches(ws.worktreeRoot);
 
   for (const branch of residualCandidates) {
-    if (activeUnmergedBranches.has(branch)) continue;
+    if (activeScopeBranches.has(branch)) continue;
     const heldWt = heldByOtherWt.get(branch);
 
     if (heldWt) {
@@ -454,6 +380,17 @@ async function inspectAndCleanResiduals(params: {
         removeCommand: `git worktree remove ${quoteShellArg(heldWt.worktreePath)}`,
         deleteBranchCommand: `git branch -d ${quoteShellArg(branch)}`,
       });
+      continue;
+    }
+
+    if (activeWorktreeBranches.has(branch)) continue;
+    const allowStaleCandidateRemote =
+      !dryRun && allowSafeBranchDelete && branch === candidateBranch;
+    if (!allowStaleCandidateRemote && remoteBranches.has(branch)) continue;
+    if (
+      !resolvedBaseCommit ||
+      !hasZeroCommitsAheadOfBase(ws.worktreeRoot, resolvedBaseCommit, branch)
+    ) {
       continue;
     }
 
@@ -1423,6 +1360,7 @@ export async function executeSafeSeal(
     const gcRes = await gcOrphanScopes({
       cwd: ws.worktreeRoot,
       baseBranch: normalizedBaseBranch,
+      pruneBranches: false,
     });
     archivedScopes = gcRes.archived;
   }
