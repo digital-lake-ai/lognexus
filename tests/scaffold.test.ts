@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { getMcpPrompt, MCP_PROMPT_PLAN } from "../src/mcp/prompts.js";
 import { parseRoutingConfigContent } from "../src/routing/profile.js";
 import {
   CLAUDE_DENY_RULES,
@@ -161,7 +162,11 @@ describe("initProject", () => {
     expect(tier3Line).not.toContain("Grok 4.7");
     expect(tier1Line).not.toContain("GPT-6.1 Terra");
     expect(tier2Line).toContain("GPT-6.1 Terra");
+    expect(tier2Line).toContain("Gemini 4 Hydrogen");
+    expect(tier2Line).toContain("Gemini Helium");
     expect(tier3Line).not.toContain("GPT-6.1 Terra");
+    expect(tier1Line).not.toContain("Gemini Helium");
+    expect(tier3Line).not.toContain("Gemini Helium");
     expect(tier1Line.replace(/Kimi K3\.1 Pro/g, "")).not.toContain("Kimi K3");
     expect(tier2Line.replace(/Kimi K3\.1 Pro/g, "")).not.toContain("Kimi K3");
     expect(tier3Line).toContain("Kimi K3");
@@ -177,6 +182,17 @@ describe("initProject", () => {
     expect(parsed.implementer).toBeNull();
     expect(parsed.reviewer).toBeNull();
     expect(parsed.warnings).toEqual([]);
+
+    const planPrompt = getMcpPrompt(MCP_PROMPT_PLAN, { issue: "#156" });
+    const planText = planPrompt.messages[0]?.content.text ?? "";
+    const promptLines = planText.split(/\r?\n/);
+    const promptTier1 = promptLines.find((line) => line.startsWith("| tier-1 |")) ?? "";
+    const promptTier2 = promptLines.find((line) => line.startsWith("| tier-2 |")) ?? "";
+    const promptTier3 = promptLines.find((line) => line.startsWith("| tier-3 |")) ?? "";
+    expect(promptTier2).toContain("Gemini 4 Hydrogen");
+    expect(promptTier2).toContain("Gemini Helium");
+    expect(promptTier1).not.toContain("Gemini Helium");
+    expect(promptTier3).not.toContain("Gemini Helium");
   });
 });
 

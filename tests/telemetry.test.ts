@@ -2509,4 +2509,146 @@ describe("LogNexus Telemetry & ROI Engine (v1.2.0)", () => {
       }
     });
   });
+
+  describe("Issue #156 — Orchestrator prefix unwrapping, Gemini Helium tier-2, and digitless Carbon/Neon", () => {
+    it("unwraps Orchestrator <Vendor Model> and <client>/orchestrator-<vendor-model> before family and tier inference", () => {
+      expect(extractModelFamilyCategory("Orchestrator Claude Opus 5.5 Medium")).toBe("claude/opus");
+      expect(inferTierFromAuthor("Orchestrator Claude Opus 5.5 Medium")).toBe("tier-1");
+
+      expect(extractModelFamilyCategory("antigravity/orchestrator-claude-opus-5-5-medium")).toBe(
+        "claude/opus",
+      );
+      expect(inferTierFromAuthor("antigravity/orchestrator-claude-opus-5-5-medium")).toBe("tier-1");
+
+      expect(extractModelFamilyCategory("antigravity/orchestrator-claude-sonnet-5-5")).toBe(
+        "claude/sonnet",
+      );
+      expect(inferTierFromAuthor("antigravity/orchestrator-claude-sonnet-5-5")).toBe("tier-2");
+
+      expect(extractModelFamilyCategory("Orchestrator Gemini Carbon High")).toBe("gemini/carbon");
+      expect(inferTierFromAuthor("Orchestrator Gemini Carbon High")).toBe("tier-1");
+
+      expect(extractModelFamilyCategory("Orchestrator Gemini Neon Medium")).toBe("gemini/neon");
+      expect(inferTierFromAuthor("Orchestrator Gemini Neon Medium")).toBe("tier-1");
+
+      expect(extractModelFamilyCategory("Orchestrator Gemini Helium High")).toBe("gemini/helium");
+      expect(inferTierFromAuthor("Orchestrator Gemini Helium High")).toBe("tier-2");
+
+      expect(extractModelFamilyCategory("antigravity/orchestrator-gemini-helium-high")).toBe(
+        "gemini/helium",
+      );
+      expect(inferTierFromAuthor("antigravity/orchestrator-gemini-helium-high")).toBe("tier-2");
+
+      // Model-less placeholders remain unknown/unresolved and never pick a cross-vendor model
+      expect(extractModelFamilyCategory("Orchestrator")).toBe("unknown/other");
+      expect(extractModelFamilyCategory("Orchestrator High")).toBe("unknown/other");
+      expect(inferTierFromAuthor("Orchestrator High")).toBe("tier-1");
+      expect(extractModelFamilyCategory("antigravity/orchestrator")).toBe("gemini/carbon");
+      expect(inferTierFromAuthor("antigravity/orchestrator")).toBe("tier-1");
+    });
+
+    it("classifies Gemini Helium variants before the flash-high fallback and routes them to tier-2", () => {
+      for (const identity of [
+        "gemini-helium",
+        "Gemini Helium (Low)",
+        "Gemini Helium (Medium)",
+        "Gemini Helium (High)",
+        "Gemini Helium (XHigh)",
+        "google/gemini-helium-high (antigravity)",
+        "gemini-4-helium-eap",
+        "Gemini 4 Helium",
+        "Orchestrator (Helium)",
+      ]) {
+        expect(extractModelFamilyCategory(identity), identity).toBe("gemini/helium");
+        expect(inferTierFromAuthor(identity), identity).toBe("tier-2");
+      }
+    });
+
+    it("keeps digitless Gemini Carbon High and Gemini Neon Medium in tier-1 flagship families", () => {
+      expect(extractModelFamilyCategory("Gemini Carbon High")).toBe("gemini/carbon");
+      expect(inferTierFromAuthor("Gemini Carbon High")).toBe("tier-1");
+
+      expect(extractModelFamilyCategory("Gemini Neon Medium")).toBe("gemini/neon");
+      expect(inferTierFromAuthor("Gemini Neon Medium")).toBe("tier-1");
+    });
+
+    it("records wrapped Orchestrator commits under their unwrapped model bucket and Helium under tier-2 in collector", () => {
+      const repoDir = mkdtempSync(join(tmpdir(), "lognexus-156-collector-"));
+      try {
+        execSync("git init -b main", { cwd: repoDir, stdio: "ignore" });
+        execSync('git config user.name "Tester"', { cwd: repoDir, stdio: "ignore" });
+        execSync('git config user.email "tester@example.com"', { cwd: repoDir, stdio: "ignore" });
+        execSync('git config commit.gpgsign "false"', { cwd: repoDir, stdio: "ignore" });
+        enableTelemetry({ cwd: repoDir, acceptTerms: true });
+
+        const commitWithTrailer = (file: string, subject: string, author: string): string => {
+          const full = join(repoDir, file);
+          mkdirSync(dirname(full), { recursive: true });
+          writeFileSync(full, `export const v = "${file}";\n`, "utf8");
+          execSync("git add -A", { cwd: repoDir, stdio: "ignore" });
+          const msgFile = join(repoDir, ".tmp-commit-msg.txt");
+          writeFileSync(msgFile, `${subject}\n\nAuthored-by: ${author}\n`, "utf8");
+          execFileSync("git", ["commit", "-F", msgFile], {
+            cwd: repoDir,
+            stdio: "ignore",
+            shell: false,
+          });
+          rmSync(msgFile, { force: true });
+          return execSync("git rev-parse HEAD", { cwd: repoDir, encoding: "utf8" }).trim();
+        };
+
+        const shaClaudeOrch = commitWithTrailer(
+          "src/claude-orch.ts",
+          "feat(#156/T1): wrapped claude orchestrator",
+          "antigravity/orchestrator-claude-opus-5-5-medium",
+        );
+        recordCommitTelemetry({
+          sha: shaClaudeOrch,
+          author: "antigravity/orchestrator-claude-opus-5-5-medium",
+          targetDir: repoDir,
+        });
+
+        const shaHelium = commitWithTrailer(
+          "src/helium.ts",
+          "feat(#156/T2): gemini helium tier-2",
+          "google/gemini-helium-high (antigravity)",
+        );
+        recordCommitTelemetry({
+          sha: shaHelium,
+          author: "google/gemini-helium-high (antigravity)",
+          targetDir: repoDir,
+        });
+
+        const shaCarbonOrch = commitWithTrailer(
+          "src/carbon-orch.ts",
+          "feat(#156/T3): wrapped carbon orchestrator",
+          "Orchestrator Gemini Carbon High",
+        );
+        recordCommitTelemetry({
+          sha: shaCarbonOrch,
+          author: "Orchestrator Gemini Carbon High",
+          targetDir: repoDir,
+        });
+
+        const live = loadTelemetry(repoDir);
+        expect(live.models["claude/opus"]?.commits).toBe(1);
+        expect(live.models["claude/opus"]?.tier).toBe("tier-1");
+        expect(live.models["gemini/helium"]?.commits).toBe(1);
+        expect(live.models["gemini/helium"]?.tier).toBe("tier-2");
+        expect(live.models["gemini/carbon"]?.commits).toBe(1);
+        expect(live.models["gemini/carbon"]?.tier).toBe("tier-1");
+        expect(live.summary.swarmCommits).toBe(2);
+        expect(live.summary.tierCommits).toEqual({ "tier-1": 2, "tier-2": 1, "tier-3": 0 });
+
+        const synced = syncTelemetryFromGitNotes(repoDir, { persist: false });
+        expect(synced.models["claude/opus"]?.commits).toBe(1);
+        expect(synced.models["gemini/helium"]?.commits).toBe(1);
+        expect(synced.models["gemini/carbon"]?.commits).toBe(1);
+        expect(synced.summary.swarmCommits).toBe(2);
+        expect(synced.summary.tierCommits).toEqual({ "tier-1": 2, "tier-2": 1, "tier-3": 0 });
+      } finally {
+        rmSync(repoDir, { recursive: true, force: true });
+      }
+    });
+  });
 });
