@@ -2021,4 +2021,158 @@ describe("Canonical family normalization for the flagship Gemini 4 identities", 
       expect(parseIdentity(injected)).toBeNull();
     });
   });
+
+  describe("Issue #156 — Orchestrator prefix unwrapping, Gemini Helium normalization, and digitless Carbon/Neon", () => {
+    it("unwraps Orchestrator <Vendor Model> and <client>/orchestrator-<vendor-model> prefixes before family normalization", () => {
+      expect(parseIdentity("Orchestrator Claude Opus 5.5 Medium")?.family).toBe("claude/opus-5.5");
+      expect(parseIdentity("Orchestrator Claude Opus 5.5 Medium (antigravity)")?.family).toBe(
+        "claude/opus-5.5",
+      );
+      expect(parseIdentity("antigravity/orchestrator-claude-opus-5-5-medium")?.family).toBe(
+        "claude/opus-5.5",
+      );
+      expect(
+        parseIdentity("antigravity/orchestrator-claude-opus-5-5-medium (antigravity)")?.family,
+      ).toBe("claude/opus-5.5");
+      expect(parseIdentity("Orchestrator Gemini Carbon High")?.family).toBe("gemini/carbon");
+      expect(parseIdentity("Orchestrator Gemini Neon Medium")?.family).toBe("gemini/neon");
+      expect(parseIdentity("antigravity/orchestrator-gemini-carbon-high")?.family).toBe(
+        "gemini/carbon",
+      );
+      expect(parseIdentity("Orchestrator Gemini Helium High")?.family).toBe("gemini/helium");
+      expect(parseIdentity("antigravity/orchestrator-gemini-helium-high")?.family).toBe(
+        "gemini/helium",
+      );
+    });
+
+    it("blocks checkReviewGate self-review bypasses using Orchestrator prefixes while allowing distinct cross-vendor review", () => {
+      for (const [author, reviewer] of [
+        ["Orchestrator Claude Opus 5.5 Medium", "anthropic/claude-opus-5-5"],
+        ["antigravity/orchestrator-claude-opus-5-5-medium", "anthropic/claude-opus-5-5"],
+        ["Orchestrator Gemini Carbon High", "Gemini 4 Carbon"],
+        ["Orchestrator Gemini Carbon High", "google/gemini-4-carbon-high (antigravity)"],
+      ] as const) {
+        const intra = checkReviewGate(author, reviewer, "intra-fleet");
+        expect(intra.violated, `${author} vs ${reviewer}`).toBe(true);
+        expect(intra.severity).toBe("error");
+        expect(checkSelfApproval(author, reviewer).isSelfApproval).toBe(true);
+
+        const cross = checkReviewGate(author, reviewer, "cross-vendor");
+        expect(cross.violated).toBe(true);
+        expect(cross.severity).toBe("error");
+
+        const adv = checkReviewGate(author, reviewer, "advisory");
+        expect(adv.violated).toBe(true);
+        expect(adv.severity).toBe("warn");
+      }
+
+      expect(
+        checkReviewGate(
+          "Orchestrator Claude Opus 5.5 Medium",
+          "google/gemini-4-hydrogen-high (antigravity)",
+          "intra-fleet",
+        ).violated,
+      ).toBe(false);
+      expect(
+        checkReviewGate(
+          "antigravity/orchestrator-claude-opus-5-5-medium",
+          "Gemini 4 Carbon",
+          "intra-fleet",
+        ).violated,
+      ).toBe(false);
+    });
+
+    it("keeps model-less Orchestrator, Orchestrator High, and antigravity/orchestrator rejected as ambiguous", () => {
+      for (const placeholder of [
+        "Orchestrator",
+        "Orchestrator High",
+        "Orchestrator (High)",
+        "Orchestrator Medium",
+      ]) {
+        expect(isInvalidPlaceholderIdentity(placeholder)).toBe(true);
+        for (const mode of ["intra-fleet", "cross-vendor", "advisory", "off"] as const) {
+          const vsClaude = checkReviewGate(placeholder, "anthropic/claude-opus-5-5", mode);
+          expect(vsClaude.violated).toBe(true);
+          expect(vsClaude.severity).toBe("error");
+
+          const vsGemini = checkReviewGate("Gemini 4 Carbon", placeholder, mode);
+          expect(vsGemini.violated).toBe(true);
+          expect(vsGemini.severity).toBe("error");
+        }
+      }
+
+      for (const unnamed of ["antigravity/orchestrator", "antigravity/orchestrator-high"]) {
+        expect(isInvalidPlaceholderIdentity(unnamed)).toBe(false);
+        expect(parseIdentity(unnamed)?.family).toBe("gemini/unresolved");
+
+        const vsCarbon = checkReviewGate(unnamed, "Gemini 4 Carbon", "intra-fleet");
+        expect(vsCarbon.violated).toBe(true);
+        expect(vsCarbon.severity).toBe("error");
+        expect(vsCarbon.message).toContain("Ambiguous identity");
+
+        const vsNeon = checkReviewGate("Gemini 4 Neon", unnamed, "intra-fleet");
+        expect(vsNeon.violated).toBe(true);
+        expect(vsNeon.severity).toBe("error");
+      }
+    });
+
+    it("normalizes Gemini Helium variants to gemini/helium and separates peer review from Tier-1 Gemini", () => {
+      for (const helium of [
+        "gemini/helium",
+        "gemini/4-helium",
+        "gemini-helium",
+        "gemini-4-helium",
+        "Gemini Helium",
+        "Gemini Helium (Low)",
+        "Gemini Helium (Medium)",
+        "Gemini Helium (High)",
+        "Gemini Helium (XHigh)",
+        "google/gemini-helium-high (antigravity)",
+        "gemini-4-helium-eap",
+        "Gemini 4 Helium",
+      ]) {
+        expect(parseIdentity(helium)?.family, helium).toBe("gemini/helium");
+      }
+
+      expect(
+        checkReviewGate(
+          "Gemini Helium (High)",
+          "google/gemini-helium-high (antigravity)",
+          "intra-fleet",
+        ).violated,
+      ).toBe(true);
+      expect(
+        checkReviewGate("gemini-4-helium-eap", "Gemini Helium (Medium)", "intra-fleet").violated,
+      ).toBe(true);
+      expect(
+        checkReviewGate("google/gemini-helium-high (antigravity)", "Gemini 4 Carbon", "intra-fleet")
+          .violated,
+      ).toBe(false);
+      expect(
+        checkReviewGate("Gemini Helium (High)", "Orchestrator (Neon)", "intra-fleet").violated,
+      ).toBe(false);
+      expect(
+        checkReviewGate(
+          "google/gemini-helium-high (antigravity)",
+          "Gemini 4 Carbon",
+          "cross-vendor",
+        ).violated,
+      ).toBe(true);
+    });
+
+    it("preserves digitless Gemini Carbon High and Gemini Neon Medium normalization and separation", () => {
+      expect(parseIdentity("Gemini Carbon High")?.family).toBe("gemini/carbon");
+      expect(parseIdentity("Gemini Neon Medium")?.family).toBe("gemini/neon");
+
+      expect(checkReviewGate("Gemini Carbon High", "Gemini 4 Carbon", "intra-fleet").violated).toBe(
+        true,
+      );
+      expect(
+        checkReviewGate("Gemini Neon Medium", "Orchestrator (Neon)", "intra-fleet").violated,
+      ).toBe(true);
+      expect(
+        checkReviewGate("Gemini Carbon High", "Gemini Neon Medium", "intra-fleet").violated,
+      ).toBe(false);
+    });
+  });
 });

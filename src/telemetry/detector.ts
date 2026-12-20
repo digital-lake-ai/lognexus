@@ -391,6 +391,7 @@ const CARBON_MARKER_PATTERN = /(?:^|[^a-z0-9])carbon(?:$|[^a-z0-9])/;
 const ARGON_MARKER_PATTERN = /(?:^|[^a-z0-9])argon(?:$|[^a-z0-9])/;
 const NEON_MARKER_PATTERN = /(?:^|[^a-z0-9])neon(?:$|[^a-z0-9])/;
 const HYDROGEN_MARKER_PATTERN = /(?:^|[^a-z0-9])hydrogen(?:$|[^a-z0-9])/;
+const HELIUM_MARKER_PATTERN = /(?:^|[^a-z0-9])helium(?:$|[^a-z0-9])/;
 
 function isLowerAlphaNum(code: number): boolean {
   return (code >= 48 && code <= 57) || (code >= 97 && code <= 122);
@@ -422,13 +423,104 @@ function hasDelimitedMarker(lowerText: string, marker: string): boolean {
  * compacted before the slash check: `deepseek/VS Code` resolves to the `deepseek/v3` family
  * instead of the truncated `deepseek/vs` segment.
  */
-export function extractModelFamilyCategory(identityStr: string | null | undefined): string {
+/**
+ * Unwraps leading `Orchestrator <Vendor Model>` and `<client>/orchestrator-<vendor-model>`
+ * prefixes before provider/family classification so wrapped cross-vendor or Gemini orchestrators
+ * do not collapse into a hardcoded `gemini/carbon` client fallback.
+ */
+export function unwrapOrchestratorIdentity(cleaned: string): {
+  unwrapped: string;
+  hadOrchestratorPrefix: boolean;
+  clientPrefix: string | null;
+} {
+  let current = cleaned.trim();
+  let hadOrchestratorPrefix = false;
+  let clientPrefix: string | null = null;
+
+  for (let i = 0; i < 4; i += 1) {
+    const lower = current.toLowerCase();
+    if (lower.startsWith("orchestrator") && current.length > "orchestrator".length) {
+      const nextCh = lower["orchestrator".length];
+      if (nextCh === " " || nextCh === "\t" || nextCh === ":" || nextCh === "-" || nextCh === "/") {
+        const rest = current
+          .slice("orchestrator".length)
+          .replace(/^[\s:/-]+/, "")
+          .trim();
+        if (rest !== "") {
+          current = rest;
+          hadOrchestratorPrefix = true;
+          continue;
+        }
+      }
+    }
+
+    const parenIdx = current.indexOf("(");
+    const head = (parenIdx === -1 ? current : current.slice(0, parenIdx)).trim();
+    const tail = parenIdx === -1 ? "" : current.slice(parenIdx).trim();
+    const slashIdx = head.indexOf("/");
+    if (slashIdx > 0) {
+      const clientPart = head.slice(0, slashIdx).trim();
+      const afterSlash = head.slice(slashIdx + 1).trim();
+      const afterSlashLower = afterSlash.toLowerCase();
+      if (
+        !clientPart.includes(" ") &&
+        (afterSlashLower.startsWith("orchestrator-") || afterSlashLower.startsWith("orchestrator_"))
+      ) {
+        const rest = afterSlash.slice("orchestrator-".length).trim();
+        if (rest !== "") {
+          current = tail ? `${rest} ${tail}` : rest;
+          hadOrchestratorPrefix = true;
+          clientPrefix = clientPrefix ?? clientPart.toLowerCase();
+          continue;
+        }
+      }
+    }
+    break;
+  }
+
+  return { unwrapped: current, hadOrchestratorPrefix, clientPrefix };
+}
+
+function extractModelFamilyCategoryInternal(
+  identityStr: string | null | undefined,
+  depth: number,
+): string {
   if (!identityStr) return "unknown/other";
 
   const cleaned = stripAngleBracketEmails(identityStr);
   if (cleaned === "") return "unknown/other";
 
   const trimmed = cleaned.trim().toLowerCase();
+
+  if (depth < 8) {
+    const parenQualifier = extractOrchestratorQualifier(trimmed);
+    if (parenQualifier !== null && parenQualifier !== "") {
+      const qualifierCategory = extractModelFamilyCategoryInternal(parenQualifier, depth + 1);
+      if (qualifierCategory !== "unknown/other") {
+        return qualifierCategory;
+      }
+    }
+
+    const { unwrapped, hadOrchestratorPrefix, clientPrefix } = unwrapOrchestratorIdentity(cleaned);
+    if (hadOrchestratorPrefix) {
+      const unwrappedCategory = extractModelFamilyCategoryInternal(unwrapped, depth + 1);
+      if (unwrappedCategory !== "unknown/other") {
+        return unwrappedCategory;
+      }
+      if (
+        (clientPrefix === "antigravity" || clientPrefix === "agy") &&
+        (hasDelimitedMarker(unwrapped.toLowerCase(), "flash") ||
+          hasDelimitedMarker(unwrapped.toLowerCase(), "pro") ||
+          hasDelimitedMarker(unwrapped.toLowerCase(), "ultra"))
+      ) {
+        const geminiPrefixed = extractModelFamilyCategoryInternal(`gemini-${unwrapped}`, depth + 1);
+        if (geminiPrefixed !== "unknown/other") {
+          return geminiPrefixed;
+        }
+      }
+    }
+  }
+
   const headBeforeParens = trimmed.split("(")[0].trim();
 
   // Explicit flagship Gemini 4 identities take precedence over generic client-role fallbacks.
@@ -441,11 +533,14 @@ export function extractModelFamilyCategory(identityStr: string | null | undefine
     return "gemini/neon";
   }
   if (trimmed.includes("gemini") && HYDROGEN_MARKER_PATTERN.test(trimmed)) return "gemini/hydrogen";
+  if (trimmed.includes("gemini") && HELIUM_MARKER_PATTERN.test(trimmed)) return "gemini/helium";
   if (trimmed.includes("antigravity") && CARBON_MARKER_PATTERN.test(trimmed))
     return "gemini/carbon";
   if (trimmed.includes("antigravity") && ARGON_MARKER_PATTERN.test(trimmed)) return "gemini/argon";
   if (trimmed.includes("antigravity") && HYDROGEN_MARKER_PATTERN.test(trimmed))
     return "gemini/hydrogen";
+  if (trimmed.includes("antigravity") && HELIUM_MARKER_PATTERN.test(trimmed))
+    return "gemini/helium";
 
   // Antigravity Orchestrator (Carbon/Argon/Neon) display & slug forms and Flash worker-agy forms.
   if (
@@ -470,6 +565,12 @@ export function extractModelFamilyCategory(identityStr: string | null | undefine
     trimmed.includes("gemini-pro-orchestrator-argon")
   ) {
     return "gemini/argon";
+  }
+  if (
+    trimmed === "orchestrator (helium)" ||
+    (trimmed.includes("orchestrator") && HELIUM_MARKER_PATTERN.test(trimmed))
+  ) {
+    return "gemini/helium";
   }
   if (trimmed.includes("gemini-flash-worker-agy") || trimmed.includes("flash-worker-agy")) {
     return "gemini/flash";
@@ -567,6 +668,10 @@ export function extractModelFamilyCategory(identityStr: string | null | undefine
   }
 
   return "unknown/other";
+}
+
+export function extractModelFamilyCategory(identityStr: string | null | undefined): string {
+  return extractModelFamilyCategoryInternal(identityStr, 0);
 }
 
 export type AuthorTier = "tier-1" | "tier-2" | "tier-3";
@@ -683,6 +788,8 @@ const TIER_2_MARKERS = [
   "gemini/flash",
   "gemini/hydrogen",
   "hydrogen",
+  "gemini/helium",
+  "helium",
   "claude/sonnet",
   "sonnet",
   "openai/sol",
@@ -739,18 +846,30 @@ function matchesBoundaryMarker(
  * Infers the routing tier of an author identity, so commit telemetry and the audit
  * can detect tier-1 models working outside their scope.
  */
-export function inferTierFromAuthor(identityStr?: string | null): AuthorTier | null {
+function inferTierFromAuthorInternal(
+  identityStr: string | null | undefined,
+  depth: number,
+): AuthorTier | null {
   if (!identityStr) return null;
 
   const cleaned = stripAngleBracketEmails(identityStr);
   if (cleaned === "") return null;
 
   const trimmedLower = cleaned.toLowerCase();
-  const orchestratorQualifier = extractOrchestratorQualifier(trimmedLower);
-  if (orchestratorQualifier !== null) {
-    return (
-      (orchestratorQualifier === "" ? null : inferTierFromAuthor(orchestratorQualifier)) ?? "tier-1"
-    );
+  if (depth < 8) {
+    const orchestratorQualifier = extractOrchestratorQualifier(trimmedLower);
+    if (orchestratorQualifier !== null) {
+      return (
+        (orchestratorQualifier === ""
+          ? null
+          : inferTierFromAuthorInternal(orchestratorQualifier, depth + 1)) ?? "tier-1"
+      );
+    }
+
+    const { unwrapped, hadOrchestratorPrefix } = unwrapOrchestratorIdentity(cleaned);
+    if (hadOrchestratorPrefix) {
+      return inferTierFromAuthorInternal(unwrapped, depth + 1) ?? "tier-1";
+    }
   }
 
   const rawHead = cleaned.split("(")[0].trim().toLowerCase();
@@ -896,4 +1015,12 @@ export function inferTierFromAuthor(identityStr?: string | null): AuthorTier | n
   }
 
   return null;
+}
+
+/**
+ * Infers the routing tier of an author identity, so commit telemetry and the audit
+ * can detect tier-1 models working outside their scope.
+ */
+export function inferTierFromAuthor(identityStr?: string | null): AuthorTier | null {
+  return inferTierFromAuthorInternal(identityStr, 0);
 }
