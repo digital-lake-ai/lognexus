@@ -353,11 +353,20 @@ export function isInvalidPlaceholderIdentity(raw?: string | null): boolean {
 
   const tokens = tokenizeIdentityAlphaNum(raw);
   if (tokens.length === 0) return false;
-  if (tokens.every((token) => ROLE_CLIENT_TOKENS.has(token))) return true;
-  return (
-    tokens.some((token) => MULTI_VENDOR_HARNESS_TOKENS.has(token)) &&
-    tokens.every((token) => MULTI_VENDOR_HARNESS_TOKENS.has(token) || ROLE_CLIENT_TOKENS.has(token))
-  );
+  if (
+    tokens.some(
+      (token) => ROLE_CLIENT_TOKENS.has(token) || MULTI_VENDOR_HARNESS_TOKENS.has(token),
+    ) &&
+    tokens.every(
+      (token) =>
+        ROLE_CLIENT_TOKENS.has(token) ||
+        MULTI_VENDOR_HARNESS_TOKENS.has(token) ||
+        NON_NUMERIC_UNRESOLVED_MODIFIERS.has(token),
+    )
+  ) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -479,8 +488,152 @@ function normalizeProviderDashVersions(slug: string): string {
   return `${prefix}${out.join("-")}`;
 }
 
+const MODEL_VENDOR_SLASH_PREFIXES = new Set([
+  "google",
+  "vertex",
+  "vertexai",
+  "gemini",
+  "anthropic",
+  "claude",
+  "openai",
+  "deepseek",
+  "qwen",
+  "alibaba",
+  "dashscope",
+  "kimi",
+  "moonshot",
+  "xai",
+  "x-ai",
+  "zai",
+  "z.ai",
+  "z-ai",
+]);
+
+const GEMINI_ONLY_MODEL_BASENAMES = new Set([
+  "4-carbon",
+  "carbon",
+  "pro",
+  "4-pro",
+  "pro-orchestrator",
+  "4-argon",
+  "argon",
+  "pro-orchestrator-argon",
+  "4-neon",
+  "neon",
+  "pro-orchestrator-neon",
+  "4-hydrogen",
+  "hydrogen",
+  "4-helium",
+  "helium",
+  "4-helium-eap",
+  "helium-eap",
+  "4-live",
+  "ultra",
+  "4-ultra",
+  "flash-worker-agy",
+]);
+
+function hasConcreteModelToken(raw: string): boolean {
+  const tokens = tokenizeIdentityAlphaNum(raw);
+  if (tokens.length === 0) return false;
+  return !tokens.every(
+    (token) =>
+      ROLE_CLIENT_TOKENS.has(token) ||
+      MULTI_VENDOR_HARNESS_TOKENS.has(token) ||
+      UNRESOLVED_MODIFIER_TOKENS.has(token),
+  );
+}
+
+function startsWithKnownVendorOrModelSlug(slug: string): boolean {
+  if (slug.includes("/")) return true;
+  for (const prefix of [
+    "claude-",
+    "anthropic-",
+    "gemini-",
+    "google-",
+    "vertex-",
+    "vertexai-",
+    "openai-",
+    "gpt-",
+    "codex-",
+    "deepseek-",
+    "qwen",
+    "alibaba-",
+    "dashscope-",
+    "kimi-",
+    "moonshot-",
+    "grok-",
+    "xai-",
+    "x-ai-",
+    "glm-",
+    "zai-",
+    "z.ai-",
+    "z-ai-",
+    "fable",
+    "mythos",
+    "o1",
+    "o3",
+    "o4",
+    "opus-",
+    "sonnet-",
+    "haiku-",
+  ]) {
+    if (slug.startsWith(prefix)) return true;
+  }
+  return GEMINI_ONLY_MODEL_BASENAMES.has(slug);
+}
+
+function unwrapOrchestratorSlugPrefix(slug: string): string {
+  let current = slug;
+  for (let i = 0; i < 4; i += 1) {
+    if (
+      (current.startsWith("orchestrator-") || current.startsWith("orchestrator/")) &&
+      current.length > "orchestrator-".length
+    ) {
+      const rest = current.slice("orchestrator-".length);
+      if (hasConcreteModelToken(rest)) {
+        current = rest;
+        continue;
+      }
+      break;
+    }
+
+    const slashIdx = current.indexOf("/");
+    if (slashIdx > 0) {
+      const clientPart = current.slice(0, slashIdx);
+      const afterSlash = current.slice(slashIdx + 1);
+      if (afterSlash.startsWith("orchestrator-") && afterSlash.length > "orchestrator-".length) {
+        const rest = afterSlash.slice("orchestrator-".length);
+        if (hasConcreteModelToken(rest)) {
+          if (!MODEL_VENDOR_SLASH_PREFIXES.has(clientPart)) {
+            if (
+              (clientPart === "antigravity" || clientPart === "agy") &&
+              !startsWithKnownVendorOrModelSlug(rest) &&
+              !GEMINI_ONLY_MODEL_BASENAMES.has(rest)
+            ) {
+              // Check whether stripping effort yields a known Gemini flagship basename before assuming gemini/
+              current = `gemini/${rest}`;
+            } else {
+              current = rest;
+            }
+            continue;
+          }
+          if (startsWithKnownVendorOrModelSlug(rest)) {
+            current = rest;
+            continue;
+          }
+          current = `${clientPart}/${rest}`;
+          continue;
+        }
+      }
+    }
+    break;
+  }
+  return current;
+}
+
 function stripCanonicalDecorations(collapsed: string): string {
-  let slug = collapsed;
+  let slug = unwrapOrchestratorSlugPrefix(collapsed);
   for (let i = 0; i < 2; i++) {
     const suffix = EFFORT_VARIANT_SUFFIXES.find(
       (candidate) => slug.endsWith(candidate) && !shouldSkipEffortSuffix(slug, candidate),
@@ -618,6 +771,10 @@ const CANONICAL_FLAGSHIP_BASENAMES = new Map<string, string>([
   ["pro-orchestrator-neon", "gemini/neon"],
   ["4-hydrogen", "gemini/hydrogen"],
   ["hydrogen", "gemini/hydrogen"],
+  ["4-helium", "gemini/helium"],
+  ["helium", "gemini/helium"],
+  ["4-helium-eap", "gemini/helium"],
+  ["helium-eap", "gemini/helium"],
   ["4-live", "gemini/4-live"],
   ["ultra", "gemini/ultra"],
   ["4-ultra", "gemini/ultra"],
@@ -701,7 +858,13 @@ function parseIdentityInternal(value: string | null, depth: number): Identity | 
   const rawHead = (parenIdx === -1 ? cleaned : cleaned.slice(0, parenIdx)).trim();
   const head = stripStrayOuterParens(rawHead);
   const collapsedHead = head.toLowerCase().replace(/[\s_]+/g, "-");
-  if (collapsedHead === "orchestrator" && parenIdx !== -1 && depth < 16) {
+  if (
+    (collapsedHead === "orchestrator" ||
+      (collapsedHead.endsWith("/orchestrator") &&
+        !MODEL_VENDOR_SLASH_PREFIXES.has(collapsedHead.slice(0, -"/orchestrator".length)))) &&
+    parenIdx !== -1 &&
+    depth < 16
+  ) {
     const qualifier = extractBalancedParenthetical(cleaned, parenIdx);
     const lowerQualifier = qualifier.toLowerCase();
     if (lowerQualifier.includes("carbon")) {
@@ -713,10 +876,56 @@ function parseIdentityInternal(value: string | null, depth: number): Identity | 
     if (lowerQualifier.includes("neon")) {
       return { full: trimmedValue.toLowerCase(), family: "gemini/neon" };
     }
-    if (qualifier !== "") {
+    if (qualifier !== "" && hasConcreteModelToken(qualifier)) {
       const inner = parseIdentityInternal(qualifier, depth + 1);
       if (inner !== null) {
         return { full: trimmedValue.toLowerCase(), family: inner.family };
+      }
+    }
+  }
+
+  if (depth < 16) {
+    const lowerCleaned = cleaned.toLowerCase();
+    if (lowerCleaned.startsWith("orchestrator") && cleaned.length > "orchestrator".length) {
+      const nextCh = lowerCleaned["orchestrator".length];
+      if (nextCh === " " || nextCh === "\t" || nextCh === ":" || nextCh === "-" || nextCh === "/") {
+        const afterPrefix = cleaned
+          .slice("orchestrator".length)
+          .replace(/^[\s:/-]+/, "")
+          .trim();
+        if (afterPrefix !== "" && hasConcreteModelToken(afterPrefix)) {
+          const inner = parseIdentityInternal(afterPrefix, depth + 1);
+          if (inner !== null) {
+            return { full: trimmedValue.toLowerCase(), family: inner.family };
+          }
+        }
+      }
+    }
+
+    const slashIdx = head.indexOf("/");
+    if (slashIdx > 0) {
+      const clientPart = head.slice(0, slashIdx).trim().toLowerCase();
+      const afterSlash = head.slice(slashIdx + 1).trim();
+      const afterSlashLower = afterSlash.toLowerCase();
+      if (
+        !clientPart.includes(" ") &&
+        (afterSlashLower.startsWith("orchestrator-") || afterSlashLower.startsWith("orchestrator_"))
+      ) {
+        const innerModel = afterSlash.slice("orchestrator-".length).trim();
+        if (innerModel !== "" && hasConcreteModelToken(innerModel)) {
+          const tail = parenIdx === -1 ? "" : cleaned.slice(parenIdx).trim();
+          const collapsedModel = innerModel.toLowerCase().replace(/[\s_]+/g, "-");
+          const modelCandidate =
+            !MODEL_VENDOR_SLASH_PREFIXES.has(clientPart) ||
+            startsWithKnownVendorOrModelSlug(collapsedModel)
+              ? innerModel
+              : `${clientPart}/${innerModel}`;
+          const unwrapped = tail ? `${modelCandidate} ${tail}` : modelCandidate;
+          const inner = parseIdentityInternal(unwrapped, depth + 1);
+          if (inner !== null) {
+            return { full: trimmedValue.toLowerCase(), family: inner.family };
+          }
+        }
       }
     }
   }

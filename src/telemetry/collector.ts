@@ -14,6 +14,7 @@ import {
   extractModelFamilyCategory,
   inferTierFromAuthor,
   normalizeDiffTreePath,
+  unwrapOrchestratorIdentity,
 } from "./detector.js";
 import {
   type AnonymousDiagnosticPayload,
@@ -642,13 +643,17 @@ function percentage(part: number, whole: number, whenEmpty: number): number {
 
 function isSwarmAuthor(author: string): boolean {
   const lowered = author.toLowerCase();
-  return (
+  if (
     lowered.includes("gemini-flash-worker-agy") ||
     lowered.includes("orchestrator (carbon)") ||
     lowered.includes("orchestrator (argon)") ||
     lowered.includes("orchestrator (neon)") ||
     lowered.includes("gemini-pro-orchestrator")
-  );
+  ) {
+    return true;
+  }
+  const { hadOrchestratorPrefix } = unwrapOrchestratorIdentity(author);
+  return hadOrchestratorPrefix && extractModelFamilyCategory(author) !== "unknown/other";
 }
 
 function readCommitMeta(

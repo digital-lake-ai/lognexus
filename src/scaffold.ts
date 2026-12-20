@@ -32,7 +32,7 @@ reviewer: auto
 
 # Operational Tier Taxonomy (Empirical recommendations across Gemini, Claude, OpenAI, DeepSeek, Kimi — Dec 2026)
 # tier-1 (Reasoning / Arch / Review Gate): Gemini 4 Carbon, Gemini 4 Neon, Claude Fable 5.2 / Mythos 5.2 / Opus 5.5, OpenAI GPT-6.3 Astra / GPT-6-Cyber, DeepSeek R1 / V4-Pro, Grok 4.7, GLM-5.4, Qwen4 Max
-# tier-2 (Orchestration / Large Context >500 lines): Gemini 4 Hydrogen, Gemini 3.8 Flash High, Claude Sonnet 5.5, OpenAI GPT-6.2 Sol / GPT-6.1 Terra / Codex
+# tier-2 (Orchestration / Large Context >500 lines): Gemini 4 Hydrogen, Gemini Helium, Gemini 3.8 Flash High, Claude Sonnet 5.5, OpenAI GPT-6.2 Sol / GPT-6.1 Terra / Codex
 # tier-3 (Scoped Execution / Focused Modules <500 lines): Gemini Flash, DeepSeek Flash / V3 (Chat), GLM-5.3-Flash, Kimi Code / Kimi K3, Claude Haiku 5.5, OpenAI GPT-6 Luna
 
 # Native Assistant Autonomy & Contract Execution Governance
