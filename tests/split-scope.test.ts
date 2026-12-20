@@ -1088,4 +1088,136 @@ describe("Split-Scope v0.2 invariants (src/state/split-scope.ts)", () => {
     expect(selfCheck.checkedScopeKey).toBe("issue__141-alpha");
     expect(selfCheck.overlaps.map((o) => o.otherScopeKey)).toEqual(["issue__144-beta"]);
   }, 120_000);
+
+  it("gcOrphanScopes prunes stale worktrees and safely deletes only merged 0-ahead scratch/custom branches satisfying all 5 conditions", async () => {
+    const { repoDir } = createTempRepo();
+    fs.mkdirSync(path.join(repoDir, ".lognexus"), { recursive: true });
+    fs.writeFileSync(
+      path.join(repoDir, ".lognexus", "policy.json"),
+      JSON.stringify({ extraBranchPrefixes: ["custom"] }, null, 2),
+      "utf8",
+    );
+    git(repoDir, ["add", ".lognexus/policy.json"]);
+    git(repoDir, ["commit", "-m", "chore(#0/T0): configure custom prefix"]);
+    const baseSha = git(repoDir, ["rev-parse", "HEAD"]);
+
+    // Fresh repo with NO scopes directory still prunes eligible merged scratch branches
+    git(repoDir, ["branch", "lognexus/scratch-no-scopes", baseSha]);
+    const noScopesGc = await gcOrphanScopes({ cwd: repoDir, baseBranch: "main" });
+    expect(noScopesGc).toEqual({
+      archived: [],
+      kept: [],
+      failed: [],
+      prunedBranches: ["lognexus/scratch-no-scopes"],
+    });
+    expect(git(repoDir, ["branch", "--list", "lognexus/scratch-no-scopes"])).toBe("");
+
+    // Branches eligible under all 5 conditions (merged, 0-ahead, no live worktree, no active scope, no remote ref)
+    git(repoDir, ["branch", "lognexus/scratch-free", baseSha]);
+    git(repoDir, ["branch", "lognexus/nested/sub_1.0", baseSha]);
+    git(repoDir, ["branch", "custom/merged-free", baseSha]);
+
+    // Stale missing worktree holding a merged scratch branch: git worktree prune clears it before branch -d
+    const wtStale = path.join(repoDir, "..", `wt-stale-${path.basename(repoDir)}`);
+    tempRoots.push(wtStale);
+    git(repoDir, ["worktree", "add", "-b", "lognexus/scratch-stale-wt", wtStale, baseSha]);
+    fs.rmSync(wtStale, { recursive: true, force: true });
+
+    // Merged scope whose branch is free after worktree removal: archive scope + prune branch
+    const wtMerged = path.join(repoDir, "..", `wt-merged-${path.basename(repoDir)}`);
+    tempRoots.push(wtMerged);
+    git(repoDir, ["worktree", "add", "-b", "issue/201-merged-scope", wtMerged, baseSha]);
+    await initializeScopeState({
+      cwd: wtMerged,
+      branch: "issue/201-merged-scope",
+      baseRefOrSha: baseSha,
+      linkedIssueId: 201,
+    });
+    fs.writeFileSync(path.join(wtMerged, "done.ts"), "export const done = true;\n", "utf8");
+    git(wtMerged, ["add", "done.ts"]);
+    git(wtMerged, ["commit", "-m", "feat(#201/T1): complete scope"]);
+    git(repoDir, ["merge", "--no-ff", "-m", "Merge PR #201", "issue/201-merged-scope"]);
+    git(repoDir, ["worktree", "remove", wtMerged]);
+    const postMergeBase = git(repoDir, ["rev-parse", "HEAD"]);
+
+    // Condition (a)/(b): unmerged branch ahead of main -> PRESERVED
+    git(repoDir, ["checkout", "-b", "lognexus/scratch-unmerged", postMergeBase]);
+    fs.writeFileSync(path.join(repoDir, "wip.ts"), "export const wip = 1;\n", "utf8");
+    git(repoDir, ["add", "wip.ts"]);
+    git(repoDir, ["commit", "-m", "wip: unmerged scratch commit"]);
+    git(repoDir, ["checkout", "main"]);
+
+    // Condition (c): live active worktree holding merged branch -> PRESERVED
+    const wtLive = path.join(repoDir, "..", `wt-live-${path.basename(repoDir)}`);
+    tempRoots.push(wtLive);
+    git(repoDir, ["worktree", "add", "-b", "lognexus/scratch-live-wt", wtLive, postMergeBase]);
+
+    // Condition (d): freshly initialized 0-commit scopes (issue/* and custom/*) -> PRESERVED
+    git(repoDir, ["branch", "issue/202-zero-scope", postMergeBase]);
+    await initializeScopeState({
+      cwd: repoDir,
+      branch: "issue/202-zero-scope",
+      baseRefOrSha: postMergeBase,
+      linkedIssueId: 202,
+    });
+    git(repoDir, ["branch", "custom/zero-scope", postMergeBase]);
+    await initializeScopeState({
+      cwd: repoDir,
+      branch: "custom/zero-scope",
+      baseRefOrSha: postMergeBase,
+      extraBranchPrefixes: ["custom"],
+    });
+
+    // Condition (e): local scratch branch with remote tracking ref -> PRESERVED
+    git(repoDir, ["branch", "lognexus/scratch-remote", postMergeBase]);
+    git(repoDir, ["update-ref", "refs/remotes/origin/lognexus/scratch-remote", postMergeBase]);
+
+    // Unrelated non-residual prefixes -> PRESERVED
+    git(repoDir, ["branch", "feature/keep-me", postMergeBase]);
+    git(repoDir, ["branch", "other/keep-me", postMergeBase]);
+
+    const gcRes = await gcOrphanScopes({ cwd: repoDir, baseBranch: "main" });
+
+    expect(gcRes.archived).toContain("issue__201-merged-scope");
+    expect(gcRes.kept).toEqual(
+      expect.arrayContaining(["issue__202-zero-scope", "custom__zero-scope"]),
+    );
+    expect(gcRes.prunedBranches).toEqual(
+      expect.arrayContaining([
+        "custom/merged-free",
+        "issue/201-merged-scope",
+        "lognexus/nested/sub_1.0",
+        "lognexus/scratch-free",
+        "lognexus/scratch-stale-wt",
+      ]),
+    );
+    expect(gcRes.prunedBranches).not.toContain("lognexus/scratch-unmerged");
+    expect(gcRes.prunedBranches).not.toContain("lognexus/scratch-live-wt");
+    expect(gcRes.prunedBranches).not.toContain("issue/202-zero-scope");
+    expect(gcRes.prunedBranches).not.toContain("custom/zero-scope");
+    expect(gcRes.prunedBranches).not.toContain("lognexus/scratch-remote");
+    expect(gcRes.prunedBranches).not.toContain("feature/keep-me");
+    expect(gcRes.prunedBranches).not.toContain("other/keep-me");
+
+    for (const deleted of [
+      "custom/merged-free",
+      "issue/201-merged-scope",
+      "lognexus/nested/sub_1.0",
+      "lognexus/scratch-free",
+      "lognexus/scratch-stale-wt",
+    ]) {
+      expect(git(repoDir, ["branch", "--list", deleted])).toBe("");
+    }
+    for (const preserved of [
+      "lognexus/scratch-unmerged",
+      "lognexus/scratch-live-wt",
+      "issue/202-zero-scope",
+      "custom/zero-scope",
+      "lognexus/scratch-remote",
+      "feature/keep-me",
+      "other/keep-me",
+    ]) {
+      expect(git(repoDir, ["branch", "--list", preserved])).toContain(preserved);
+    }
+  }, 120_000);
 });

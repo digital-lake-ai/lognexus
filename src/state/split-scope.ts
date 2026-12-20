@@ -2176,18 +2176,19 @@ export function listRemoteTrackingBranches(cwd: string): Set<string> {
           .sort((a, b) => b.length - a.length)
       : [];
 
-  const refsRes = execGitSafe(
-    ["for-each-ref", "--format=%(refname)%x00%(symref)", "refs/remotes/"],
-    { cwd, allowNonZero: true, trimOutput: false },
-  );
+  const refsRes = execGitSafe(["for-each-ref", "--format=%(refname)\t%(symref)", "refs/remotes/"], {
+    cwd,
+    allowNonZero: true,
+    trimOutput: false,
+  });
   const out = new Set<string>();
   if (refsRes.exitCode !== 0 || !refsRes.stdout) return out;
 
   for (const rawLine of refsRes.stdout.split(/\r?\n/)) {
     if (!rawLine) continue;
-    const nulIdx = rawLine.indexOf("\u0000");
-    const fullRef = (nulIdx >= 0 ? rawLine.slice(0, nulIdx) : rawLine).trim();
-    const symref = (nulIdx >= 0 ? rawLine.slice(nulIdx + 1) : "").trim();
+    const tabIdx = rawLine.indexOf("\t");
+    const fullRef = (tabIdx >= 0 ? rawLine.slice(0, tabIdx) : rawLine).trim();
+    const symref = (tabIdx >= 0 ? rawLine.slice(tabIdx + 1) : "").trim();
     if (!fullRef || symref || !fullRef.startsWith("refs/remotes/")) continue;
 
     const rest = fullRef.slice("refs/remotes/".length);

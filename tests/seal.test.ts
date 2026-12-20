@@ -813,4 +813,157 @@ describe("Safe PR Merge & Deterministic Seal Pipeline (src/pr/merge.ts + src/pr/
     expect(recordedArgs).not.toContain("--delete-branch");
     expect(git(["ls-remote", "--heads", "origin", branch], fx.mainRepo)).toBe("");
   }, 120_000);
+
+  it("prunes stale missing worktrees in seal residuals and cleans merged lognexus/* + policy custom/* branches under 5-condition guards", async () => {
+    const fx = await setupSealFixture({ withAllowedSigners: false });
+    await fsp.writeFile(
+      path.join(fx.mainRepo, ".lognexus", "policy.json"),
+      JSON.stringify({ extraBranchPrefixes: ["custom"] }, null, 2),
+      "utf8",
+    );
+    git(["add", ".lognexus/policy.json"], fx.mainRepo);
+    git(["commit", "-m", "chore(#0/T0): allow custom branch prefix"], fx.mainRepo);
+    git(["push", "origin", "main"], fx.mainRepo);
+    const policyBaseSha = git(["rev-parse", "HEAD"], fx.mainRepo);
+
+    const branch = "issue/157-seal-residuals";
+    git(["branch", branch, policyBaseSha], fx.mainRepo);
+    git(["worktree", "add", fx.worktreeDir, branch], fx.mainRepo);
+    await initializeScopeState({
+      cwd: fx.worktreeDir,
+      branch,
+      baseRefOrSha: policyBaseSha,
+      linkedIssueId: 157,
+    });
+    await fsp.mkdir(path.join(fx.worktreeDir, "src"), { recursive: true });
+    await fsp.writeFile(
+      path.join(fx.worktreeDir, "src", "feature.ts"),
+      "export const feature = 1;\n",
+      "utf8",
+    );
+    git(["add", "src/feature.ts"], fx.worktreeDir);
+    git(
+      [
+        "commit",
+        "-m",
+        "feat(#157/T1): implement seal residual target",
+        "-m",
+        "Authored-by: google/gemini-4-hydrogen-high (antigravity)",
+      ],
+      fx.worktreeDir,
+    );
+    git(["push", "-u", "origin", branch], fx.worktreeDir);
+    const tipSha = git(["rev-parse", "HEAD"], fx.worktreeDir);
+
+    await prepareTaskReview({
+      cwd: fx.worktreeDir,
+      taskId: "T1",
+      verdict: "APPROVED",
+      summary: "Approved for seal residual verification",
+      reviewer: "google/gemini-4-neon-high (antigravity)",
+    });
+
+    // Stale missing worktree on lognexus/* must be pruned by git worktree prune before listing residuals
+    const staleWt = path.join(fx.root, "stale-scratch-wt");
+    git(
+      ["worktree", "add", "-b", "lognexus/scratch-stale-seal", staleWt, policyBaseSha],
+      fx.mainRepo,
+    );
+    await fsp.rm(staleWt, { recursive: true, force: true });
+
+    // Eligible local custom/* branch from policy.json
+    git(["branch", "custom/merged-seal-free", policyBaseSha], fx.mainRepo);
+
+    // Preserved (e): local scratch branch with remote ref
+    git(["branch", "lognexus/scratch-remote-seal", policyBaseSha], fx.mainRepo);
+    git(["push", "-u", "origin", "lognexus/scratch-remote-seal"], fx.mainRepo);
+
+    // Preserved (d): freshly initialized 0-commit scope branch
+    git(["branch", "issue/158-zero-seal", policyBaseSha], fx.mainRepo);
+    await initializeScopeState({
+      cwd: fx.mainRepo,
+      branch: "issue/158-zero-seal",
+      baseRefOrSha: policyBaseSha,
+      linkedIssueId: 158,
+    });
+
+    // Preserved (c): live linked worktree holding merged scratch branch
+    const liveWt = path.join(fx.root, "live-scratch-wt");
+    git(
+      ["worktree", "add", "-b", "lognexus/scratch-live-seal", liveWt, policyBaseSha],
+      fx.mainRepo,
+    );
+
+    const dryRes = await executeSafeSeal({
+      cwd: fx.mainRepo,
+      explicitScope: "issue__157-seal-residuals",
+      dryRun: true,
+      prRef: "157",
+      inspectRemotePrFn: () => ({
+        number: 157,
+        state: "OPEN",
+        headRefOid: tipSha,
+        headRefName: branch,
+        baseRefName: "main",
+      }),
+      [TEST_TTY_BYPASS_SYMBOL]: true,
+      isTty: true,
+    });
+    expect(dryRes.residuals?.prunableFreeBranches).toEqual(
+      expect.arrayContaining(["custom/merged-seal-free", "lognexus/scratch-stale-seal"]),
+    );
+    expect(dryRes.residuals?.prunableFreeBranches).not.toContain("lognexus/scratch-remote-seal");
+    expect(dryRes.residuals?.prunableFreeBranches).not.toContain("issue/158-zero-seal");
+    expect(dryRes.residuals?.prunableFreeBranches).not.toContain("lognexus/scratch-live-seal");
+    expect(dryRes.residuals?.retainedWorktrees.map((w) => w.branch)).toContain(
+      "lognexus/scratch-live-seal",
+    );
+    expect(dryRes.residuals?.retainedWorktrees.map((w) => w.branch)).not.toContain(
+      "lognexus/scratch-stale-seal",
+    );
+
+    git(["worktree", "remove", fx.worktreeDir], fx.mainRepo);
+
+    const liveRes = await executeSafeSeal({
+      cwd: fx.mainRepo,
+      explicitScope: "issue__157-seal-residuals",
+      prRef: "157",
+      confirmFn: async () => true,
+      inspectRemotePrFn: () => ({
+        number: 157,
+        state: "OPEN",
+        headRefOid: tipSha,
+        headRefName: branch,
+        baseRefName: "main",
+      }),
+      ghMergeExecFn: () => {
+        const simClone = path.join(fx.root, "sim-gh-merge-residuals");
+        ghGit(["clone", "--branch", "main", fx.bareOrigin, simClone], fx.root);
+        writeRepoIdentity(simClone, GITHUB_IDENTITY);
+        ghGit(["fetch", "origin", branch], simClone);
+        ghGit(["merge", "--no-ff", "-m", "Merge PR #157", `origin/${branch}`], simClone);
+        ghGit(["push", "origin", "main"], simClone);
+      },
+      [TEST_TTY_BYPASS_SYMBOL]: true,
+      isTty: true,
+    });
+
+    expect(liveRes.residuals?.cleanedFreeBranches).toEqual(
+      expect.arrayContaining([branch, "custom/merged-seal-free", "lognexus/scratch-stale-seal"]),
+    );
+    expect(liveRes.residuals?.cleanedFreeBranches).not.toContain("lognexus/scratch-remote-seal");
+    expect(liveRes.residuals?.cleanedFreeBranches).not.toContain("issue/158-zero-seal");
+    expect(liveRes.residuals?.cleanedFreeBranches).not.toContain("lognexus/scratch-live-seal");
+    expect(git(["branch", "--list", "lognexus/scratch-stale-seal"], fx.mainRepo)).toBe("");
+    expect(git(["branch", "--list", "custom/merged-seal-free"], fx.mainRepo)).toBe("");
+    expect(git(["branch", "--list", "lognexus/scratch-remote-seal"], fx.mainRepo)).toContain(
+      "lognexus/scratch-remote-seal",
+    );
+    expect(git(["branch", "--list", "issue/158-zero-seal"], fx.mainRepo)).toContain(
+      "issue/158-zero-seal",
+    );
+    expect(git(["branch", "--list", "lognexus/scratch-live-seal"], fx.mainRepo)).toContain(
+      "lognexus/scratch-live-seal",
+    );
+  }, 240_000);
 });

@@ -10,6 +10,7 @@ import {
 } from "../src/audit/audit-v2.js";
 import {
   prepareTaskReview,
+  readRangeCommits,
   signTaskReview,
   TEST_TTY_BYPASS_SYMBOL,
 } from "../src/audit/sshsig-review.js";
@@ -619,5 +620,99 @@ describe("Audit V2 Invariant Engine (src/audit/audit-v2.ts)", () => {
     expect(renameAudit.valid).toBe(false);
     expect(renameAudit.checks.find((c) => c.id === "INV-5")?.passed).toBe(false);
     expect(renameAudit.errors.some((e) => e.includes("outside.ts"))).toBe(true);
+  }, 120_000);
+
+  it("captures %an/%ae in readRangeCommits and emits explicit [BOT-PR] guidance in INV-3/INV-4 for dependabot[bot] and other [bot] commits", async () => {
+    const fx = await createAuditV2Repo({ withSigners: false });
+    git(["checkout", "-b", "dependabot/npm-and-yarn/types-node-26.6.12", fx.baseSha], fx.repoDir);
+    await fsp.writeFile(path.join(fx.repoDir, "package.json"), '{"name":"bot-test"}\n', "utf8");
+    git(["add", "package.json"], fx.repoDir);
+    git(
+      [
+        "-c",
+        "user.name=dependabot[bot]",
+        "-c",
+        "user.email=49699333+dependabot[bot]@users.noreply.github.com",
+        "commit",
+        "--author=dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>",
+        "-m",
+        "chore(deps): bump @types/node from 26.6.11 to 26.6.12",
+      ],
+      fx.repoDir,
+    );
+
+    const headSha = git(["rev-parse", "HEAD"], fx.repoDir);
+    const commits = readRangeCommits(fx.repoDir, fx.baseSha, headSha);
+    expect(commits).toHaveLength(1);
+    expect(commits[0]?.gitAuthorName).toBe("dependabot[bot]");
+    expect(commits[0]?.gitAuthorEmail).toBe("49699333+dependabot[bot]@users.noreply.github.com");
+
+    const botAudit = await runAuditV2({
+      cwd: fx.repoDir,
+      baseRefOrSha: "main",
+      headRefOrSha: "HEAD",
+    });
+    expect(botAudit.valid).toBe(false);
+    const inv3 = botAudit.checks.find((c) => c.id === "INV-3");
+    const inv4 = botAudit.checks.find((c) => c.id === "INV-4");
+    expect(inv3?.passed).toBe(false);
+    expect(inv4?.passed).toBe(false);
+    expect(inv3?.details.some((d) => d.includes("[BOT-PR]") && d.includes("dependabot[bot]"))).toBe(
+      true,
+    );
+    expect(inv4?.details.some((d) => d.includes("[BOT-PR]") && d.includes("dependabot[bot]"))).toBe(
+      true,
+    );
+    expect(inv3?.details.some((d) => /absorb/i.test(d))).toBe(true);
+
+    // Also verify renovate[bot], github-actions[bot], and generic [bot] suffix commits emit [BOT-PR]
+    for (const bot of [
+      { name: "renovate[bot]", email: "29139614+renovate[bot]@users.noreply.github.com" },
+      {
+        name: "github-actions[bot]",
+        email: "41898282+github-actions[bot]@users.noreply.github.com",
+      },
+      { name: "snyk[bot]", email: "12345+snyk[bot]@users.noreply.github.com" },
+    ]) {
+      git(["checkout", "-B", "issue/157-bot-variant", fx.baseSha], fx.repoDir);
+      await fsp.writeFile(path.join(fx.repoDir, "README.md"), `# ${bot.name}\n`, "utf8");
+      git(["add", "README.md"], fx.repoDir);
+      git(
+        ["commit", `--author=${bot.name} <${bot.email}>`, "-m", "chore(deps): automated update"],
+        fx.repoDir,
+      );
+      const variantAudit = await runAuditV2({
+        cwd: fx.repoDir,
+        baseRefOrSha: "main",
+        headRefOrSha: "HEAD",
+      });
+      expect(
+        variantAudit.checks
+          .find((c) => c.id === "INV-3")
+          ?.details.some((d) => d.includes("[BOT-PR]") && d.includes(bot.name)),
+      ).toBe(true);
+      expect(
+        variantAudit.checks
+          .find((c) => c.id === "INV-4")
+          ?.details.some((d) => d.includes("[BOT-PR]") && d.includes(bot.name)),
+      ).toBe(true);
+    }
+
+    // Standard non-bot missing-trailer commit preserves non-bot message without [BOT-PR]
+    git(["checkout", "-B", "issue/157-human-missing-trailer", fx.baseSha], fx.repoDir);
+    await fsp.writeFile(path.join(fx.repoDir, "README.md"), "# human\n", "utf8");
+    git(["add", "README.md"], fx.repoDir);
+    git(
+      ["commit", "--author=Human Dev <human@example.com>", "-m", "chore: missing trailer"],
+      fx.repoDir,
+    );
+    const humanAudit = await runAuditV2({
+      cwd: fx.repoDir,
+      baseRefOrSha: "main",
+      headRefOrSha: "HEAD",
+    });
+    expect(
+      humanAudit.checks.find((c) => c.id === "INV-3")?.details.some((d) => d.includes("[BOT-PR]")),
+    ).toBe(false);
   }, 120_000);
 });
