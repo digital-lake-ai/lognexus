@@ -174,6 +174,17 @@ function resolveEffectiveProtectedList(
   }
 }
 
+export const LOGNEXUS_SCRATCH_BRANCH_REGEX = /^lognexus\/[A-Za-z0-9._/-]+$/;
+
+export interface GitWorktreeEntry {
+  worktreePath: string;
+  headSha: string | null;
+  branch: string | null;
+  detached: boolean;
+  bare: boolean;
+  prunable: boolean;
+}
+
 function buildStrictBranchRegex(extraBranchPrefixes?: readonly string[]): RegExp {
   const extras = normalizeExtraPrefixes(extraBranchPrefixes);
   const builtin = "(?:issue|security)\\/(?:[0-9]+|[a-z][a-z0-9]*-[0-9]+)-[a-z0-9]+(?:-[a-z0-9]+)*";
@@ -2075,19 +2086,193 @@ export function detectBranchRangeDrift(
   });
 }
 
-/** Collects orphan or already-merged scopes whose branches are absent or integrated into `baseBranch` (`D5` + `F-1`). */
+/** Resolves allowed contract & residual branch prefixes (`issue`, `security`, plus policy `extraBranchPrefixes`). */
+export function resolveResidualBranchPrefixes(
+  cwd: string,
+  extraBranchPrefixes?: readonly string[],
+  baseRef = "main",
+): string[] {
+  const extras = resolveEffectiveExtraBranchPrefixes(cwd, extraBranchPrefixes, baseRef);
+  return ["issue", "security", ...extras];
+}
+
+/** Matches residual `lognexus/*` scratch branches as well as `issue/*`, `security/*`, and policy `<prefix>/*`. */
+export function isResidualBranchName(branch: string, allowedPrefixes: readonly string[]): boolean {
+  if (LOGNEXUS_SCRATCH_BRANCH_REGEX.test(branch)) return true;
+  const slashIdx = branch.indexOf("/");
+  if (slashIdx <= 0) return false;
+  return allowedPrefixes.includes(branch.slice(0, slashIdx).toLowerCase());
+}
+
+/** Prunes stale missing worktree entries before inspecting live worktrees. */
+export function pruneGitWorktrees(cwd: string): void {
+  execGitSafe(["worktree", "prune"], {
+    cwd,
+    allowNonZero: true,
+  });
+}
+
+/** Lists Git worktrees via `git worktree list --porcelain` (pruning stale entries first by default). */
+export function listGitWorktrees(
+  ws: GitWorkspacePaths,
+  options: { prune?: boolean } = {},
+): GitWorktreeEntry[] {
+  if (options.prune !== false) {
+    pruneGitWorktrees(ws.worktreeRoot);
+  }
+  const res = execGitSafe(["worktree", "list", "--porcelain"], {
+    cwd: ws.worktreeRoot,
+    allowNonZero: true,
+  });
+  if (res.exitCode !== 0 || !res.stdout) return [];
+
+  const entries: GitWorktreeEntry[] = [];
+  let current: GitWorktreeEntry | null = null;
+  const flush = () => {
+    if (current) {
+      entries.push(current);
+      current = null;
+    }
+  };
+
+  for (const rawLine of res.stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (line === "") {
+      flush();
+      continue;
+    }
+    if (line.startsWith("worktree ")) {
+      flush();
+      current = {
+        worktreePath: line.slice("worktree ".length).trim(),
+        headSha: null,
+        branch: null,
+        detached: false,
+        bare: false,
+        prunable: false,
+      };
+    } else if (current) {
+      if (line.startsWith("HEAD ")) current.headSha = line.slice("HEAD ".length).trim();
+      else if (line.startsWith("branch refs/heads/")) {
+        current.branch = line.slice("branch refs/heads/".length).trim();
+      } else if (line === "detached") current.detached = true;
+      else if (line === "bare") current.bare = true;
+      else if (line === "prunable" || line.startsWith("prunable ")) current.prunable = true;
+    }
+  }
+  flush();
+  return entries;
+}
+
+/** Lists branch names that have a live `refs/remotes/<remote>/<branch>` tracking ref. */
+export function listRemoteTrackingBranches(cwd: string): Set<string> {
+  const remotesRes = execGitSafe(["remote"], { cwd, allowNonZero: true });
+  const configuredRemotes =
+    remotesRes.exitCode === 0 && remotesRes.stdout
+      ? remotesRes.stdout
+          .split(/\r?\n/)
+          .map((r) => r.trim())
+          .filter(Boolean)
+          .sort((a, b) => b.length - a.length)
+      : [];
+
+  const refsRes = execGitSafe(
+    ["for-each-ref", "--format=%(refname)%x00%(symref)", "refs/remotes/"],
+    { cwd, allowNonZero: true, trimOutput: false },
+  );
+  const out = new Set<string>();
+  if (refsRes.exitCode !== 0 || !refsRes.stdout) return out;
+
+  for (const rawLine of refsRes.stdout.split(/\r?\n/)) {
+    if (!rawLine) continue;
+    const nulIdx = rawLine.indexOf("\u0000");
+    const fullRef = (nulIdx >= 0 ? rawLine.slice(0, nulIdx) : rawLine).trim();
+    const symref = (nulIdx >= 0 ? rawLine.slice(nulIdx + 1) : "").trim();
+    if (!fullRef || symref || !fullRef.startsWith("refs/remotes/")) continue;
+
+    const rest = fullRef.slice("refs/remotes/".length);
+    if (!rest) continue;
+
+    let branch: string | null = null;
+    for (const remote of configuredRemotes) {
+      if (rest.startsWith(`${remote}/`)) {
+        branch = rest.slice(remote.length + 1);
+        break;
+      }
+    }
+    if (branch === null) {
+      const firstSlash = rest.indexOf("/");
+      if (firstSlash > 0) {
+        branch = rest.slice(firstSlash + 1);
+      }
+    }
+    if (branch && branch !== "HEAD") {
+      out.add(branch);
+    }
+  }
+  return out;
+}
+
+/** Verifies `git rev-list --count <base>..refs/heads/<branch>` equals `0` (fail-closed on Git error). */
+export function hasZeroCommitsAheadOfBase(
+  cwd: string,
+  baseCommitSha: string,
+  branch: string,
+): boolean {
+  const res = execGitSafe(["rev-list", "--count", `${baseCommitSha}..refs/heads/${branch}`], {
+    cwd,
+    allowNonZero: true,
+  });
+  if (res.exitCode !== 0) return false;
+  const trimmed = res.stdout.trim();
+  if (!/^\d+$/.test(trimmed)) return false;
+  return Number.parseInt(trimmed, 10) === 0;
+}
+
+/** Collects all branch names currently associated with an active Split-Scope under `--git-common-dir/lognexus/scopes`. */
+export async function collectActiveScopeBranches(
+  ws: GitWorkspacePaths,
+  extraBranchPrefixes?: readonly string[],
+): Promise<Set<string>> {
+  const scopesRoot = path.join(ws.gitCommonDir, "lognexus", "scopes");
+  const activeBranches = new Set<string>();
+  if (!fs.existsSync(scopesRoot)) return activeBranches;
+
+  const entries = await fsp.readdir(scopesRoot, { withFileTypes: true });
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    try {
+      const parsed = parseScopeIdentifier(entry.name, extraBranchPrefixes);
+      activeBranches.add(parsed.branch);
+    } catch {
+      // Directory name may use a non-standard prefix; still inspect state.json below.
+    }
+    const state = await readJsonResilient<ScopeStateV2>(
+      path.join(scopesRoot, entry.name, "state.json"),
+    );
+    if (state?.branch?.trim()) {
+      activeBranches.add(state.branch.trim());
+    }
+  }
+  return activeBranches;
+}
+
+/** Collects orphan or already-merged scopes whose branches are absent or integrated into `baseBranch` (`D5` + `F-1`), and safely prunes eligible local residual branches. */
 export async function gcOrphanScopes(
   options: {
     cwd?: string;
     purge?: boolean;
     baseBranch?: string;
     extraBranchPrefixes?: readonly string[];
+    pruneBranches?: boolean;
   } = {},
-): Promise<{ archived: string[]; kept: string[]; failed: string[] }> {
+): Promise<{
+  archived: string[];
+  kept: string[];
+  failed: string[];
+  prunedBranches: string[];
+}> {
   const ws = resolveGitWorkspace(options.cwd);
-  const scopesRoot = path.join(ws.gitCommonDir, "lognexus", "scopes");
-  if (!fs.existsSync(scopesRoot)) return { archived: [], kept: [], failed: [] };
-
   const baseBranch = options.baseBranch ?? "main";
   const extraPrefixes = resolveEffectiveExtraBranchPrefixes(
     ws.worktreeRoot,
@@ -2096,10 +2281,13 @@ export async function gcOrphanScopes(
   );
   const strictKeyRegex = buildStrictScopeKeyRegex(extraPrefixes);
 
-  const entries = await fsp.readdir(scopesRoot, { withFileTypes: true });
+  pruneGitWorktrees(ws.worktreeRoot);
+
+  const scopesRoot = path.join(ws.gitCommonDir, "lognexus", "scopes");
   const archived: string[] = [];
   const kept: string[] = [];
   const failed: string[] = [];
+  const prunedBranches: string[] = [];
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const branchTips = listLocalBranchTips(ws.worktreeRoot);
   const resolvedBase = resolveBaseCommitRef(ws.worktreeRoot, baseBranch);
@@ -2107,30 +2295,80 @@ export async function gcOrphanScopes(
     ? listMergedLocalBranches(ws.worktreeRoot, resolvedBase)
     : new Set<string>();
 
-  for (const entry of entries) {
-    if (!entry.isDirectory() || !strictKeyRegex.test(entry.name)) continue;
-    try {
-      const branch = scopeKeyToBranch(entry.name, extraPrefixes);
-      const tipSha = branchTips.get(branch);
-      if (tipSha) {
-        const state = await readJsonResilient<ScopeStateV2>(
-          getScopePaths(ws, entry.name).stateFilePath,
-        );
-        if (
-          isScopeMergedIntoBase(ws, state, tipSha, baseBranch, { resolvedBase, mergedBranches })
-        ) {
-          await archiveScopeDirLocked(ws, entry.name, `merged-${stamp}`, Boolean(options.purge));
-          archived.push(entry.name);
+  if (fs.existsSync(scopesRoot)) {
+    const entries = await fsp.readdir(scopesRoot, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !strictKeyRegex.test(entry.name)) continue;
+      try {
+        const branch = scopeKeyToBranch(entry.name, extraPrefixes);
+        const tipSha = branchTips.get(branch);
+        if (tipSha) {
+          const state = await readJsonResilient<ScopeStateV2>(
+            getScopePaths(ws, entry.name).stateFilePath,
+          );
+          if (
+            isScopeMergedIntoBase(ws, state, tipSha, baseBranch, { resolvedBase, mergedBranches })
+          ) {
+            await archiveScopeDirLocked(ws, entry.name, `merged-${stamp}`, Boolean(options.purge));
+            archived.push(entry.name);
+            continue;
+          }
+          kept.push(entry.name);
           continue;
         }
-        kept.push(entry.name);
-        continue;
+        await archiveScopeDirLocked(ws, entry.name, `gc-${stamp}`, Boolean(options.purge));
+        archived.push(entry.name);
+      } catch {
+        failed.push(entry.name);
       }
-      await archiveScopeDirLocked(ws, entry.name, `gc-${stamp}`, Boolean(options.purge));
-      archived.push(entry.name);
-    } catch {
-      failed.push(entry.name);
     }
   }
-  return { archived, kept, failed };
+
+  if (options.pruneBranches !== false && resolvedBase) {
+    const worktrees = listGitWorktrees(ws, { prune: false });
+    const activeWorktreeBranches = new Set<string>();
+    for (const wt of worktrees) {
+      if (!wt.bare && !wt.prunable && wt.branch) {
+        activeWorktreeBranches.add(wt.branch);
+      }
+    }
+
+    const activeScopeBranches = await collectActiveScopeBranches(ws, extraPrefixes);
+    const remoteBranches = listRemoteTrackingBranches(ws.worktreeRoot);
+    const allowedPrefixes = resolveResidualBranchPrefixes(
+      ws.worktreeRoot,
+      options.extraBranchPrefixes,
+      baseBranch,
+    );
+    const normalizedBase = baseBranch
+      .replace(/^refs\/heads\//, "")
+      .replace(/^refs\/remotes\/[^/]+\//, "")
+      .replace(/^origin\//, "");
+
+    for (const branch of Array.from(mergedBranches).sort()) {
+      if (
+        branch === baseBranch ||
+        branch === normalizedBase ||
+        branch === "main" ||
+        branch === "master"
+      ) {
+        continue;
+      }
+      if (!isResidualBranchName(branch, allowedPrefixes)) continue;
+      if (activeWorktreeBranches.has(branch)) continue;
+      if (activeScopeBranches.has(branch)) continue;
+      if (remoteBranches.has(branch)) continue;
+      if (!hasZeroCommitsAheadOfBase(ws.worktreeRoot, resolvedBase, branch)) continue;
+
+      const delRes = execGitSafe(["branch", "-d", branch], {
+        cwd: ws.worktreeRoot,
+        allowNonZero: true,
+      });
+      if (delRes.exitCode === 0) {
+        prunedBranches.push(branch);
+      }
+    }
+  }
+
+  return { archived, kept, failed, prunedBranches };
 }

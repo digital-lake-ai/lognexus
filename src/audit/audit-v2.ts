@@ -24,11 +24,32 @@ import {
   resolveEffectiveSshsigRequirement,
 } from "./policy.js";
 import {
+  type ParsedCommitMeta,
   type ReviewAttestationV1,
   readRangeCommits,
   validateSafeCommitishRef,
   verifyBranchReviews,
 } from "./sshsig-review.js";
+
+const KNOWN_BOT_AUTHORS = new Set(["dependabot[bot]", "renovate[bot]", "github-actions[bot]"]);
+
+function detectBotGitAuthor(commit: ParsedCommitMeta): string | null {
+  const name = commit.gitAuthorName?.trim() ?? "";
+  const email = commit.gitAuthorEmail?.trim() ?? "";
+  const lowerName = name.toLowerCase();
+  const lowerEmail = email.toLowerCase();
+  const emailLocal = lowerEmail.includes("@") ? (lowerEmail.split("@")[0] ?? "") : lowerEmail;
+
+  if (
+    KNOWN_BOT_AUTHORS.has(lowerName) ||
+    lowerName.endsWith("[bot]") ||
+    KNOWN_BOT_AUTHORS.has(emailLocal) ||
+    emailLocal.endsWith("[bot]")
+  ) {
+    return name || email;
+  }
+  return null;
+}
 
 const HEX_COMMIT_SHA_REGEX = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 
@@ -524,6 +545,7 @@ export async function runAuditV2(params: AuditV2Params = {}): Promise<AuditV2Res
   }
 
   for (const commit of commits) {
+    const botAuthor = detectBotGitAuthor(commit);
     if (commit.parents.length <= 1) {
       if (
         commit.authors.length !== 1 ||
@@ -531,7 +553,9 @@ export async function runAuditV2(params: AuditV2Params = {}): Promise<AuditV2Res
         parseIdentity(commit.authors[0] ?? null)?.family.endsWith("/unresolved")
       ) {
         inv3Details.push(
-          `Commit ${commit.sha.slice(0, 7)} must have exactly 1 valid Authored-by trailer.`,
+          botAuthor
+            ? `[BOT-PR] Commit ${commit.sha.slice(0, 7)} was authored by automated bot "${botAuthor}" without a valid Authored-by trailer. Absorb this dependency update into a governed task commit (e.g. cherry-pick/apply onto an issue/* branch with lognexus commit).`
+            : `Commit ${commit.sha.slice(0, 7)} must have exactly 1 valid Authored-by trailer.`,
         );
       }
       if (commit.reviewers.length > 0) {
@@ -552,7 +576,9 @@ export async function runAuditV2(params: AuditV2Params = {}): Promise<AuditV2Res
     let taskKey: string | null = null;
     if (!subjMatch?.[2]) {
       inv4Details.push(
-        `Commit ${commit.sha.slice(0, 7)} subject violates convention "<type>(#<id>/T<n>): <summary>": "${commit.subject}".`,
+        botAuthor
+          ? `[BOT-PR] Commit ${commit.sha.slice(0, 7)} from automated bot "${botAuthor}" violates governed subject convention "<type>(#<id>/T<n>): <summary>": "${commit.subject}". Absorb the update into a governed issue/* task commit instead of auditing the raw bot commit.`
+          : `Commit ${commit.sha.slice(0, 7)} subject violates convention "<type>(#<id>/T<n>): <summary>": "${commit.subject}".`,
       );
     } else {
       taskKey = subjMatch[2].toUpperCase();

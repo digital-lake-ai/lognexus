@@ -117,6 +117,8 @@ export interface ParsedCommitMeta {
   authors: string[];
   reviewers: string[];
   plannedBy: string[];
+  gitAuthorName?: string;
+  gitAuthorEmail?: string;
 }
 
 export type RangeCommitInfo = ParsedCommitMeta;
@@ -245,7 +247,7 @@ export function evaluateReviewerSeparation(
 
 export function readRangeCommits(cwd: string, baseSha: string, tipSha: string): RangeCommitInfo[] {
   const fmt =
-    "%x1e%H%x00%P%x00%s%x00%T%x00%(trailers:key=Authored-by,valueonly,separator=%x1f)%x00%(trailers:key=Reviewed-by,valueonly,separator=%x1f)%x00%(trailers:key=Planned-by,valueonly,separator=%x1f)";
+    "%x1e%H%x00%P%x00%s%x00%T%x00%(trailers:key=Authored-by,valueonly,separator=%x1f)%x00%(trailers:key=Reviewed-by,valueonly,separator=%x1f)%x00%(trailers:key=Planned-by,valueonly,separator=%x1f)%x00%an%x00%ae";
   const res = execGitSafe(["log", "--reverse", `--format=${fmt}`, `${baseSha}..${tipSha}`], {
     cwd,
   });
@@ -263,7 +265,11 @@ export function readRangeCommits(cwd: string, baseSha: string, tipSha: string): 
       authorsRaw = "",
       reviewersRaw = "",
       plannedByRaw = "",
+      gitAuthorNameRaw = "",
+      gitAuthorEmailRaw = "",
     ] = trimmed.split("\u0000");
+    const gitAuthorName = gitAuthorNameRaw.trim();
+    const gitAuthorEmail = gitAuthorEmailRaw.trim();
     commits.push({
       sha: sha.trim(),
       parents: parentsRaw.trim() ? parentsRaw.trim().split(/\s+/) : [],
@@ -281,6 +287,8 @@ export function readRangeCommits(cwd: string, baseSha: string, tipSha: string): 
         .split("\u001f")
         .map((s) => s.trim())
         .filter(Boolean),
+      ...(gitAuthorName ? { gitAuthorName } : {}),
+      ...(gitAuthorEmail ? { gitAuthorEmail } : {}),
     });
   }
   return commits;
