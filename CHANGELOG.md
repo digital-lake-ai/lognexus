@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.8.2] - 2026-12-20
+
+### Security
+- **`Orchestrator <Vendor Model>` & Slash-Prefix Gate Unwrapping (`src/audit/audit.ts`, `src/telemetry/detector.ts`, `src/telemetry/collector.ts`, `#156`):** Unwrapped space-separated `Orchestrator <Vendor Model>` and `<client>/orchestrator-<vendor-model>` prefixes before vendor and canonical family resolution, closing `checkReviewGate` self-approval bypasses across `intra-fleet` and `cross-vendor` modes, preventing `antigravity/orchestrator-claude-*` from being misclassified as `gemini/carbon`, and keeping model-less `Orchestrator` identities rejected as ambiguous.
+
+### Added
+- **`Gemini Helium` `tier-2` Routing (`src/audit/audit.ts`, `src/telemetry/detector.ts`, `src/scaffold.ts`, `src/mcp/prompts.ts`, `#156`):** Registered `helium` / `4-helium` -> `gemini/helium` in `CANONICAL_FLAGSHIP_BASENAMES`, classified `Gemini Helium` variants before the generic `"gemini" + "high"` `flash-high` fallback, routed them to `tier-2`, and documented `Gemini Helium` alongside `Gemini 4 Hydrogen` across routing templates, governance docs, and `site/`.
+- **5-Condition Scratch-Branch & Worktree Pruning (`src/state/split-scope.ts`, `src/pr/seal.ts`, `#157`):** Added `git worktree prune` before inspecting worktrees and broadened safe `git branch -d` pruning (`prunedBranches`) across `lognexus/*`, `issue/*`, `security/*`, and policy-defined `extraBranchPrefixes` when branches are merged, `0`-ahead, unmounted, scope-free, and absent on remote.
+- **`[BOT-PR]` Diagnostics in `audit-v2` (`src/audit/sshsig-review.ts`, `src/audit/audit-v2.ts`, `#157`):** Captured `%an`/`%ae` in `readRangeCommits` (`ParsedCommitMeta.gitAuthorName`/`gitAuthorEmail`) and emitted explicit `[BOT-PR]` guidance in `INV-3`/`INV-4` for raw automated bot commits (e.g. `dependabot[bot]`, `renovate[bot]`, `github-actions[bot]`).
+
+### Changed
+- **Dependency Alignment, Cohort Telemetry & Version Sync (`package.json`, `site/`, `docs/TELEMETRY_PRIVACY.md`):** Upgraded `@types/node` to `^26.6.12` (absorbing `#139`), refreshed Zero-PII cohort telemetry (`667` commits across `7` projects, `68.8%` weighted savings, `3,032,179` tokens saved), and synchronized all `7` version surfaces to `1.8.2` while preserving `minCriticalVersion: "0.0.0"`.
+
+---
+
 ## [1.8.1] - 2026-12-16
 
 ### Fixed
@@ -692,6 +707,7 @@ Official General Availability (GA) release of **LogNexus** — the universal, Gi
   - Strict linting and formatting via Biome.
   - Automated CI workflow on GitHub Actions.
 
+[1.8.2]: https://github.com/digital-lake-ai/lognexus/compare/v1.8.1...v1.8.2
 [1.8.1]: https://github.com/digital-lake-ai/lognexus/compare/v1.8.0...v1.8.1
 [1.8.0]: https://github.com/digital-lake-ai/lognexus/compare/v1.7.3...v1.8.0
 [1.7.3]: https://github.com/digital-lake-ai/lognexus/compare/v1.7.2...v1.7.3
