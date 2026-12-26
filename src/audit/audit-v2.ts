@@ -790,7 +790,11 @@ export async function runAuditV2(params: AuditV2Params = {}): Promise<AuditV2Res
       }
     }
     for (const p of candidatePaths) {
-      if (Object.hasOwn(ratifiedBlobs, p) && isRatifiedBlobMatch(ws, headSha, p, ratifiedBlobs)) {
+      if (
+        Object.hasOwn(ratifiedBlobs, p) &&
+        matchesAnyGlob(p, effectiveProtectedPatterns, { ignoreCase: true }) &&
+        isRatifiedBlobMatch(ws, headSha, p, ratifiedBlobs)
+      ) {
         verifiedRatifiedPaths.add(p);
       }
     }

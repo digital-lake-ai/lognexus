@@ -723,12 +723,12 @@ describe("Audit V2 Invariant Engine (src/audit/audit-v2.ts)", () => {
     ).toBe(false);
   }, 120_000);
 
-  it("exempts cryptographically verified vendored bundles (outside protectedPatterns) and renames from INV-8, and rejects stale OIDs", async () => {
+  it("exempts cryptographically verified protected vendored bundles and renames from INV-8, rejects stale OIDs, and keeps unprotected big source failing", async () => {
     const strict = await createAuditV2Repo({
       withSigners: true,
       policyJson: {
         profile: "default",
-        protectedPatterns: [".claude/**"],
+        protectedPatterns: [".claude/**", "vendor/**"],
       },
     });
     await fsp.mkdir(path.join(strict.repoDir, "vendor"), { recursive: true });
@@ -772,11 +772,21 @@ describe("Audit V2 Invariant Engine (src/audit/audit-v2.ts)", () => {
       strict.repoDir,
     );
 
-    // Pre-sign without --ci must still FAIL INV-8 because vendor/** is not in protectedPatterns
-    const preSignFail = await runAuditV2({ cwd: strict.repoDir, baseRefOrSha: seedSha });
-    expect(preSignFail.valid).toBe(false);
-    expect(preSignFail.checks.find((c) => c.id === "INV-8")?.passed).toBe(false);
-    expect(preSignFail.warnings.some((w) => w.startsWith("[INV-8]"))).toBe(false);
+    // Pre-sign without --ci warns on protected-only INV-8 excess while INV-5 still blocks unratified files
+    const preSignWarn = await runAuditV2({ cwd: strict.repoDir, baseRefOrSha: seedSha });
+    expect(preSignWarn.valid).toBe(false);
+    expect(preSignWarn.checks.find((c) => c.id === "INV-5")?.passed).toBe(false);
+    expect(preSignWarn.checks.find((c) => c.id === "INV-8")?.passed).toBe(true);
+    expect(preSignWarn.warnings.some((w) => w.startsWith("[INV-8]"))).toBe(true);
+
+    // Pre-sign under --ci must FAIL INV-8 until ratified
+    const preSignCiFail = await runAuditV2({
+      cwd: strict.repoDir,
+      baseRefOrSha: seedSha,
+      ci: true,
+    });
+    expect(preSignCiFail.valid).toBe(false);
+    expect(preSignCiFail.checks.find((c) => c.id === "INV-8")?.passed).toBe(false);
 
     const ratifiedBlobs: Record<string, string> = {
       "vendor/old.js": "DELETED",
@@ -852,7 +862,58 @@ describe("Audit V2 Invariant Engine (src/audit/audit-v2.ts)", () => {
     });
     expect(staleAudit.valid).toBe(false);
     expect(staleAudit.checks.find((c) => c.id === "INV-8")?.passed).toBe(false);
-    expect(staleAudit.checks.find((c) => c.id === "INV-6")?.passed).toBe(true);
+    expect(staleAudit.checks.find((c) => c.id === "INV-6")?.passed).toBe(false);
+    expect(
+      staleAudit.checks
+        .find((c) => c.id === "INV-6")
+        ?.details.some((d) => d.includes("vendor/bundle.js")),
+    ).toBe(true);
+
+    // Unprotected large source file MUST still FAIL INV-8 in --ci even when signed in ratifiedBlobs
+    git(["checkout", "-b", "issue/169-big-unprotected-src", seedSha], strict.repoDir);
+    await initializeScopeState({
+      cwd: strict.repoDir,
+      branch: "issue/169-big-unprotected-src",
+      baseRefOrSha: seedSha,
+      linkedIssueId: 169,
+    });
+    await fsp.mkdir(path.join(strict.repoDir, "src"), { recursive: true });
+    await fsp.writeFile(path.join(strict.repoDir, "src", "big.ts"), bigBundle, "utf8");
+    git(["add", "src/big.ts"], strict.repoDir);
+    git(
+      [
+        "commit",
+        "-m",
+        "feat(#169/T1): dump oversized unprotected source file",
+        "-m",
+        "Authored-by: google/gemini-4-hydrogen-high (antigravity)",
+      ],
+      strict.repoDir,
+    );
+    const bigSrcOid = git(["rev-parse", "--verify", "HEAD:src/big.ts"], strict.repoDir);
+    await prepareTaskReview({
+      cwd: strict.repoDir,
+      taskId: "T1",
+      allRangeCommits: true,
+      verdict: "APPROVED",
+      summary: "Attempt to ratify unprotected big source",
+      reviewer: "google/gemini-4-neon-high (antigravity)",
+    });
+    await signTaskReview({
+      cwd: strict.repoDir,
+      taskId: "T1",
+      keyPath: strict.keyPath,
+      signer: strict.signer,
+      ratifiedBlobs: { "src/big.ts": bigSrcOid },
+      [TEST_TTY_BYPASS_SYMBOL]: true,
+    });
+    const bigSrcAudit = await runAuditV2({
+      cwd: strict.repoDir,
+      baseRefOrSha: seedSha,
+      ci: true,
+    });
+    expect(bigSrcAudit.valid).toBe(false);
+    expect(bigSrcAudit.checks.find((c) => c.id === "INV-8")?.passed).toBe(false);
   }, 240_000);
 
   it("degrades pre-sign protected-only INV-8 excess to [WARN] outside --ci while keeping strict [FAIL] in --ci, --require-sshsig, and source excess", async () => {
