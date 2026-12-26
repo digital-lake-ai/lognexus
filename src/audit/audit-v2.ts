@@ -1,4 +1,4 @@
-import { execGitSafe, resolveGitWorkspace } from "../git/git-safe.js";
+import { execGitSafe, type GitWorkspacePaths, resolveGitWorkspace } from "../git/git-safe.js";
 import {
   LOGNEXUS_NOTES_REF,
   REVIEWS_NOTES_REF,
@@ -114,6 +114,7 @@ export interface AuditBaseDriftReport {
   targetBaseSha: string;
   changedFiles: string[];
   overlappingAllowedFiles: string[];
+  overlappingBranchFiles: string[];
   protectedFilesChanged: string[];
 }
 
@@ -237,9 +238,33 @@ function readRangeDiffAndNumstat(
   return result;
 }
 
+function isRatifiedBlobMatch(
+  ws: GitWorkspacePaths,
+  headSha: string,
+  filePath: string,
+  ratifiedBlobs: Readonly<Record<string, string>>,
+): boolean {
+  const rawExpected = ratifiedBlobs[filePath]?.trim();
+  if (!rawExpected) return false;
+  if (rawExpected.toUpperCase() === "DELETED") {
+    const existsRes = execGitSafe(["rev-parse", "--verify", "--quiet", `${headSha}:${filePath}`], {
+      cwd: ws.worktreeRoot,
+      allowNonZero: true,
+    });
+    return existsRes.exitCode !== 0;
+  }
+  const expectedOid = rawExpected.toLowerCase();
+  if (!HEX_COMMIT_SHA_REGEX.test(expectedOid)) return false;
+  const blobRes = execGitSafe(["rev-parse", "--verify", `${headSha}:${filePath}`], {
+    cwd: ws.worktreeRoot,
+    allowNonZero: true,
+  });
+  return blobRes.exitCode === 0 && blobRes.stdout.trim().toLowerCase() === expectedOid;
+}
+
 function summarizeCommitNumstat(
   entries: readonly ParsedNumstatEntry[],
-  ratifiedBlobs: Readonly<Record<string, string>>,
+  verifiedRatifiedPaths: ReadonlySet<string>,
   protectedPatterns: readonly string[],
 ): { files: string[]; loc: number; sourceFiles: string[]; sourceLoc: number } {
   const files = new Set<string>();
@@ -248,13 +273,12 @@ function summarizeCommitNumstat(
   let sourceLoc = 0;
   const isProtected = (p: string): boolean =>
     Boolean(p) && matchesAnyGlob(p, protectedPatterns, { ignoreCase: true });
-  const isRatifiedProtected = (p: string): boolean =>
-    Boolean(p) && Object.hasOwn(ratifiedBlobs, p) && isProtected(p);
+  const isVerifiedRatified = (p: string): boolean => Boolean(p) && verifiedRatifiedPaths.has(p);
 
   for (const entry of entries) {
     let hasSourceTouch = false;
     if (entry.kind === "rename") {
-      if (isRatifiedProtected(entry.oldPath) && isRatifiedProtected(entry.newPath)) {
+      if (isVerifiedRatified(entry.oldPath) && isVerifiedRatified(entry.newPath)) {
         continue;
       }
       if (entry.oldPath) {
@@ -272,7 +296,7 @@ function summarizeCommitNumstat(
         }
       }
     } else {
-      if (isRatifiedProtected(entry.path)) {
+      if (isVerifiedRatified(entry.path)) {
         continue;
       }
       files.add(entry.path);
@@ -413,6 +437,17 @@ export async function runAuditV2(params: AuditV2Params = {}): Promise<AuditV2Res
       scopeAllowedPatterns.length > 0
         ? changedFiles.filter((file) => matchesAnyGlob(file, scopeAllowedPatterns))
         : [];
+    const branchDiff = mergeBase
+      ? execGitSafe(["diff", "--no-renames", "--name-only", "-z", `${mergeBase}..${headSha}`], {
+          cwd: ws.worktreeRoot,
+          allowNonZero: true,
+          trimOutput: false,
+        })
+      : null;
+    const branchChangedSet = new Set(
+      branchDiff && branchDiff.exitCode === 0 ? branchDiff.stdout.split("\0").filter(Boolean) : [],
+    );
+    const overlappingBranchFiles = changedFiles.filter((file) => branchChangedSet.has(file));
     const protectedFilesChanged = changedFiles.filter((file) =>
       matchesAnyGlob(file, effectiveProtectedPatterns, { ignoreCase: true }),
     );
@@ -421,18 +456,17 @@ export async function runAuditV2(params: AuditV2Params = {}): Promise<AuditV2Res
       targetBaseSha: baseSha,
       changedFiles,
       overlappingAllowedFiles,
+      overlappingBranchFiles,
       protectedFilesChanged,
     };
-    const overlapDetail =
-      overlappingAllowedFiles.length > 0
-        ? `; ${overlappingAllowedFiles.length} overlap allowedFiles (${overlappingAllowedFiles.slice(0, 5).join(", ")})`
-        : "";
+    const formatDriftCsv = (items: readonly string[]): string =>
+      items.length > 0 ? items.slice(0, 5).join(", ") : "none";
     const protectedDetail =
       protectedFilesChanged.length > 0
         ? `; ${protectedFilesChanged.length} protected file(s) changed (${protectedFilesChanged.slice(0, 5).join(", ")})`
         : "";
     warnings.push(
-      `[BASE DRIFT] Scope baseSha (${scopeState.baseSha.slice(0, 7)}) differs from target ${baseRef} (${baseSha.slice(0, 7)}): ${changedFiles.length} file(s) changed upstream${overlapDetail}${protectedDetail}.`,
+      `[BASE DRIFT] Scope baseSha (${scopeState.baseSha.slice(0, 7)}) differs from target ${baseRef} (${baseSha.slice(0, 7)}): ${changedFiles.length} file(s) changed upstream; overlaps allowedFiles: ${formatDriftCsv(overlappingAllowedFiles)}; overlaps branch diff: ${formatDriftCsv(overlappingBranchFiles)}${protectedDetail}.`,
     );
   }
   const inv1Details: string[] = [];
@@ -742,6 +776,26 @@ export async function runAuditV2(params: AuditV2Params = {}): Promise<AuditV2Res
     }
   }
 
+  const verifiedRatifiedPaths = new Set<string>();
+  if (Object.keys(ratifiedBlobs).length > 0) {
+    const candidatePaths = new Set<string>();
+    for (const diff of rangeDiffs.values()) {
+      for (const entry of diff.numstatEntries) {
+        if (entry.kind === "rename") {
+          if (entry.oldPath) candidatePaths.add(entry.oldPath);
+          if (entry.newPath) candidatePaths.add(entry.newPath);
+        } else if (entry.path) {
+          candidatePaths.add(entry.path);
+        }
+      }
+    }
+    for (const p of candidatePaths) {
+      if (Object.hasOwn(ratifiedBlobs, p) && isRatifiedBlobMatch(ws, headSha, p, ratifiedBlobs)) {
+        verifiedRatifiedPaths.add(p);
+      }
+    }
+  }
+
   const maxFilesDefault = params.maxFiles ?? CONTEXT_MAX_FILES;
   const maxLocDefault = params.maxLoc ?? CONTEXT_MAX_LOC;
   const statsByGroup = new Map<
@@ -767,7 +821,7 @@ export async function runAuditV2(params: AuditV2Params = {}): Promise<AuditV2Res
     };
     const stat = summarizeCommitNumstat(
       rangeDiffs.get(commit.sha)?.numstatEntries ?? [],
-      ratifiedBlobs,
+      verifiedRatifiedPaths,
       effectiveProtectedPatterns,
     );
     for (const f of stat.files) group.files.add(f);
@@ -794,14 +848,36 @@ export async function runAuditV2(params: AuditV2Params = {}): Promise<AuditV2Res
     const effectiveMaxFiles = Math.max(maxFilesDefault, explicitLiteralCount);
     const filesExceeded = !isFullBudget && group.files.size > effectiveMaxFiles;
     const locExceeded = !isFullBudget && group.loc > maxLocDefault;
+    const protectedOnlyPreSignExcess =
+      !params.ci &&
+      !enforceSshsig &&
+      !isFullBudget &&
+      (filesExceeded || locExceeded) &&
+      group.sourceFiles.size <= effectiveMaxFiles &&
+      group.sourceLoc <= maxLocDefault;
 
-    if (filesExceeded) {
-      inv8Details.push(
-        `Task "${groupId}" touched ${group.files.size} files (budget <= ${effectiveMaxFiles}).`,
+    if (protectedOnlyPreSignExcess) {
+      const reasons: string[] = [];
+      if (filesExceeded) {
+        reasons.push(`${group.files.size} files (budget <= ${effectiveMaxFiles})`);
+      }
+      if (locExceeded) {
+        reasons.push(`${group.loc} LOC (budget <= ${maxLocDefault})`);
+      }
+      warnings.push(
+        `[INV-8] Task "${groupId}" exceeds context budget solely via protected file(s) before sshsig ratification: ${reasons.join(", ")} (${group.sourceFiles.size} source file(s), ${group.sourceLoc} source LOC).`,
       );
-    }
-    if (locExceeded) {
-      inv8Details.push(`Task "${groupId}" changed ${group.loc} LOC (budget <= ${maxLocDefault}).`);
+    } else {
+      if (filesExceeded) {
+        inv8Details.push(
+          `Task "${groupId}" touched ${group.files.size} files (budget <= ${effectiveMaxFiles}).`,
+        );
+      }
+      if (locExceeded) {
+        inv8Details.push(
+          `Task "${groupId}" changed ${group.loc} LOC (budget <= ${maxLocDefault}).`,
+        );
+      }
     }
 
     if (

@@ -595,9 +595,16 @@ describe("Audit V2 Invariant Engine (src/audit/audit-v2.ts)", () => {
       targetBaseSha,
       changedFiles: expect.arrayContaining(["README.md", ".lognexus/routing.md", "src/app.ts"]),
       overlappingAllowedFiles: ["src/app.ts"],
+      overlappingBranchFiles: [],
       protectedFilesChanged: [".lognexus/routing.md"],
     });
-    expect(driftAudit.warnings.some((w) => w.startsWith("[BASE DRIFT]"))).toBe(true);
+    expect(
+      driftAudit.warnings.some(
+        (w) =>
+          w.startsWith("[BASE DRIFT]") &&
+          w.includes("overlaps allowedFiles: src/app.ts; overlaps branch diff: none"),
+      ),
+    ).toBe(true);
 
     // Also verify batched rename detection catches out-of-contract rename destination under INV-5
     git(["checkout", "issue/141-drift"], fixture.repoDir);
@@ -714,5 +721,359 @@ describe("Audit V2 Invariant Engine (src/audit/audit-v2.ts)", () => {
     expect(
       humanAudit.checks.find((c) => c.id === "INV-3")?.details.some((d) => d.includes("[BOT-PR]")),
     ).toBe(false);
+  }, 120_000);
+
+  it("exempts cryptographically verified vendored bundles (outside protectedPatterns) and renames from INV-8, and rejects stale OIDs", async () => {
+    const strict = await createAuditV2Repo({
+      withSigners: true,
+      policyJson: {
+        profile: "default",
+        protectedPatterns: [".claude/**"],
+      },
+    });
+    await fsp.mkdir(path.join(strict.repoDir, "vendor"), { recursive: true });
+    await fsp.writeFile(path.join(strict.repoDir, "vendor", "old.js"), "// old\n", "utf8");
+    git(["add", "vendor/old.js"], strict.repoDir);
+    git(["commit", "-m", "chore(#0/T0): seed vendor file"], strict.repoDir);
+    const seedSha = git(["rev-parse", "HEAD"], strict.repoDir);
+
+    git(["checkout", "-b", "issue/164-vendored-ratified", seedSha], strict.repoDir);
+    await initializeScopeState({
+      cwd: strict.repoDir,
+      branch: "issue/164-vendored-ratified",
+      baseRefOrSha: seedSha,
+      linkedIssueId: 164,
+    });
+    git(["mv", "vendor/old.js", "vendor/new.js"], strict.repoDir);
+    const bigBundle = `${Array.from({ length: 1250 }, (_, i) => `export const b${i} = ${i};`).join("\n")}\n`;
+    await fsp.writeFile(path.join(strict.repoDir, "vendor", "bundle.js"), bigBundle, "utf8");
+    for (let i = 1; i <= 5; i += 1) {
+      await fsp.writeFile(
+        path.join(strict.repoDir, "vendor", `chunk-${i}.js`),
+        `export const c${i} = ${i};\n`,
+        "utf8",
+      );
+    }
+    await fsp.mkdir(path.join(strict.repoDir, "src"), { recursive: true });
+    await fsp.writeFile(
+      path.join(strict.repoDir, "src", "app.ts"),
+      "export const a = 1;\n",
+      "utf8",
+    );
+    git(["add", "vendor", "src"], strict.repoDir);
+    git(
+      [
+        "commit",
+        "-m",
+        "feat(#164/T1): add vendored bundle and rename vendored asset",
+        "-m",
+        "Authored-by: google/gemini-4-hydrogen-high (antigravity)",
+      ],
+      strict.repoDir,
+    );
+
+    // Pre-sign without --ci must still FAIL INV-8 because vendor/** is not in protectedPatterns
+    const preSignFail = await runAuditV2({ cwd: strict.repoDir, baseRefOrSha: seedSha });
+    expect(preSignFail.valid).toBe(false);
+    expect(preSignFail.checks.find((c) => c.id === "INV-8")?.passed).toBe(false);
+    expect(preSignFail.warnings.some((w) => w.startsWith("[INV-8]"))).toBe(false);
+
+    const ratifiedBlobs: Record<string, string> = {
+      "vendor/old.js": "DELETED",
+      "vendor/new.js": git(["rev-parse", "--verify", "HEAD:vendor/new.js"], strict.repoDir),
+      "vendor/bundle.js": git(["rev-parse", "--verify", "HEAD:vendor/bundle.js"], strict.repoDir),
+    };
+    for (let i = 1; i <= 5; i += 1) {
+      ratifiedBlobs[`vendor/chunk-${i}.js`] = git(
+        ["rev-parse", "--verify", `HEAD:vendor/chunk-${i}.js`],
+        strict.repoDir,
+      );
+    }
+    await prepareTaskReview({
+      cwd: strict.repoDir,
+      taskId: "T1",
+      verdict: "APPROVED",
+      summary: "Ratified vendored bundle",
+      reviewer: "google/gemini-4-neon-high (antigravity)",
+    });
+    await signTaskReview({
+      cwd: strict.repoDir,
+      taskId: "T1",
+      keyPath: strict.keyPath,
+      signer: strict.signer,
+      ratifiedBlobs,
+      [TEST_TTY_BYPASS_SYMBOL]: true,
+    });
+
+    const verifiedAudit = await runAuditV2({
+      cwd: strict.repoDir,
+      baseRefOrSha: seedSha,
+      ci: true,
+    });
+    expect(verifiedAudit.valid).toBe(true);
+    expect(verifiedAudit.checks.find((c) => c.id === "INV-8")?.passed).toBe(true);
+
+    // Follow-up commit mutating vendor/bundle.js without re-ratifying invalidates the headSha blob match
+    await fsp.writeFile(
+      path.join(strict.repoDir, "vendor", "bundle.js"),
+      `${bigBundle}// unratified tail\n`,
+      "utf8",
+    );
+    git(["add", "vendor/bundle.js"], strict.repoDir);
+    git(
+      [
+        "commit",
+        "-m",
+        "feat(#164/T1): mutate vendored bundle after ratification",
+        "-m",
+        "Authored-by: google/gemini-4-hydrogen-high (antigravity)",
+      ],
+      strict.repoDir,
+    );
+    await prepareTaskReview({
+      cwd: strict.repoDir,
+      taskId: "T1",
+      verdict: "APPROVED",
+      summary: "Signed without re-ratifying bundle",
+      reviewer: "google/gemini-4-neon-high (antigravity)",
+    });
+    await signTaskReview({
+      cwd: strict.repoDir,
+      taskId: "T1",
+      keyPath: strict.keyPath,
+      signer: strict.signer,
+      [TEST_TTY_BYPASS_SYMBOL]: true,
+    });
+
+    const staleAudit = await runAuditV2({
+      cwd: strict.repoDir,
+      baseRefOrSha: seedSha,
+      ci: true,
+    });
+    expect(staleAudit.valid).toBe(false);
+    expect(staleAudit.checks.find((c) => c.id === "INV-8")?.passed).toBe(false);
+    expect(staleAudit.checks.find((c) => c.id === "INV-6")?.passed).toBe(true);
+  }, 240_000);
+
+  it("degrades pre-sign protected-only INV-8 excess to [WARN] outside --ci while keeping strict [FAIL] in --ci, --require-sshsig, and source excess", async () => {
+    const strict = await createAuditV2Repo({
+      withSigners: true,
+      policyJson: {
+        profile: "default",
+        protectedPatterns: [".claude/**"],
+      },
+    });
+    const seedSha = strict.baseSha;
+
+    // Protected-only excess (7 protected files, >1200 LOC, 1 tiny source file)
+    git(["checkout", "-b", "issue/164-presign-protected", seedSha], strict.repoDir);
+    await initializeScopeState({
+      cwd: strict.repoDir,
+      branch: "issue/164-presign-protected",
+      baseRefOrSha: seedSha,
+      linkedIssueId: 164,
+    });
+    await fsp.mkdir(path.join(strict.repoDir, ".claude"), { recursive: true });
+    for (let i = 1; i <= 7; i += 1) {
+      const content =
+        i === 1
+          ? `${Array.from({ length: 1250 }, (_, idx) => `line ${idx}`).join("\n")}\n`
+          : `protected ${i}\n`;
+      await fsp.writeFile(path.join(strict.repoDir, ".claude", `p${i}.md`), content, "utf8");
+    }
+    await fsp.mkdir(path.join(strict.repoDir, "src"), { recursive: true });
+    await fsp.writeFile(
+      path.join(strict.repoDir, "src", "ok.ts"),
+      "export const ok = 1;\n",
+      "utf8",
+    );
+    git(["add", ".claude", "src/ok.ts"], strict.repoDir);
+    git(
+      [
+        "commit",
+        "-m",
+        "chore(#164/T1): update protected docs over raw budget",
+        "-m",
+        "Authored-by: google/gemini-4-hydrogen-high (antigravity)",
+      ],
+      strict.repoDir,
+    );
+
+    const preSignWarn = await runAuditV2({ cwd: strict.repoDir, baseRefOrSha: seedSha });
+    // INV-5 still flags unratified protected files until signed; only INV-8 degrades to [WARN] pre-sign
+    expect(preSignWarn.valid).toBe(false);
+    expect(preSignWarn.checks.find((c) => c.id === "INV-5")?.passed).toBe(false);
+    expect(preSignWarn.checks.find((c) => c.id === "INV-8")?.passed).toBe(true);
+    expect(
+      preSignWarn.warnings.some(
+        (w) =>
+          w.startsWith("[INV-8]") &&
+          w.includes("solely via protected file(s) before sshsig ratification"),
+      ),
+    ).toBe(true);
+
+    const ciFail = await runAuditV2({ cwd: strict.repoDir, baseRefOrSha: seedSha, ci: true });
+    expect(ciFail.valid).toBe(false);
+    expect(ciFail.checks.find((c) => c.id === "INV-8")?.passed).toBe(false);
+
+    const forcedSshsigFail = await runAuditV2({
+      cwd: strict.repoDir,
+      baseRefOrSha: seedSha,
+      requireSshsig: true,
+    });
+    expect(forcedSshsigFail.valid).toBe(false);
+    expect(forcedSshsigFail.checks.find((c) => c.id === "INV-8")?.passed).toBe(false);
+
+    // Unprotected source file-count excess must always FAIL even without --ci
+    git(["checkout", "-b", "issue/164-presign-source-files", seedSha], strict.repoDir);
+    await initializeScopeState({
+      cwd: strict.repoDir,
+      branch: "issue/164-presign-source-files",
+      baseRefOrSha: seedSha,
+      linkedIssueId: 164,
+    });
+    await fsp.mkdir(path.join(strict.repoDir, "src"), { recursive: true });
+    for (let i = 1; i <= 7; i += 1) {
+      await fsp.writeFile(
+        path.join(strict.repoDir, "src", `s${i}.ts`),
+        `export const s${i} = ${i};\n`,
+        "utf8",
+      );
+    }
+    git(["add", "src"], strict.repoDir);
+    git(
+      [
+        "commit",
+        "-m",
+        "feat(#164/T1): touch 7 source files",
+        "-m",
+        "Authored-by: google/gemini-4-hydrogen-high (antigravity)",
+      ],
+      strict.repoDir,
+    );
+    const sourceFilesFail = await runAuditV2({ cwd: strict.repoDir, baseRefOrSha: seedSha });
+    expect(sourceFilesFail.valid).toBe(false);
+    expect(sourceFilesFail.checks.find((c) => c.id === "INV-8")?.passed).toBe(false);
+    expect(sourceFilesFail.warnings.some((w) => w.startsWith("[INV-8]"))).toBe(false);
+
+    // Unprotected source LOC excess must always FAIL even without --ci
+    git(["checkout", "-b", "issue/164-presign-source-loc", seedSha], strict.repoDir);
+    await initializeScopeState({
+      cwd: strict.repoDir,
+      branch: "issue/164-presign-source-loc",
+      baseRefOrSha: seedSha,
+      linkedIssueId: 164,
+    });
+    await fsp.mkdir(path.join(strict.repoDir, "src"), { recursive: true });
+    await fsp.writeFile(
+      path.join(strict.repoDir, "src", "big.ts"),
+      `${Array.from({ length: 1250 }, (_, idx) => `export const l${idx} = ${idx};`).join("\n")}\n`,
+      "utf8",
+    );
+    git(["add", "src/big.ts"], strict.repoDir);
+    git(
+      [
+        "commit",
+        "-m",
+        "feat(#164/T1): exceed source LOC budget",
+        "-m",
+        "Authored-by: google/gemini-4-hydrogen-high (antigravity)",
+      ],
+      strict.repoDir,
+    );
+    const sourceLocFail = await runAuditV2({ cwd: strict.repoDir, baseRefOrSha: seedSha });
+    expect(sourceLocFail.valid).toBe(false);
+    expect(sourceLocFail.checks.find((c) => c.id === "INV-8")?.passed).toBe(false);
+    expect(sourceLocFail.warnings.some((w) => w.startsWith("[INV-8]"))).toBe(false);
+  }, 240_000);
+
+  it("populates baseDrift.overlappingBranchFiles from mergeBase..head intersected with scopeBaseSha..base", async () => {
+    const fixture = await createAuditV2Repo({ withSigners: false });
+    const scopeBaseSha = fixture.baseSha;
+
+    git(["checkout", "-b", "issue/164-overlap", scopeBaseSha], fixture.repoDir);
+    const scope = await initializeScopeState({
+      cwd: fixture.repoDir,
+      branch: "issue/164-overlap",
+      baseRefOrSha: scopeBaseSha,
+      linkedIssueId: 164,
+    });
+    if (scope.kind !== "SCOPED") throw new Error("expected SCOPED");
+    await mutateScopeState(scope, "set-t1", (st) => {
+      st.tasks.T1 = {
+        id: "T1",
+        title: "Edit src files",
+        allowedFiles: ["src/**"],
+        forbiddenFiles: [],
+        decisionBudget: "none",
+        decisionsUsed: 0,
+      };
+      st.activeTask = "T1";
+      return st;
+    });
+
+    await fsp.mkdir(path.join(fixture.repoDir, "src"), { recursive: true });
+    await fsp.writeFile(
+      path.join(fixture.repoDir, "src", "shared.ts"),
+      "export const branch = 1;\n",
+      "utf8",
+    );
+    await fsp.writeFile(
+      path.join(fixture.repoDir, "src", "only-branch.ts"),
+      "export const localOnly = true;\n",
+      "utf8",
+    );
+    git(["add", "src"], fixture.repoDir);
+    git(
+      [
+        "commit",
+        "-m",
+        "feat(#164/T1): update shared and branch-only modules",
+        "-m",
+        "Authored-by: google/gemini-4-hydrogen-high (antigravity)",
+      ],
+      fixture.repoDir,
+    );
+
+    git(["checkout", "main"], fixture.repoDir);
+    await fsp.mkdir(path.join(fixture.repoDir, "src"), { recursive: true });
+    await fsp.writeFile(
+      path.join(fixture.repoDir, "src", "shared.ts"),
+      "export const upstream = 1;\n",
+      "utf8",
+    );
+    await fsp.writeFile(
+      path.join(fixture.repoDir, "src", "only-upstream.ts"),
+      "export const upstreamOnly = true;\n",
+      "utf8",
+    );
+    await fsp.writeFile(path.join(fixture.repoDir, "README.md"), "# upstream\n", "utf8");
+    git(["add", "src", "README.md"], fixture.repoDir);
+    git(["commit", "-m", "chore(#0/T0): advance main with shared overlap"], fixture.repoDir);
+    const targetBaseSha = git(["rev-parse", "HEAD"], fixture.repoDir);
+
+    const driftAudit = await runAuditV2({
+      cwd: fixture.repoDir,
+      baseRefOrSha: "main",
+      headRefOrSha: "issue/164-overlap",
+    });
+    expect(driftAudit.valid).toBe(true);
+    expect(driftAudit.baseDrift).toEqual({
+      scopeBaseSha,
+      targetBaseSha,
+      changedFiles: ["README.md", "src/only-upstream.ts", "src/shared.ts"],
+      overlappingAllowedFiles: ["src/only-upstream.ts", "src/shared.ts"],
+      overlappingBranchFiles: ["src/shared.ts"],
+      protectedFilesChanged: [],
+    });
+    expect(
+      driftAudit.warnings.some(
+        (w) =>
+          w.startsWith("[BASE DRIFT]") &&
+          w.includes(
+            "overlaps allowedFiles: src/only-upstream.ts, src/shared.ts; overlaps branch diff: src/shared.ts",
+          ),
+      ),
+    ).toBe(true);
   }, 120_000);
 });
