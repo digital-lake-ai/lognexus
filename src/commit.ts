@@ -417,10 +417,8 @@ export function executeAtomicCommit(options: CommitOptions): CommitResult {
 
   // 3. Pre-flight check: subtask contract file constraints against staged changes
   const scopeOpts = options.scope ? { scope: options.scope } : undefined;
-  if (
-    hasActiveSplitScopeLayout(cwd, process.env, options.scope) &&
-    !options._internalTestAllowMain
-  ) {
+  const usingSplitScopeLayout = hasActiveSplitScopeLayout(cwd, process.env, options.scope);
+  if (usingSplitScopeLayout && !options._internalTestAllowMain) {
     try {
       assertWritableSplitScope(cwd, scopeOpts);
     } catch (err) {
@@ -560,7 +558,13 @@ export function executeAtomicCommit(options: CommitOptions): CommitResult {
   let finishedDurationSec: number | undefined;
   if (options.finishTask && preFinishSubtask) {
     subtaskCompleted = preFinishSubtask.id;
-    const finishedState = finishSubtask(subtaskCompleted, cwd, scopeOpts);
+    const finishOpts =
+      options.scope !== undefined
+        ? scopeOpts
+        : usingSplitScopeLayout
+          ? undefined
+          : { legacy: true };
+    const finishedState = finishSubtask(subtaskCompleted, cwd, finishOpts);
     finishedDurationSec =
       finishedState.currentSubtask?.id === subtaskCompleted
         ? finishedState.currentSubtask.durationSec

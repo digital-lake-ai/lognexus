@@ -1121,6 +1121,63 @@ describe("MCP Server (JSON-RPC 2.0 over stdio)", () => {
       const attachMainRes = attachMain.result as ToolCallResult;
       expect(attachMainRes.isError).toBe(true);
       expect(toolText(attachMainRes)).toContain("SPLIT_SCOPE_ACTIVE");
+
+      // Hybrid repo: legacy .lognexus/state.json alongside active scope in alphaDir routes MCP finish/clear to the live scope
+      const legacyStateJson = JSON.stringify(
+        {
+          schemaVersion: "1.0.0",
+          activeIssue: {
+            id: 99,
+            title: "legacy",
+            branch: "issue/99-legacy",
+            phase: "execute",
+            tier: "tier-3",
+            readiness: "ready",
+          },
+          currentSubtask: { id: "T9", title: "Legacy task", status: "in-progress" },
+          completedSubtasks: [],
+          lastSync: new Date().toISOString(),
+        },
+        null,
+        2,
+      );
+      mkdirSync(join(alphaDir, ".lognexus"), { recursive: true });
+      writeFileSync(join(alphaDir, ".lognexus", "state.json"), legacyStateJson, "utf8");
+      mkdirSync(join(mainDir, ".lognexus"), { recursive: true });
+      writeFileSync(join(mainDir, ".lognexus", "state.json"), legacyStateJson, "utf8");
+
+      const finishHybridMain = await rpc(
+        "tools/call",
+        { name: "lognexus_state_finish_task", arguments: { taskId: "T1" } },
+        mainDir,
+      );
+      expect((finishHybridMain.result as ToolCallResult).isError).toBe(true);
+      expect(toolText(finishHybridMain.result as ToolCallResult)).toContain("SPLIT_SCOPE_ACTIVE");
+
+      const finishHybridAlpha = await rpc(
+        "tools/call",
+        { name: "lognexus_state_finish_task", arguments: { taskId: "T1" } },
+        alphaDir,
+      );
+      expect((finishHybridAlpha.result as ToolCallResult).isError).toBeFalsy();
+      expect(JSON.parse(toolText(finishHybridAlpha.result as ToolCallResult))).toMatchObject({
+        activeIssue: { id: 42 },
+        completedSubtasks: ["T1"],
+      });
+
+      const clearHybridAlpha = await rpc(
+        "tools/call",
+        { name: "lognexus_state_clear", arguments: {} },
+        alphaDir,
+      );
+      expect((clearHybridAlpha.result as ToolCallResult).isError).toBeFalsy();
+      const alphaAfterClear = resolveScopeSync({ cwd: alphaDir });
+      expect(alphaAfterClear.kind).toBe("SCOPED");
+      if (alphaAfterClear.kind === "SCOPED") {
+        expect(alphaAfterClear.state?.activeTask).toBeNull();
+        expect(alphaAfterClear.state?.tasks).toEqual({});
+      }
+      expect(readFileSync(join(alphaDir, ".lognexus", "state.json"), "utf8")).toBe(legacyStateJson);
     }, 120_000);
   });
 });

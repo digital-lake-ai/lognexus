@@ -1263,6 +1263,14 @@ describe("SPLIT_SCOPE_ACTIVE legacy guard (--scope / --legacy)", () => {
       expect(await runCliMain(["state", "finish-task", "T2"])).toBe(0);
       expect(loadState(wtBeta, { scope: "issue__43-beta" }).completedSubtasks).toContain("T2");
       expect(loadState(wtBeta, { legacy: true }).activeIssue?.id).toBe(99);
+
+      // Direct finishSubtask / clearState API calls (as used by MCP) also route to the live scope in a hybrid worktree
+      finishSubtask("T2", wtBeta);
+      expect(loadState(wtBeta, { scope: "issue__43-beta" }).completedSubtasks).toContain("T2");
+      expect(loadState(wtBeta, { legacy: true }).activeIssue?.id).toBe(99);
+      clearState(wtBeta);
+      expect(loadState(wtBeta, { scope: "issue__43-beta" }).currentSubtask).toBeNull();
+      expect(loadState(wtBeta, { legacy: true }).activeIssue?.id).toBe(99);
     } finally {
       process.chdir(prevCwd);
       if (prevEnvScope === undefined) delete process.env.LOGNEXUS_SCOPE;

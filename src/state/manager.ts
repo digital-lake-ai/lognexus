@@ -16,12 +16,12 @@ import {
 } from "./schema.js";
 import {
   advanceActiveTaskAfterFinish,
+  assertNotAmbiguousSplitScopeSync,
   atomicWriteJsonSync,
   computeLocalGuardHashes,
   findTamperedLocalGuardFiles,
   hasActiveSplitScopeLayout,
   isInvalidPlannedByIdentity,
-  listActiveScopeKeysSync,
   mutateScopeStateSync,
   resolveBaseCommitRef,
   resolveForkPointBaseSha,
@@ -169,15 +169,22 @@ function assertNotConflictingScopeLegacy(options?: { scope?: string; legacy?: bo
   }
 }
 
-function assertNoActiveSplitScopeForHybridLegacy(targetDir: string, operation: string): void {
-  if (!existsSync(getStatePath(targetDir))) return;
-  const activeScopes = listActiveScopeKeysSync(targetDir);
-  if (activeScopes.length > 0) {
+function resolveHybridScopeForMutation(
+  targetDir: string,
+  operation: string,
+): ScopedResolution | null {
+  const liveScope = assertNotAmbiguousSplitScopeSync(targetDir, operation);
+  if (
+    liveScope !== null &&
+    liveScope.source === "explicit-env" &&
+    liveScope.accessMode !== "READ_WRITE"
+  ) {
     throw new SplitScopeError(
-      "SPLIT_SCOPE_ACTIVE",
-      `[SPLIT_SCOPE_ACTIVE] Active Split-Scope(s) detected (${activeScopes.join(", ")}). Pass --scope <key> to target a scope or --legacy to explicitly operate on legacy .lognexus/state.json for ${operation}.`,
+      "SCOPE_UNSCOPED",
+      `[SCOPE_UNSCOPED] Working directory "${targetDir}" is outside the owning worktree of LOGNEXUS_SCOPE ("${liveScope.scopeKey}").`,
     );
   }
+  return liveScope;
 }
 
 export function loadState(
@@ -352,9 +359,14 @@ export function clearState(
 ): LognexusState {
   assertNotConflictingScopeLegacy(options);
   if (!options?.legacy) {
-    if (hasActiveSplitScopeLayout(targetDir, process.env, options?.scope)) {
+    const useSplitScope = hasActiveSplitScopeLayout(targetDir, process.env, options?.scope);
+    const hybridLiveScope =
+      !useSplitScope && !options?.scope?.trim()
+        ? resolveHybridScopeForMutation(targetDir, "state clear")
+        : null;
+    if (useSplitScope || hybridLiveScope !== null) {
       const resolved = resolveFailClosedScope(targetDir, {
-        scope: options?.scope,
+        scope: options?.scope ?? hybridLiveScope?.scopeKey,
         mutating: true,
         allowUninitialized: true,
       });
@@ -367,9 +379,6 @@ export function clearState(
         return current;
       });
       return LognexusStateSchema.parse(toUpstreamLognexusState(updated));
-    }
-    if (!options?.scope?.trim()) {
-      assertNoActiveSplitScopeForHybridLegacy(targetDir, "state clear");
     }
   }
 
@@ -500,9 +509,14 @@ export function finishSubtask(
 ): LognexusState {
   assertNotConflictingScopeLegacy(options);
   if (!options?.legacy) {
-    if (hasActiveSplitScopeLayout(targetDir, process.env, options?.scope)) {
+    const useSplitScope = hasActiveSplitScopeLayout(targetDir, process.env, options?.scope);
+    const hybridLiveScope =
+      !useSplitScope && !options?.scope?.trim()
+        ? resolveHybridScopeForMutation(targetDir, "state finish-task")
+        : null;
+    if (useSplitScope || hybridLiveScope !== null) {
       const resolved = resolveFailClosedScope(targetDir, {
-        scope: options?.scope,
+        scope: options?.scope ?? hybridLiveScope?.scopeKey,
         mutating: true,
       });
       const updated = mutateScopeStateSync(resolved, `finish-task:${taskId}`, (current) => {
@@ -532,9 +546,6 @@ export function finishSubtask(
       recordTaskFinish(taskId, targetDir);
       refreshContextHandoff(targetDir, { scope: resolved.scopeKey });
       return LognexusStateSchema.parse(toUpstreamLognexusState(updated));
-    }
-    if (!options?.scope?.trim()) {
-      assertNoActiveSplitScopeForHybridLegacy(targetDir, "state finish-task");
     }
   }
 

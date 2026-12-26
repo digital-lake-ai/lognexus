@@ -12,7 +12,7 @@ import {
 } from "../src/commit.js";
 import { getNote } from "../src/notes/notes.js";
 import { readScopeHandoff } from "../src/state/handoff.js";
-import { loadState, setSubtask } from "../src/state/manager.js";
+import { loadState, saveState, setSubtask } from "../src/state/manager.js";
 import {
   initializeScopeState,
   resolveScopeSync,
@@ -1283,5 +1283,114 @@ describe("Scoped Commit Engine (executeScopedCommit)", () => {
     expect(extractCommitTrailerValues(noMatchBody, "Authored-by")).toEqual([]);
     const elapsedMs = performance.now() - t0;
     expect(elapsedMs).toBeLessThan(200);
+  });
+
+  it("keeps executeAtomicCommit --finish-task atomic with legacy .lognexus/state.json and an active Split-Scope", async () => {
+    const rootDir = mkdtempSync(join(tmpdir(), "lognexus-commit-hybrid-"));
+    try {
+      execSync("git init -b main", { cwd: rootDir, stdio: "ignore" });
+      execSync('git config user.name "Test Runner"', { cwd: rootDir, stdio: "ignore" });
+      execSync('git config user.email "test@example.com"', { cwd: rootDir, stdio: "ignore" });
+      execSync('git config commit.gpgsign "false"', { cwd: rootDir, stdio: "ignore" });
+      writeFileSync(join(rootDir, "base.txt"), "base\n", "utf8");
+      execSync("git add base.txt", { cwd: rootDir, stdio: "ignore" });
+      execSync('git commit -m "chore(#0/T0): base"', { cwd: rootDir, stdio: "ignore" });
+
+      // Seed an ACTIVE Split-Scope on another branch
+      execSync("git branch issue/42-other", { cwd: rootDir, stdio: "ignore" });
+      await initializeScopeState({
+        cwd: rootDir,
+        branch: "issue/42-other",
+        baseRefOrSha: "main",
+        linkedIssueId: 42,
+      });
+      setSubtask("T1", "Scoped task", undefined, rootDir, { scope: "issue__42-other" });
+
+      // Seed legacy .lognexus/state.json on an unscoped branch
+      execSync("git checkout -b issue/99-legacy", { cwd: rootDir, stdio: "ignore" });
+      saveState(
+        {
+          schemaVersion: "1.0.0",
+          activeIssue: {
+            id: 99,
+            title: "legacy",
+            branch: "issue/99-legacy",
+            phase: "execute",
+            tier: "tier-2",
+            readiness: "ready",
+          },
+          currentSubtask: { id: "T1", title: "Legacy task", status: "in-progress" },
+          completedSubtasks: [],
+          lastSync: new Date().toISOString(),
+        },
+        rootDir,
+        { legacy: true },
+      );
+
+      writeFileSync(join(rootDir, "legacy.ts"), "export const legacy = 1;\n", "utf8");
+      execSync("git add legacy.ts", { cwd: rootDir, stdio: "ignore" });
+
+      const result = executeAtomicCommit({
+        message: "feat(#99/T1): finish legacy task atomically alongside active scope",
+        author: "google/gemini-helium-xhigh (antigravity)",
+        finishTask: true,
+        targetDir: rootDir,
+      });
+      expect(result.subtaskCompleted).toBe("T1");
+      expect(result.noteAttached).toBe(true);
+      expect(getNote("HEAD", { cwd: rootDir })).not.toBeNull();
+      expect(loadState(rootDir, { legacy: true }).completedSubtasks).toContain("T1");
+      expect(loadState(rootDir, { scope: "issue__42-other" }).completedSubtasks).toEqual([]);
+
+      // Also works on main under _internalTestAllowMain with legacy state
+      execSync("git checkout main", { cwd: rootDir, stdio: "ignore" });
+      writeFileSync(join(rootDir, "main-legacy.ts"), "export const m = 1;\n", "utf8");
+      execSync("git add main-legacy.ts", { cwd: rootDir, stdio: "ignore" });
+      const mainRes = executeAtomicCommit({
+        message: "feat(#99/T1): finish legacy on main",
+        author: "google/gemini-helium-xhigh (antigravity)",
+        finishTask: true,
+        _internalTestAllowMain: true,
+        targetDir: rootDir,
+      });
+      expect(mainRes.noteAttached).toBe(true);
+      expect(getNote("HEAD", { cwd: rootDir })).not.toBeNull();
+
+      // And inside a worktree that owns the active scope while legacy state.json is also present,
+      // executeAtomicCommit still finishes and notes the legacy task it loaded without corrupting the scope
+      execSync("git checkout issue/42-other", { cwd: rootDir, stdio: "ignore" });
+      saveState(
+        {
+          schemaVersion: "1.0.0",
+          activeIssue: {
+            id: 99,
+            title: "legacy",
+            branch: "issue/99-legacy",
+            phase: "execute",
+            tier: "tier-2",
+            readiness: "ready",
+          },
+          currentSubtask: { id: "T9", title: "Legacy task 9", status: "in-progress" },
+          completedSubtasks: [],
+          lastSync: new Date().toISOString(),
+        },
+        rootDir,
+        { legacy: true },
+      );
+      writeFileSync(join(rootDir, "scoped-hybrid.ts"), "export const h = 1;\n", "utf8");
+      execSync("git add scoped-hybrid.ts", { cwd: rootDir, stdio: "ignore" });
+      const hybridRes = executeAtomicCommit({
+        message: "feat(#99/T9): commit hybrid legacy state inside scoped branch",
+        author: "google/gemini-helium-xhigh (antigravity)",
+        finishTask: true,
+        targetDir: rootDir,
+      });
+      expect(hybridRes.subtaskCompleted).toBe("T9");
+      expect(getNote("HEAD", { cwd: rootDir })).not.toBeNull();
+      expect(loadState(rootDir, { legacy: true }).completedSubtasks).toContain("T9");
+      expect(loadState(rootDir, { scope: "issue__42-other" }).completedSubtasks).toEqual([]);
+    } finally {
+      rmSync(rootDir, { recursive: true, force: true });
+    }
   });
 });
