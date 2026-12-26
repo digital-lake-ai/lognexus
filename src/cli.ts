@@ -45,7 +45,7 @@ import {
   parseSetTaskArgs,
   setSubtask,
 } from "./state/manager.js";
-import { listActiveScopeKeysSync } from "./state/split-scope.js";
+import { assertNotAmbiguousSplitScopeSync } from "./state/split-scope.js";
 import { syncStateFromGit } from "./state/sync.js";
 import { getProjectStatus } from "./status.js";
 import {
@@ -556,20 +556,27 @@ function parseLegacyScopeFlags(
   return { positional, scope, legacy };
 }
 
-function assertNoActiveSplitScopeForLegacyCli(
+function resolveEffectiveLegacyOrScope(
   targetDir: string,
   scope: string | undefined,
   legacy: boolean,
   commandLabel: string,
-): void {
-  if (scope || legacy) return;
-  const activeScopes = listActiveScopeKeysSync(targetDir);
-  if (activeScopes.length > 0) {
-    throw new SplitScopeError(
-      "SPLIT_SCOPE_ACTIVE",
-      `[SPLIT_SCOPE_ACTIVE] Active Split-Scope(s) detected (${activeScopes.join(", ")}). Pass --scope <key> to target a scope or --legacy to force legacy .lognexus/state.json for ${commandLabel}.`,
-    );
+): string | undefined {
+  if (scope || legacy) return scope;
+  const liveScope = assertNotAmbiguousSplitScopeSync(targetDir, commandLabel);
+  if (liveScope !== null) {
+    const hybridStatePath = join(liveScope.workspace.worktreeRoot, ".lognexus", "state.json");
+    if (existsSync(hybridStatePath)) {
+      if (liveScope.source === "explicit-env" && liveScope.accessMode !== "READ_WRITE") {
+        throw new SplitScopeError(
+          "SCOPE_UNSCOPED",
+          `[SCOPE_UNSCOPED] Working directory "${targetDir}" is outside the owning worktree of LOGNEXUS_SCOPE ("${liveScope.scopeKey}").`,
+        );
+      }
+      return liveScope.scopeKey;
+    }
   }
+  return undefined;
 }
 
 export async function handleState(args: string[], targetDir: string = process.cwd()) {
@@ -635,10 +642,10 @@ export async function handleState(args: string[], targetDir: string = process.cw
 
     case "sync": {
       const { scope, legacy } = parseLegacyScopeFlags(args.slice(1), "state sync", false);
-      assertNoActiveSplitScopeForLegacyCli(targetDir, scope, legacy, "state sync");
+      const effectiveScope = resolveEffectiveLegacyOrScope(targetDir, scope, legacy, "state sync");
       printHeader();
       console.log("Synchronizing state from current Git branch and GitHub...\n");
-      const synced = syncStateFromGit(targetDir, { scope, legacy });
+      const synced = syncStateFromGit(targetDir, { scope: effectiveScope, legacy });
       if (synced.activeIssue) {
         console.log(
           `[OK] Synchronized with Issue #${synced.activeIssue.id} (${synced.activeIssue.title})`,
@@ -705,18 +712,23 @@ export async function handleState(args: string[], targetDir: string = process.cw
         console.error("Error: Subtask ID is required (e.g. lognexus state finish-task T1)\n");
         process.exit(1);
       }
-      assertNoActiveSplitScopeForLegacyCli(targetDir, scope, legacy, "state finish-task");
+      const effectiveScope = resolveEffectiveLegacyOrScope(
+        targetDir,
+        scope,
+        legacy,
+        "state finish-task",
+      );
       printHeader();
-      finishSubtask(taskId, targetDir, { scope, legacy });
+      finishSubtask(taskId, targetDir, { scope: effectiveScope, legacy });
       console.log(`[OK] Subtask ${taskId} marked as completed.\n`);
       break;
     }
 
     case "clear": {
       const { scope, legacy } = parseLegacyScopeFlags(args.slice(1), "state clear", false);
-      assertNoActiveSplitScopeForLegacyCli(targetDir, scope, legacy, "state clear");
+      const effectiveScope = resolveEffectiveLegacyOrScope(targetDir, scope, legacy, "state clear");
       printHeader();
-      clearState(targetDir, { scope, legacy });
+      clearState(targetDir, { scope: effectiveScope, legacy });
       console.log("[OK] Persistent state cleared.\n");
       break;
     }

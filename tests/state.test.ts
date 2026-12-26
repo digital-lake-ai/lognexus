@@ -1160,4 +1160,129 @@ describe("SPLIT_SCOPE_ACTIVE legacy guard (--scope / --legacy)", () => {
       process.chdir(prevCwd);
     }
   });
+
+  it("allows implicit note attach, state sync, state finish-task, and state clear when cwd resolves to one live scope (worktree, scope bind, LOGNEXUS_SCOPE, and hybrid repo)", async () => {
+    const rootDir = mkdtempSync(join(tmpdir(), "lognexus-split-live-"));
+    const mainDir = join(rootDir, "main");
+    const wtAlpha = join(rootDir, "wt-alpha");
+    const wtBeta = join(rootDir, "wt-beta");
+    const wtBound = join(rootDir, "wt-bound");
+    const prevCwd = process.cwd();
+    const prevEnvScope = process.env.LOGNEXUS_SCOPE;
+    delete process.env.LOGNEXUS_SCOPE;
+    const errs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation((...parts: unknown[]) => {
+      errs.push(parts.map(String).join(" "));
+    });
+
+    try {
+      mkdirSync(mainDir, { recursive: true });
+      git(["init", "-q", "-b", "main"], mainDir);
+      git(["config", "user.name", "Test Runner"], mainDir);
+      git(["config", "user.email", "test@example.com"], mainDir);
+      git(["config", "commit.gpgsign", "false"], mainDir);
+      writeFileSync(join(mainDir, "README.md"), "# live\n", "utf8");
+      git(["add", "README.md"], mainDir);
+      git(["commit", "-qm", "chore(#0/T0): init"], mainDir);
+
+      git(["worktree", "add", "-q", "-b", "issue/42-alpha", wtAlpha, "main"], mainDir);
+      git(["worktree", "add", "-q", "-b", "issue/43-beta", wtBeta, "main"], mainDir);
+      git(["worktree", "add", "-q", "--detach", wtBound, "main"], mainDir);
+
+      await initializeScopeState({
+        cwd: wtAlpha,
+        branch: "issue/42-alpha",
+        baseRefOrSha: "main",
+        linkedIssueId: 42,
+      });
+      await initializeScopeState({
+        cwd: wtBeta,
+        branch: "issue/43-beta",
+        baseRefOrSha: "main",
+        linkedIssueId: 43,
+      });
+      setSubtask("T1", "Alpha task", undefined, wtAlpha);
+      setSubtask("T2", "Beta task", undefined, wtBeta);
+
+      // Inside wtAlpha (active-branch resolves to one live scope), all implicit commands work even though beta is also active
+      process.chdir(wtAlpha);
+      expect(await runCliMain(["note", "attach", "HEAD"])).toBe(0);
+      expect(await runCliMain(["state", "sync"])).toBe(0);
+      expect(await runCliMain(["state", "finish-task", "T1"])).toBe(0);
+      expect(loadState(wtAlpha).completedSubtasks).toContain("T1");
+
+      // LOGNEXUS_SCOPE pointing to the owning worktree succeeds
+      process.env.LOGNEXUS_SCOPE = "issue__42-alpha";
+      expect(await runCliMain(["note", "attach", "HEAD"])).toBe(0);
+      expect(await runCliMain(["state", "sync"])).toBe(0);
+      expect(await runCliMain(["state", "clear"])).toBe(0);
+      expect(loadState(wtAlpha).currentSubtask).toBeNull();
+
+      // Mismatched LOGNEXUS_SCOPE from wtBeta fails with SCOPE_UNSCOPED, not SPLIT_SCOPE_ACTIVE
+      process.chdir(wtBeta);
+      errs.length = 0;
+      expect(await runCliMain(["note", "attach", "HEAD"])).toBe(1);
+      expect(errs.join("\n")).toContain("SCOPE_UNSCOPED");
+      expect(errs.join("\n")).not.toContain("SPLIT_SCOPE_ACTIVE");
+      delete process.env.LOGNEXUS_SCOPE;
+
+      // Bound detached worktree resolves to one live scope: read-only note attach & state sync succeed
+      process.chdir(wtBound);
+      expect(await runCliMain(["scope", "bind", "issue__43-beta"])).toBe(0);
+      expect(await runCliMain(["note", "attach", "HEAD"])).toBe(0);
+      expect(await runCliMain(["state", "sync"])).toBe(0);
+
+      // Hybrid repo inside wtBeta routes implicit sync/attach/finish to issue__43-beta without mutating .lognexus/state.json
+      const hybridLegacyState = JSON.stringify(
+        {
+          schemaVersion: "1.0.0",
+          activeIssue: {
+            id: 99,
+            title: "legacy",
+            branch: "issue/99-legacy",
+            phase: "execute",
+            tier: "tier-3",
+            readiness: "ready",
+          },
+          currentSubtask: { id: "T9", title: "Legacy task", status: "in-progress" },
+          completedSubtasks: [],
+          lastSync: new Date().toISOString(),
+        },
+        null,
+        2,
+      );
+      mkdirSync(join(wtBeta, ".lognexus"), { recursive: true });
+      writeFileSync(join(wtBeta, ".lognexus", "state.json"), hybridLegacyState, "utf8");
+
+      process.chdir(wtBeta);
+      const hybridSync = syncStateFromGit(wtBeta);
+      expect(hybridSync.activeIssue?.id).toBe(43);
+      const hybridNote = attachCurrentStateToCommit("HEAD", { cwd: wtBeta });
+      expect(hybridNote.issue?.id).toBe(43);
+      expect(await runCliMain(["state", "finish-task", "T2"])).toBe(0);
+      expect(loadState(wtBeta, { scope: "issue__43-beta" }).completedSubtasks).toContain("T2");
+      expect(loadState(wtBeta, { legacy: true }).activeIssue?.id).toBe(99);
+    } finally {
+      process.chdir(prevCwd);
+      if (prevEnvScope === undefined) delete process.env.LOGNEXUS_SCOPE;
+      else process.env.LOGNEXUS_SCOPE = prevEnvScope;
+      try {
+        git(["worktree", "remove", "--force", wtAlpha], mainDir);
+      } catch {
+        // best-effort cleanup
+      }
+      try {
+        git(["worktree", "remove", "--force", wtBeta], mainDir);
+      } catch {
+        // best-effort cleanup
+      }
+      try {
+        git(["worktree", "remove", "--force", wtBound], mainDir);
+      } catch {
+        // best-effort cleanup
+      }
+      rmSync(rootDir, { recursive: true, force: true });
+    }
+  });
 });

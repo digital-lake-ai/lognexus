@@ -5,8 +5,8 @@ import { SplitScopeError } from "../utils/ntfs-io.js";
 import { createEmptyState, getStatePath, loadState, saveState } from "./manager.js";
 import type { ActiveIssueState, LognexusState } from "./schema.js";
 import {
+  assertNotAmbiguousSplitScopeSync,
   hasActiveSplitScopeLayout,
-  listActiveScopeKeysSync,
   resolveScopeSync,
 } from "./split-scope.js";
 
@@ -140,17 +140,30 @@ export function syncStateFromGit(
   if (options?.legacy && options?.scope?.trim()) {
     throw new SplitScopeError("INVALID_CLI_ARGS", "Cannot combine --scope and --legacy.");
   }
+  let hybridLiveScope: ReturnType<typeof assertNotAmbiguousSplitScopeSync> = null;
   if (!options?.legacy && !options?.scope?.trim() && existsSync(getStatePath(targetDir))) {
-    const activeScopes = listActiveScopeKeysSync(targetDir);
-    if (activeScopes.length > 0) {
-      throw new SplitScopeError(
-        "SPLIT_SCOPE_ACTIVE",
-        `[SPLIT_SCOPE_ACTIVE] Active Split-Scope(s) detected (${activeScopes.join(", ")}). Pass --scope <key> to target a scope or --legacy to explicitly sync legacy .lognexus/state.json.`,
-      );
+    hybridLiveScope = assertNotAmbiguousSplitScopeSync(targetDir, "state sync", options);
+    if (hybridLiveScope !== null) {
+      if (
+        hybridLiveScope.source === "explicit-env" &&
+        hybridLiveScope.accessMode !== "READ_WRITE"
+      ) {
+        throw new SplitScopeError(
+          "SCOPE_UNSCOPED",
+          `[SCOPE_UNSCOPED] Working directory "${targetDir}" is outside the owning worktree of LOGNEXUS_SCOPE ("${hybridLiveScope.scopeKey}").`,
+        );
+      }
     }
   }
   if (isInsideGitRepo(targetDir)) {
     tryFetchRemoteTags(targetDir);
+  }
+  if (hybridLiveScope !== null) {
+    return loadState(targetDir, {
+      scope: hybridLiveScope.scopeKey,
+      allowUnscoped: true,
+      allowReadOnly: hybridLiveScope.source !== "explicit-env",
+    });
   }
   if (!options?.legacy && hasActiveSplitScopeLayout(targetDir, process.env, options?.scope)) {
     const resolved = resolveScopeSync({ cwd: targetDir, explicitScope: options?.scope });

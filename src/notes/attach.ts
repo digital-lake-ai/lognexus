@@ -1,10 +1,12 @@
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { checkReviewGate, extractTrailers } from "../audit/audit.js";
 import { validateGitReference } from "../git/safe.js";
 import { resolveRoutingProfile } from "../routing/profile.js";
 import { loadState } from "../state/manager.js";
 import type { LognexusState } from "../state/schema.js";
-import { listActiveScopeKeysSync } from "../state/split-scope.js";
+import { assertNotAmbiguousSplitScopeSync } from "../state/split-scope.js";
 import { SplitScopeError } from "../utils/ntfs-io.js";
 import { getCliVersion } from "../version.js";
 import { canonicalizeJson } from "./ndjson-notes.js";
@@ -216,13 +218,19 @@ export function attachCurrentStateToCommit(
   if (options.legacy && options.scope?.trim()) {
     throw new SplitScopeError("INVALID_CLI_ARGS", "Cannot combine --scope and --legacy.");
   }
+  let effectiveScope = options.scope;
   if (!options.scope?.trim() && !options.stateSnapshot && !options.legacy) {
-    const activeScopes = listActiveScopeKeysSync(cwd);
-    if (activeScopes.length > 0) {
-      throw new SplitScopeError(
-        "SPLIT_SCOPE_ACTIVE",
-        `[SPLIT_SCOPE_ACTIVE] Active Split-Scope(s) detected (${activeScopes.join(", ")}). Pass --scope <key> to attach from a specific scope or --legacy to force legacy .lognexus/state.json.`,
-      );
+    const liveScope = assertNotAmbiguousSplitScopeSync(cwd, "note attach");
+    if (liveScope !== null) {
+      if (liveScope.source === "explicit-env" && liveScope.accessMode !== "READ_WRITE") {
+        throw new SplitScopeError(
+          "SCOPE_UNSCOPED",
+          `[SCOPE_UNSCOPED] Working directory "${cwd}" is outside the owning worktree of LOGNEXUS_SCOPE ("${liveScope.scopeKey}").`,
+        );
+      }
+      if (existsSync(join(liveScope.workspace.worktreeRoot, ".lognexus", "state.json"))) {
+        effectiveScope = liveScope.scopeKey;
+      }
     }
   }
   const safeSha = validateGitReference(commitRef);
@@ -252,7 +260,7 @@ export function attachCurrentStateToCommit(
     commitSha: safeSha,
     swarmWorkers: options.swarmWorkers,
     swarmPosts: options.swarmPosts,
-    scope: options.scope,
+    scope: effectiveScope,
     legacy: options.legacy,
     stateSnapshot: options.stateSnapshot,
   });

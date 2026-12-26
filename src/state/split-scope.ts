@@ -695,6 +695,58 @@ export function listActiveScopeKeysSync(cwd: string = process.cwd()): string[] {
 }
 
 /**
+ * Resolves the single live (`ACTIVE`, non-stale) Split-Scope for `cwd`, or returns `null`
+ * when unscoped, uninitialized, stale, archived, or ambiguous across multiple scopes.
+ */
+export function resolveSingleLiveScopeSync(
+  cwd: string = process.cwd(),
+  env: NodeJS.ProcessEnv = process.env,
+  explicitScope?: string,
+): ScopedResolution | null {
+  let resolved: ScopeResolution;
+  try {
+    resolved = resolveScopeSync({ cwd, env, explicitScope });
+  } catch {
+    return null;
+  }
+  if (
+    resolved.kind !== "SCOPED" ||
+    resolved.isStale ||
+    resolved.state === null ||
+    resolved.state.status !== "ACTIVE"
+  ) {
+    return null;
+  }
+  return resolved;
+}
+
+/**
+ * Guards legacy implicit commands against active Split-Scopes only when `cwd` does not
+ * resolve to a single live scope. Returns the resolved live scope when present.
+ */
+export function assertNotAmbiguousSplitScopeSync(
+  cwd: string,
+  operation: string,
+  options?: { scope?: string; legacy?: boolean; env?: NodeJS.ProcessEnv },
+): ScopedResolution | null {
+  if (options?.legacy || options?.scope?.trim()) {
+    return null;
+  }
+  const liveScope = resolveSingleLiveScopeSync(cwd, options?.env ?? process.env);
+  if (liveScope !== null) {
+    return liveScope;
+  }
+  const activeScopes = listActiveScopeKeysSync(cwd);
+  if (activeScopes.length > 0) {
+    throw new SplitScopeError(
+      "SPLIT_SCOPE_ACTIVE",
+      `[SPLIT_SCOPE_ACTIVE] Active Split-Scope(s) detected (${activeScopes.join(", ")}). Pass --scope <key> to target a scope or --legacy to force legacy .lognexus/state.json for ${operation}.`,
+    );
+  }
+  return null;
+}
+
+/**
  * Detects whether `cwd` operates under Split-Scope layout rather than classic `1.6.x` `.lognexus/state.json`.
  * Non-Git directories cleanly return `false` unless `explicitScope` or `LOGNEXUS_SCOPE` is supplied.
  */

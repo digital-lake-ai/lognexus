@@ -1100,6 +1100,27 @@ describe("MCP Server (JSON-RPC 2.0 over stdio)", () => {
       );
       expect((syncRes.result as ToolCallResult).isError).toBeFalsy();
       expect(existsSync(join(mainDir, ".lognexus", "state.json"))).toBe(false);
+
+      const attachAlpha = await rpc(
+        "tools/call",
+        { name: "lognexus_note_attach", arguments: { commitRef: "HEAD" } },
+        alphaDir,
+      );
+      const attachAlphaRes = attachAlpha.result as ToolCallResult;
+      expect(attachAlphaRes.isError).toBeFalsy();
+      expect(JSON.parse(toolText(attachAlphaRes))).toMatchObject({
+        issue: { id: 42 },
+        subtask: { id: "T1" },
+      });
+
+      const attachMain = await rpc(
+        "tools/call",
+        { name: "lognexus_note_attach", arguments: { commitRef: "HEAD" } },
+        mainDir,
+      );
+      const attachMainRes = attachMain.result as ToolCallResult;
+      expect(attachMainRes.isError).toBe(true);
+      expect(toolText(attachMainRes)).toContain("SPLIT_SCOPE_ACTIVE");
     }, 120_000);
   });
 });
