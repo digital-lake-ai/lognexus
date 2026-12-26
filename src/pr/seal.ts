@@ -27,6 +27,7 @@ import { LOGNEXUS_NOTES_REF, REVIEWS_NOTES_REF, syncNotes } from "../notes/ndjso
 import {
   collectActiveScopeBranches,
   compareTaskIdsNatural,
+  computeBranchRatifiableBlobs,
   type GitWorktreeEntry,
   gcOrphanScopes,
   hasZeroCommitsAheadOfBase,
@@ -44,6 +45,7 @@ import {
   scopeKeyToBranch,
 } from "../state/split-scope.js";
 import type { ScopeStateV2 } from "../state/upstream-adapter.js";
+import { syncTelemetryFromGitNotes } from "../telemetry/collector.js";
 import { formatSealDryRunHud } from "../ui/banner.js";
 import { isAgentOrNonInteractive, readJsonResilient, SplitScopeError } from "../utils/ntfs-io.js";
 import { getCliVersion } from "../version.js";
@@ -132,6 +134,7 @@ export interface SealPipelineParams {
   keyPath?: string;
   signer?: string;
   ratifiedBlobs?: Record<string, string>;
+  ratifyProtected?: boolean;
   normalizeNotes?: boolean;
   cliVersion?: string;
   dryRun?: boolean;
@@ -901,6 +904,34 @@ async function promptStandardSealConfirmation(summaryText: string): Promise<bool
   }
 }
 
+/** Merges auto-computed protected-blob ratifications with explicit `--ratify` entries, failing closed on conflicts. */
+export function mergeRatifiedBlobs(
+  computed: Readonly<Record<string, string>>,
+  explicit?: Readonly<Record<string, string>>,
+): Record<string, string> | undefined {
+  const merged: Record<string, string> = {};
+  for (const [rawPath, rawVal] of Object.entries(computed)) {
+    const relPath = rawPath.replace(/\\/g, "/").replace(/^\.\//, "").trim();
+    const trimmed = rawVal.trim();
+    merged[relPath] = trimmed.toUpperCase() === "DELETED" ? "DELETED" : trimmed.toLowerCase();
+  }
+  if (explicit) {
+    for (const [rawPath, rawVal] of Object.entries(explicit)) {
+      const relPath = rawPath.replace(/\\/g, "/").replace(/^\.\//, "").trim();
+      const trimmed = rawVal.trim();
+      const normVal = trimmed.toUpperCase() === "DELETED" ? "DELETED" : trimmed.toLowerCase();
+      if (Object.hasOwn(merged, relPath) && merged[relPath] !== normVal) {
+        throw new SplitScopeError(
+          "REVIEW_INVALID_STATE",
+          `Conflicting ratification for "${relPath}": --ratify-protected computed "${merged[relPath]}" vs explicit --ratify "${normVal}".`,
+        );
+      }
+      merged[relPath] = normVal;
+    }
+  }
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+
 /**
  * Deterministic human-TTY closing pipeline (`lognexus seal`):
  * 1. Verifies interactive human TTY and base checkout cleanliness (`R2`).
@@ -1050,6 +1081,19 @@ export async function executeSafeSeal(
 
   const effectivePrRef =
     params.prRef ?? (remotePr.number !== undefined ? String(remotePr.number) : candidate.branch);
+  let effectiveRatifiedBlobs = params.ratifiedBlobs;
+  if (params.ratifyProtected) {
+    const computed = computeBranchRatifiableBlobs(ws, baseSha, candidate.tipSha);
+    for (const omitted of computed.omittedCaseVariants) {
+      console.error(
+        `[WARN] Omitting non-canonical casing protected path "${omitted}" from --ratify-protected.`,
+      );
+    }
+    for (const entry of computed.entries) {
+      console.error(`[RATIFY] ${entry.change} ${entry.path} -> ${entry.oid}`);
+    }
+    effectiveRatifiedBlobs = mergeRatifiedBlobs(computed.ratifiedBlobs, params.ratifiedBlobs);
+  }
   const initialWorktrees = listGitWorktrees(ws);
   const heldWorktreeEntry = findOtherWorktreeHoldingBranch(ws, candidate.branch, initialWorktrees);
   const linkedWorktreeHeld = heldWorktreeEntry !== null;
@@ -1268,7 +1312,7 @@ export async function executeSafeSeal(
       keyPath,
       signer,
       cliVersion,
-      ratifiedBlobs: params.ratifiedBlobs,
+      ratifiedBlobs: effectiveRatifiedBlobs,
       confirmFn: params.confirmFn,
       env,
       ...(bypassTty ? { [TEST_TTY_BYPASS_SYMBOL]: true } : {}),
@@ -1363,6 +1407,11 @@ export async function executeSafeSeal(
       pruneBranches: false,
     });
     archivedScopes = gcRes.archived;
+    try {
+      syncTelemetryFromGitNotes(ws.worktreeRoot);
+    } catch {
+      // Silent best-effort telemetry refresh must never fail a completed seal.
+    }
   }
 
   const postBaseSha = resolveBaseCommitRef(ws.worktreeRoot, normalizedBaseBranch) ?? baseSha;
