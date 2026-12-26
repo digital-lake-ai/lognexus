@@ -44,6 +44,9 @@ describe("getProjectStatus", () => {
       expect(status.branch).toBe("main");
       expect(status.recommendedTier.startsWith("tier-1 (")).toBe(true);
       expect(status.recommendedTier).toContain("Gemini 4 Carbon / Neon");
+      expect(status.recommendedTier).toContain("Opus 5.5 / 5.6");
+      expect(status.recommendedTier).toContain("GPT-6.2 Cyber");
+      expect(status.recommendedTier).toContain("GPT-6 Rosalind");
       expect(status.recommendedTier).not.toContain("Argon");
       expect(status.recommendedTier).not.toContain("GPT-6.1 Terra");
       expect(status.recommendedTier).not.toContain("codex-mini");
@@ -77,7 +80,7 @@ describe("getProjectStatus", () => {
 
       expect(status.ecosystemProfile).toBe("single-client (claude-code)");
       expect(status.reviewGateMode).toBe("intra-fleet");
-      expect(status.recommendedTier).toContain("Claude Opus");
+      expect(status.recommendedTier).toContain("Claude Opus 5.5 / 5.6");
       expect(status.recommendedTier).toContain("Claude Fable 5.2");
       expect(status.recommendedTier).toContain("Mythos 5.2");
       expect(status.recommendedTier).not.toContain("Gemini");
@@ -105,6 +108,8 @@ describe("getProjectStatus", () => {
       const codexMain = getProjectStatus(codexDir);
       expect(codexMain.ecosystemProfile).toBe("single-client (codex)");
       expect(codexMain.recommendedTier).toContain("OpenAI GPT-6.3 Astra");
+      expect(codexMain.recommendedTier).toContain("GPT-6.2 Cyber");
+      expect(codexMain.recommendedTier).toContain("GPT-6 Rosalind");
 
       execFileSync("git", ["checkout", "-b", "issue/76-codex"], {
         cwd: codexDir,

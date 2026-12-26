@@ -193,6 +193,17 @@ describe("initProject", () => {
     expect(promptTier2).toContain("Gemini Helium");
     expect(promptTier1).not.toContain("Gemini Helium");
     expect(promptTier3).not.toContain("Gemini Helium");
+
+    expect(tier1Line).toContain("Opus 5.5 / 5.6");
+    expect(tier1Line).toContain("law/healthcare");
+    expect(tier1Line).toContain("GPT-6.2 Cyber");
+    expect(tier1Line).toContain("GPT-6 Rosalind");
+    expect(tier2Line).toContain("Claude Sonnet 5.5 / 5.6");
+    expect(content).toContain("rust_verification_cmd:");
+    expect(content).toContain("cargo test --lib");
+    expect(content).toContain("cargo test --manifest-path src-tauri/Cargo.toml [--bins|--lib]");
+    expect(planText).toContain("cargo test --lib");
+    expect(planText).toContain("cargo test --manifest-path src-tauri/Cargo.toml [--bins|--lib]");
   });
 });
 

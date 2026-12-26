@@ -17,6 +17,7 @@ import {
 } from "../src/telemetry/collector.js";
 import {
   classifyFileCategory,
+  detectRustVerificationCommand,
   inferTierFromAuthor,
   isGovernanceOrConfigSurface,
   normalizeDiffTreePath,
@@ -2649,6 +2650,211 @@ describe("LogNexus Telemetry & ROI Engine (v1.2.0)", () => {
       } finally {
         rmSync(repoDir, { recursive: true, force: true });
       }
+    });
+  });
+
+  describe("Issue #165 — ModelCanon v0.4.5 tier inference and Rust target detection", () => {
+    it.each([
+      ["GPT-6.3 Astra (law)", "openai/astra", "tier-1"],
+      ["GPT-6.3 Astra (healthcare)", "openai/astra", "tier-1"],
+      ["openai/gpt-6.3-astra-law", "openai/astra", "tier-1"],
+      ["openai/gpt-6.3-astra-healthcare", "openai/astra", "tier-1"],
+      ["openai/6.3-astra", "openai/astra", "tier-1"],
+      ["GPT-6.2 Cyber", "openai/cyber", "tier-1"],
+      ["openai/6.2-cyber", "openai/cyber", "tier-1"],
+      ["GPT-6 Rosalind", "openai/rosalind", "tier-1"],
+      ["openai/gpt-6-rosalind", "openai/rosalind", "tier-1"],
+      ["openai/terra", "openai/terra", "tier-2"],
+      ["openai/gpt-6.1-terra", "openai/terra", "tier-2"],
+      ["gpt-6", "openai/gpt", "tier-1"],
+      ["openai/gpt-6.1", "openai/gpt", "tier-1"],
+      ["GPT-6.3", "openai/gpt", "tier-1"],
+      ["openai/gpt-6-mini", "openai/gpt", "tier-3"],
+      ["openai/gpt-6-luna", "openai/luna", "tier-3"],
+      ["openai/gpt-6.2-sol", "openai/sol", "tier-2"],
+      ["openai/gpt-6-codex", "openai/codex", "tier-2"],
+      ["Claude Opus 5.6", "claude/opus", "tier-1"],
+      ["anthropic/opus-5.6", "claude/opus", "tier-1"],
+      ["Claude Sonnet 5.6", "claude/sonnet", "tier-2"],
+      ["anthropic/sonnet-5.6", "claude/sonnet", "tier-2"],
+      ["google/4-carbon", "gemini/carbon", "tier-1"],
+      ["google/4-neon", "gemini/neon", "tier-1"],
+      ["google/4-hydrogen", "gemini/hydrogen", "tier-2"],
+      ["google/4-helium", "gemini/helium", "tier-2"],
+      ["xai/4.7", "xai/grok", "tier-1"],
+      ["zai/5.4", "zai/glm", "tier-1"],
+      ["moonshot/k3.1-pro", "moonshot/kimi", "tier-1"],
+      ["alibaba/4-max", "qwen/max", "tier-1"],
+      ["alibaba/4-max-high", "qwen/max", "tier-1"],
+      ["alibaba/deepseek-r1", "deepseek/v3", "tier-1"],
+    ] as const)(
+      "classifies %s as family %s and tier %s",
+      (identity, expectedFamily, expectedTier) => {
+        expect(extractModelFamilyCategory(identity)).toBe(expectedFamily);
+        expect(inferTierFromAuthor(identity)).toBe(expectedTier);
+      },
+    );
+
+    it("detects safe Rust verification commands across binary, library, workspace, and src-tauri layouts", () => {
+      const makeRustDir = (setup: (dir: string) => void): string | null => {
+        const dir = mkdtempSync(join(tmpdir(), "lognexus-rust-target-"));
+        try {
+          setup(dir);
+          return detectRustVerificationCommand(dir);
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      };
+
+      expect(makeRustDir(() => {})).toBeNull();
+
+      expect(
+        makeRustDir((dir) => {
+          writeFileSync(
+            join(dir, "Cargo.toml"),
+            '[package]\nname = "cli-app"\nversion = "0.1.0"\n',
+            "utf8",
+          );
+          mkdirSync(join(dir, "src"), { recursive: true });
+          writeFileSync(join(dir, "src", "main.rs"), "fn main() {}\n", "utf8");
+        }),
+      ).toBe("cargo test --bins");
+
+      expect(
+        makeRustDir((dir) => {
+          writeFileSync(
+            join(dir, "Cargo.toml"),
+            '[package]\nname = "multi-bin"\nversion = "0.1.0"\n[[bin]]\nname = "tool"\n',
+            "utf8",
+          );
+        }),
+      ).toBe("cargo test --bins");
+
+      expect(
+        makeRustDir((dir) => {
+          writeFileSync(
+            join(dir, "Cargo.toml"),
+            '[package]\nname = "bin-dir"\nversion = "0.1.0"\n',
+            "utf8",
+          );
+          mkdirSync(join(dir, "src", "bin"), { recursive: true });
+          writeFileSync(join(dir, "src", "bin", "worker.rs"), "fn main() {}\n", "utf8");
+        }),
+      ).toBe("cargo test --bins");
+
+      expect(
+        makeRustDir((dir) => {
+          writeFileSync(
+            join(dir, "Cargo.toml"),
+            '[package]\nname = "core-lib"\nversion = "0.1.0"\n[lib]\nname = "core_lib"\n',
+            "utf8",
+          );
+        }),
+      ).toBe("cargo test --lib");
+
+      expect(
+        makeRustDir((dir) => {
+          writeFileSync(
+            join(dir, "Cargo.toml"),
+            '[package]\nname = "implicit-lib"\nversion = "0.1.0"\n',
+            "utf8",
+          );
+          mkdirSync(join(dir, "src"), { recursive: true });
+          writeFileSync(join(dir, "src", "lib.rs"), "pub fn ok() -> bool { true }\n", "utf8");
+        }),
+      ).toBe("cargo test --lib");
+
+      expect(
+        makeRustDir((dir) => {
+          writeFileSync(
+            join(dir, "Cargo.toml"),
+            '[package]\nname = "mixed"\nversion = "0.1.0"\n',
+            "utf8",
+          );
+          mkdirSync(join(dir, "src"), { recursive: true });
+          writeFileSync(join(dir, "src", "lib.rs"), "pub fn ok() {}\n", "utf8");
+          writeFileSync(join(dir, "src", "main.rs"), "fn main() {}\n", "utf8");
+        }),
+      ).toBe("cargo test");
+
+      expect(
+        makeRustDir((dir) => {
+          writeFileSync(
+            join(dir, "Cargo.toml"),
+            '[package]\nname = "bare"\nversion = "0.1.0"\n',
+            "utf8",
+          );
+        }),
+      ).toBe("cargo test");
+
+      expect(
+        makeRustDir((dir) => {
+          writeFileSync(
+            join(dir, "Cargo.toml"),
+            '[workspace]\nmembers = ["crates/a", "crates/b"]\n',
+            "utf8",
+          );
+        }),
+      ).toBe("cargo test --workspace");
+
+      expect(
+        makeRustDir((dir) => {
+          writeFileSync(
+            join(dir, "Cargo.toml"),
+            '[package]\nname = "deps-only-ws"\nversion = "0.1.0"\n[workspace.dependencies]\nserde = "1"\n',
+            "utf8",
+          );
+          mkdirSync(join(dir, "src"), { recursive: true });
+          writeFileSync(join(dir, "src", "main.rs"), "fn main() {}\n", "utf8");
+        }),
+      ).toBe("cargo test --bins");
+
+      expect(
+        makeRustDir((dir) => {
+          mkdirSync(join(dir, "src-tauri", "src"), { recursive: true });
+          writeFileSync(
+            join(dir, "src-tauri", "Cargo.toml"),
+            '[package]\nname = "desktop"\nversion = "0.1.0"\n',
+            "utf8",
+          );
+          writeFileSync(join(dir, "src-tauri", "src", "main.rs"), "fn main() {}\n", "utf8");
+        }),
+      ).toBe("cargo test --manifest-path src-tauri/Cargo.toml --bins");
+
+      expect(
+        makeRustDir((dir) => {
+          mkdirSync(join(dir, "src-tauri", "src"), { recursive: true });
+          writeFileSync(
+            join(dir, "src-tauri", "Cargo.toml"),
+            '[package]\nname = "desktop-lib"\nversion = "0.1.0"\n[lib]\nname = "desktop_lib"\n',
+            "utf8",
+          );
+        }),
+      ).toBe("cargo test --manifest-path src-tauri/Cargo.toml --lib");
+
+      expect(
+        makeRustDir((dir) => {
+          mkdirSync(join(dir, "src-tauri", "src"), { recursive: true });
+          writeFileSync(
+            join(dir, "src-tauri", "Cargo.toml"),
+            '[package]\nname = "desktop-v2"\nversion = "0.1.0"\n',
+            "utf8",
+          );
+          writeFileSync(join(dir, "src-tauri", "src", "lib.rs"), "pub fn run() {}\n", "utf8");
+          writeFileSync(join(dir, "src-tauri", "src", "main.rs"), "fn main() {}\n", "utf8");
+        }),
+      ).toBe("cargo test --manifest-path src-tauri/Cargo.toml");
+
+      expect(
+        makeRustDir((dir) => {
+          mkdirSync(join(dir, "src-tauri"), { recursive: true });
+          writeFileSync(
+            join(dir, "src-tauri", "Cargo.toml"),
+            '[workspace]\nmembers = ["crates/core"]\n',
+            "utf8",
+          );
+        }),
+      ).toBe("cargo test --manifest-path src-tauri/Cargo.toml --workspace");
     });
   });
 });

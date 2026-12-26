@@ -417,6 +417,30 @@ const PROVIDER_ALIASES: ReadonlyArray<readonly [readonly string[], string]> = [
   [["codex/"], "openai"],
 ];
 const ALIBABA_PREFIXES = ["alibaba/", "dashscope/", "alibaba-", "dashscope-"] as const;
+const LOCAL_RUNTIME_PREFIXES = ["ollama/", "lmstudio/", "vllm/", "llamacpp/", "localai/"] as const;
+const LOCAL_QUANT_EXACT_TOKENS = new Set([
+  "latest",
+  "fp4",
+  "fp8",
+  "fp16",
+  "fp32",
+  "bf16",
+  "f16",
+  "f32",
+  "int4",
+  "int8",
+  "nf4",
+  "4bit",
+  "8bit",
+  "gguf",
+  "ggml",
+  "awq",
+  "gptq",
+  "exl2",
+  "mlx",
+  "nvfp4",
+  "mxfp4",
+]);
 const NON_QWEN_HOSTED_MODEL_REGEX =
   /^(?:deepseek(?:[/-]|$)|glm-|zai(?:[/-]|$)|z\.ai(?:[/-]|$)|z-ai(?:[/-]|$)|kimi(?:[/-]|$)|moonshot(?:[/-]|$)|claude(?:[/-]|$)|anthropic(?:[/-]|$)|fable(?:[/-]|$)|mythos(?:[/-]|$)|openai(?:[/-]|$)|gpt-|o[134](?:[/-]|$)|codex(?:[/-]|$)|gemini(?:[/-]|$)|google(?:[/-]|$)|vertex(?:ai)?(?:[/-]|$)|grok-|xai(?:[/-]|$)|x-ai(?:[/-]|$))/;
 
@@ -427,6 +451,97 @@ function isAsciiDigits(value: string): boolean {
     if (code < 48 || code > 57) return false;
   }
   return true;
+}
+
+function isAsciiLetter(code: number): boolean {
+  return code >= 97 && code <= 122;
+}
+
+function isPositiveDecimalToken(token: string): boolean {
+  if (token.length === 0) return false;
+  let seenDot = false;
+  let digitsBefore = 0;
+  let digitsAfter = 0;
+  for (let i = 0; i < token.length; i += 1) {
+    const code = token.charCodeAt(i);
+    if (code === 46) {
+      if (seenDot) return false;
+      seenDot = true;
+    } else if (isAsciiDigit(code)) {
+      if (seenDot) digitsAfter += 1;
+      else digitsBefore += 1;
+    } else {
+      return false;
+    }
+  }
+  return digitsBefore > 0 && (!seenDot || digitsAfter > 0);
+}
+
+/** Matches model size tags such as `7b`, `1.5b`, `120m`, `8x7b` in linear O(N) time. */
+function isLocalSizeToken(token: string): boolean {
+  if (token.length < 2) return false;
+  const last = token[token.length - 1];
+  if (last !== "b" && last !== "m") return false;
+  const body = token.slice(0, -1);
+  const xIdx = body.indexOf("x");
+  if (xIdx > 0) {
+    return (
+      isPositiveDecimalToken(body.slice(0, xIdx)) && isPositiveDecimalToken(body.slice(xIdx + 1))
+    );
+  }
+  return isPositiveDecimalToken(body);
+}
+
+/** Matches quantization tokens such as `latest`, `fp16`, `q4_k_m`, `q8_0`, `iq4_xs`, `ud_q4_k_xl`. */
+function isLocalQuantToken(part: string): boolean {
+  if (LOCAL_QUANT_EXACT_TOKENS.has(part)) return true;
+  const segments = part.split("_");
+  if (segments.length === 0) return false;
+  let idx = 0;
+  if (segments[0] === "ud" && segments.length > 1) idx = 1;
+  const first = segments[idx];
+  if (first === undefined) return false;
+  let numStart = -1;
+  if (first.startsWith("iq") && first.length > 2) numStart = 2;
+  else if (first.startsWith("q") && first.length > 1) numStart = 1;
+  if (numStart === -1) return false;
+  const bits = first.slice(numStart);
+  if (bits.length < 1 || bits.length > 2 || !isAsciiDigits(bits)) return false;
+  for (let i = idx + 1; i < segments.length; i += 1) {
+    const seg = segments[i];
+    if (seg === "" || seg.length > 3) return false;
+    for (let j = 0; j < seg.length; j += 1) {
+      const code = seg.charCodeAt(j);
+      if (!isAsciiDigit(code) && !isAsciiLetter(code)) return false;
+    }
+  }
+  return true;
+}
+
+/** Detects local-runtime prefixes and `:<size|quant|latest>` tags in strictly linear O(N) time. */
+function isLocalRuntimeOrQuantizedTag(cleaned: string): boolean {
+  const parenIdx = cleaned.indexOf("(");
+  const headLower = (parenIdx === -1 ? cleaned : cleaned.slice(0, parenIdx)).trim().toLowerCase();
+  if (headLower === "") return false;
+  if (LOCAL_RUNTIME_PREFIXES.some((prefix) => headLower.startsWith(prefix))) {
+    return true;
+  }
+  const colonIdx = headLower.lastIndexOf(":");
+  if (colonIdx <= 0 || colonIdx === headLower.length - 1) return false;
+  if (headLower.charCodeAt(colonIdx - 1) <= 32) return false;
+  const rawTag = headLower.slice(colonIdx + 1).trim();
+  if (rawTag === "" || rawTag.includes(" ") || rawTag.includes("/")) return false;
+  return rawTag.split("-").some((part) => isLocalSizeToken(part) || isLocalQuantToken(part));
+}
+
+function isAlibabaShortMaxSlug(slug: string): boolean {
+  for (const prefix of ALIBABA_PREFIXES) {
+    if (!slug.startsWith(prefix)) continue;
+    const rest = slug.slice(prefix.length);
+    if (!rest.endsWith("-max")) return false;
+    return isPositiveDecimalToken(rest.slice(0, -"-max".length));
+  }
+  return false;
 }
 
 function isVersionDigitSegment(value: string): boolean {
@@ -444,6 +559,7 @@ function shouldSkipEffortSuffix(slug: string, suffix: string): boolean {
     slug.startsWith("qwen/") ||
     slug.startsWith("qwen-") ||
     slug.includes("/qwen-") ||
+    isAlibabaShortMaxSlug(slug) ||
     /(?:^|[/-])qwen(?:-[0-9.]+|[0-9.]*)-max$/.test(slug) ||
     slug.endsWith("-codex-max")
   );
@@ -748,10 +864,43 @@ function normalizeCanonicalFamily(raw: string): string {
     .toLowerCase()
     .replace(/[\s_]+/g, "-");
   const slug = stripCanonicalDecorations(collapsed);
+  const mappedStem = SEGMENT_TO_FAMILY_STEM.get(slug);
+  if (mappedStem !== undefined) {
+    return mappedStem;
+  }
   const basename = canonicalBasename(slug);
 
   return CANONICAL_FLAGSHIP_BASENAMES.get(basename) ?? slug;
 }
+
+/**
+ * Provider-prefixed short stems mapped onto their canonical family identifiers
+ * (ModelCanon v0.4.5 offline parity). Includes both raw provider names and their
+ * post-alias normalized prefixes (`anthropic/` -> `claude/`, `google/` -> `gemini/`,
+ * `moonshot/` -> `kimi/`, `alibaba/` -> `qwen/`).
+ */
+const SEGMENT_TO_FAMILY_STEM = new Map<string, string>([
+  ["openai/6.3-astra", "openai/gpt-6.3-astra"],
+  ["openai/6.2-cyber", "openai/gpt-6.2-cyber"],
+  ["anthropic/opus-5.6", "claude/opus-5.6"],
+  ["claude/opus-5.6", "claude/opus-5.6"],
+  ["anthropic/sonnet-5.6", "claude/sonnet-5.6"],
+  ["claude/sonnet-5.6", "claude/sonnet-5.6"],
+  ["google/4-carbon", "gemini/carbon"],
+  ["gemini/4-carbon", "gemini/carbon"],
+  ["google/4-neon", "gemini/neon"],
+  ["gemini/4-neon", "gemini/neon"],
+  ["google/4-hydrogen", "gemini/hydrogen"],
+  ["gemini/4-hydrogen", "gemini/hydrogen"],
+  ["google/4-helium", "gemini/helium"],
+  ["gemini/4-helium", "gemini/helium"],
+  ["xai/4.7", "xai/grok-4.7"],
+  ["zai/5.4", "zai/glm-5.4"],
+  ["moonshot/k3.1-pro", "kimi/k3.1-pro"],
+  ["kimi/k3.1-pro", "kimi/k3.1-pro"],
+  ["alibaba/4-max", "qwen/qwen-4-max"],
+  ["qwen/4-max", "qwen/qwen-4-max"],
+]);
 
 /**
  * Tier-1 and tier-2 flagship basenames, keyed by the identity once provider prefix,
@@ -794,6 +943,9 @@ function resolveAmbiguousCollision(
   secondRaw: string,
   secondFamily: string,
 ): readonly [string, string, string] | null {
+  if (firstFamily === "local/unresolved") {
+    return [firstRaw, secondRaw, secondFamily];
+  }
   let unresolvedMatch = false;
   if (firstFamily.endsWith("/unresolved")) {
     const vendorPrefix = firstFamily.slice(0, -"/unresolved".length);
@@ -817,6 +969,10 @@ function parseIdentityInternal(value: string | null, depth: number): Identity | 
 
   const cleaned = unwrapOuterBalancedParens(trimmedValue);
   if (cleaned === "") return null;
+
+  if (isLocalRuntimeOrQuantizedTag(cleaned)) {
+    return { full: trimmedValue.toLowerCase(), family: "local/unresolved" };
+  }
 
   const tokens = tokenizeIdentityAlphaNum(cleaned);
   if (
@@ -1056,10 +1212,14 @@ export function checkReviewGate(
     );
   if (ambiguousPair !== null) {
     const [ambiguousRaw, concreteRaw, concreteFamily] = ambiguousPair;
+    const isLocalUnresolved =
+      author.family === "local/unresolved" || reviewer.family === "local/unresolved";
     return {
       violated: true,
       severity: mode === "advisory" ? "warn" : "error",
-      message: `Ambiguous identity: '${ambiguousRaw}' does not name a distinct model and may be the same model as '${concreteRaw}' ('${concreteFamily}'). Sign with the exact runtime identity (e.g. 'google/gemini-4-neon-high (antigravity)')${mode === "advisory" ? " (advisory review_gate mode)" : ""}.`,
+      message: isLocalUnresolved
+        ? `Unresolved local runtime identity: '${ambiguousRaw}' ('local/unresolved') cannot satisfy the review gate against '${concreteRaw}' ('${concreteFamily}'). Sign with a canonical model identity (e.g. 'google/gemini-4-neon-high (antigravity)')${mode === "advisory" ? " (advisory review_gate mode)" : ""}.`
+        : `Ambiguous identity: '${ambiguousRaw}' does not name a distinct model and may be the same model as '${concreteRaw}' ('${concreteFamily}'). Sign with the exact runtime identity (e.g. 'google/gemini-4-neon-high (antigravity)')${mode === "advisory" ? " (advisory review_gate mode)" : ""}.`,
     };
   }
 
