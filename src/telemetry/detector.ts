@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { type Dirent, readdirSync } from "node:fs";
+import { type Dirent, existsSync, readdirSync, readFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import { validateGitReference } from "../git/safe.js";
 import { trimSlashes } from "../utils/slash-trim.js";
@@ -260,6 +260,112 @@ export function detectProjectStacks(targetDir: string = process.cwd()): string[]
   }
 
   return Array.from(stacks).sort();
+}
+
+interface CargoTomlInfo {
+  hasWorkspace: boolean;
+  hasPackage: boolean;
+  hasLibSection: boolean;
+  hasBinSection: boolean;
+}
+
+/** Parses `Cargo.toml` section headers in a single linear O(N) pass without regex backtracking. */
+function inspectCargoToml(content: string): CargoTomlInfo {
+  let hasWorkspace = false;
+  let hasPackage = false;
+  let hasLibSection = false;
+  let hasBinSection = false;
+
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (line === "" || line.startsWith("#") || !line.startsWith("[")) continue;
+    const isArrayTable = line.startsWith("[[");
+    const closeToken = isArrayTable ? "]]" : "]";
+    const closeIdx = line.indexOf(closeToken, isArrayTable ? 2 : 1);
+    if (closeIdx === -1) continue;
+
+    const header = line.slice(isArrayTable ? 2 : 1, closeIdx).trim();
+    if (!isArrayTable && header === "workspace") {
+      hasWorkspace = true;
+    } else if (!isArrayTable && header === "package") {
+      hasPackage = true;
+    } else if (!isArrayTable && header === "lib") {
+      hasLibSection = true;
+    } else if (isArrayTable && header === "bin") {
+      hasBinSection = true;
+    }
+  }
+
+  return { hasWorkspace, hasPackage, hasLibSection, hasBinSection };
+}
+
+function hasRustBinTargetsDir(binDir: string): boolean {
+  if (!existsSync(binDir)) return false;
+  try {
+    const entries = readdirSync(binDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isFile() && entry.name.endsWith(".rs")) return true;
+      if (entry.isDirectory() && existsSync(join(binDir, entry.name, "main.rs"))) return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function resolveCargoTestCommand(
+  crateDir: string,
+  manifestContent: string,
+  manifestPrefix: string,
+): string {
+  const info = inspectCargoToml(manifestContent);
+  if (info.hasWorkspace) {
+    return `${manifestPrefix} --workspace`;
+  }
+  const hasLib = info.hasLibSection || existsSync(join(crateDir, "src", "lib.rs"));
+  const hasBin =
+    info.hasBinSection ||
+    existsSync(join(crateDir, "src", "main.rs")) ||
+    hasRustBinTargetsDir(join(crateDir, "src", "bin"));
+
+  if (hasLib && !hasBin) return `${manifestPrefix} --lib`;
+  if (!hasLib && hasBin) return `${manifestPrefix} --bins`;
+  return manifestPrefix;
+}
+
+/**
+ * Determines the safe `cargo test` verification command for root and `src-tauri/` Rust crates
+ * in linear O(N) time. Emits `--lib` only when `[lib]` or `src/lib.rs` is present, preventing
+ * false failures on binary-only and Tauri desktop crates.
+ */
+export function detectRustVerificationCommand(targetDir: string = process.cwd()): string | null {
+  const rootCargoPath = join(targetDir, "Cargo.toml");
+  if (existsSync(rootCargoPath)) {
+    try {
+      const content = readFileSync(rootCargoPath, "utf8");
+      return resolveCargoTestCommand(targetDir, content, "cargo test");
+    } catch {
+      return null;
+    }
+  }
+
+  const tauriDir = join(targetDir, "src-tauri");
+  const tauriCargoPath = join(tauriDir, "Cargo.toml");
+  if (existsSync(tauriCargoPath)) {
+    try {
+      const content = readFileSync(tauriCargoPath, "utf8");
+      return resolveCargoTestCommand(
+        tauriDir,
+        content,
+        "cargo test --manifest-path src-tauri/Cargo.toml",
+      );
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
 }
 
 function stripSurroundingQuotes(value: string): string {
@@ -524,23 +630,13 @@ function extractModelFamilyCategoryInternal(
   const headBeforeParens = trimmed.split("(")[0].trim();
 
   // Explicit flagship Gemini 4 identities take precedence over generic client-role fallbacks.
-  if (trimmed.includes("gemini") && CARBON_MARKER_PATTERN.test(trimmed)) return "gemini/carbon";
-  if (trimmed.includes("gemini") && ARGON_MARKER_PATTERN.test(trimmed)) return "gemini/argon";
-  if (
-    (trimmed.includes("gemini") || trimmed.includes("antigravity")) &&
-    NEON_MARKER_PATTERN.test(trimmed)
-  ) {
-    return "gemini/neon";
-  }
-  if (trimmed.includes("gemini") && HYDROGEN_MARKER_PATTERN.test(trimmed)) return "gemini/hydrogen";
-  if (trimmed.includes("gemini") && HELIUM_MARKER_PATTERN.test(trimmed)) return "gemini/helium";
-  if (trimmed.includes("antigravity") && CARBON_MARKER_PATTERN.test(trimmed))
-    return "gemini/carbon";
-  if (trimmed.includes("antigravity") && ARGON_MARKER_PATTERN.test(trimmed)) return "gemini/argon";
-  if (trimmed.includes("antigravity") && HYDROGEN_MARKER_PATTERN.test(trimmed))
-    return "gemini/hydrogen";
-  if (trimmed.includes("antigravity") && HELIUM_MARKER_PATTERN.test(trimmed))
-    return "gemini/helium";
+  const hasGeminiVendor =
+    trimmed.includes("gemini") || trimmed.includes("antigravity") || trimmed.includes("google/");
+  if (hasGeminiVendor && CARBON_MARKER_PATTERN.test(trimmed)) return "gemini/carbon";
+  if (hasGeminiVendor && ARGON_MARKER_PATTERN.test(trimmed)) return "gemini/argon";
+  if (hasGeminiVendor && NEON_MARKER_PATTERN.test(trimmed)) return "gemini/neon";
+  if (hasGeminiVendor && HYDROGEN_MARKER_PATTERN.test(trimmed)) return "gemini/hydrogen";
+  if (hasGeminiVendor && HELIUM_MARKER_PATTERN.test(trimmed)) return "gemini/helium";
 
   // Antigravity Orchestrator (Carbon/Argon/Neon) display & slug forms and Flash worker-agy forms.
   if (
@@ -615,7 +711,9 @@ function extractModelFamilyCategoryInternal(
   }
   if (hasDelimitedMarker(trimmed, "astra")) return "openai/astra";
   if (hasDelimitedMarker(trimmed, "sol")) return "openai/sol";
+  if (hasDelimitedMarker(trimmed, "terra")) return "openai/terra";
   if (hasDelimitedMarker(trimmed, "luna")) return "openai/luna";
+  if (hasDelimitedMarker(trimmed, "rosalind")) return "openai/rosalind";
   if (hasDelimitedMarker(trimmed, "gpt-oss")) return "openai/gpt-oss";
   if (hasDelimitedMarker(headBeforeParens, "codex")) return "openai/codex";
   if (hasDelimitedMarker(trimmed, "cyber")) return "openai/cyber";
@@ -638,7 +736,10 @@ function extractModelFamilyCategoryInternal(
     return "deepseek/v3";
   }
   if (trimmed.includes("kimi") || trimmed.includes("moonshot")) return "moonshot/kimi";
-  if (trimmed.includes("qwen")) {
+  if (
+    trimmed.includes("qwen") ||
+    isAlibabaShortMaxSlug(stripEffortSuffixes(headBeforeParens.replace(/[\s_]+/g, "-")))
+  ) {
     return hasDelimitedMarker(trimmed, "max") ? "qwen/max" : "qwen/coder";
   }
   if (
@@ -817,6 +918,58 @@ const EFFORT_SUFFIXES = [
 const GPT_MINI_NANO_PATTERN = /(?:^|[\s/_-])gpt[\s_-]\d+(?:\.\d+)?[\s_-](?:mini|nano)(?:$|[\s/_-])/;
 const GPT_DASH_MINI_NANO_PATTERN = /(?:^|[\s/_-])gpt[\s_-]\d+-\d+[\s_-](?:mini|nano)(?:$|[\s/_-])/;
 const GPT_5_PATTERN = /(?:^|[\s/_-])gpt[\s_-]5(?:\.\d+)?(?:$|[\s/_-])/;
+const GPT_6_PATTERN = /(?:^|[\s/_-])gpt[\s_-]6(?:\.\d+)?(?:$|[\s/_-])/;
+
+function isPositiveDecimalStem(value: string): boolean {
+  if (value.length === 0) return false;
+  let seenDot = false;
+  let digitsBefore = 0;
+  let digitsAfter = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code === 46) {
+      if (seenDot) return false;
+      seenDot = true;
+    } else if (code >= 48 && code <= 57) {
+      if (seenDot) digitsAfter += 1;
+      else digitsBefore += 1;
+    } else {
+      return false;
+    }
+  }
+  return digitsBefore > 0 && (!seenDot || digitsAfter > 0);
+}
+
+function isAlibabaShortMaxSlug(head: string): boolean {
+  for (const prefix of ["alibaba/", "dashscope/", "alibaba-", "dashscope-"]) {
+    if (!head.startsWith(prefix)) continue;
+    const rest = head.slice(prefix.length);
+    if (!rest.endsWith("-max")) return false;
+    return isPositiveDecimalStem(rest.slice(0, -"-max".length));
+  }
+  return false;
+}
+
+function parseProviderShortVersionPrefix(head: string, prefixes: readonly string[]): string | null {
+  for (const prefix of prefixes) {
+    if (!head.startsWith(prefix)) continue;
+    const rest = head.slice(prefix.length);
+    if (isPositiveDecimalStem(rest)) return rest;
+  }
+  return null;
+}
+
+function stripEffortSuffixes(rawSlug: string): string {
+  let slug = rawSlug;
+  for (let i = 0; i < 2; i += 1) {
+    const suffix = EFFORT_SUFFIXES.find(
+      (candidate) => slug.endsWith(candidate) && !shouldSkipEffortSuffix(slug, candidate),
+    );
+    if (!suffix) break;
+    slug = slug.slice(0, -suffix.length);
+  }
+  return slug;
+}
 
 function shouldSkipEffortSuffix(head: string, suffix: string): boolean {
   if (suffix !== "-max") return false;
@@ -824,6 +977,7 @@ function shouldSkipEffortSuffix(head: string, suffix: string): boolean {
     head.startsWith("qwen/") ||
     head.startsWith("qwen-") ||
     head.includes("/qwen-") ||
+    isAlibabaShortMaxSlug(head) ||
     /(?:^|[/-])qwen(?:-[0-9.]+|[0-9.]*)-max$/.test(head) ||
     head.endsWith("-codex-max")
   );
@@ -947,21 +1101,39 @@ function inferTierFromAuthorInternal(
     return "tier-3";
   }
 
-  // Tier-1 fast checks must precede Tier-2 (e.g. astra/gpt-5 before generic openai/gpt).
+  // Short provider stems (`xai/4.7`, `zai/5.4`, `alibaba/4-max`, `moonshot/k3.1-pro`).
+  const xaiShortVersion = parseProviderShortVersionPrefix(head, ["xai/", "x-ai/"]);
+  if (xaiShortVersion !== null) {
+    return xaiShortVersion.startsWith("4") || xaiShortVersion.startsWith("3") ? "tier-1" : "tier-2";
+  }
+  const zaiShortVersion = parseProviderShortVersionPrefix(head, ["zai/", "z.ai/", "z-ai/"]);
+  if (zaiShortVersion !== null) {
+    return zaiShortVersion.startsWith("5") ? "tier-1" : "tier-2";
+  }
+
+  // Tier-1 fast checks must precede Tier-2 (e.g. astra/gpt-5/gpt-6 before generic openai/gpt).
   const hasO1Mini = hasDelimitedMarker(head, "o1-mini");
   const hasO3Mini = hasDelimitedMarker(head, "o3-mini");
+  const isGpt6Tier2Or3 =
+    hasDelimitedMarker(head, "sol") ||
+    hasDelimitedMarker(head, "terra") ||
+    hasDelimitedMarker(head, "codex") ||
+    hasDelimitedMarker(head, "luna");
   if (
     hasDelimitedMarker(head, "fable") ||
     hasDelimitedMarker(head, "mythos") ||
     hasDelimitedMarker(head, "astra") ||
     hasDelimitedMarker(head, "cyber") ||
+    hasDelimitedMarker(head, "rosalind") ||
     (head.includes("gemini") && hasDelimitedMarker(head, "ultra")) ||
     (!hasO1Mini && hasDelimitedMarker(head, "o1")) ||
     (!hasO3Mini && hasDelimitedMarker(head, "o3")) ||
     hasDelimitedMarker(head, "o4") ||
     GPT_5_PATTERN.test(head) ||
+    (GPT_6_PATTERN.test(head) && !isGpt6Tier2Or3) ||
+    isAlibabaShortMaxSlug(head) ||
     (/(?:^|[^a-z0-9])qwen[0-9.]*(?:$|[^a-z0-9])/.test(head) && hasDelimitedMarker(head, "max")) ||
-    (hasDelimitedMarker(head, "kimi") &&
+    ((hasDelimitedMarker(head, "kimi") || hasDelimitedMarker(head, "moonshot")) &&
       (hasDelimitedMarker(head, "thinking") || hasDelimitedMarker(head, "pro"))) ||
     (head.includes("deepseek") &&
       (hasDelimitedMarker(head, "r1") || hasDelimitedMarker(head, "reasoner")))

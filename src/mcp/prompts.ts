@@ -77,13 +77,13 @@ const CONTRACT_FORMAT = `### Contract
 - **Allowed files:** \`path/to/file.ts\`, \`tests/file.test.ts\`
 - **Must not change:** \`package.json\` dependencies, public interfaces
 - **Stop and ask if:** the compiler requires new third-party dependencies
-- **Verification required:** \`npm run build && npm run lint && npm test\` must pass
+- **Verification required:** \`npm run build && npm run lint && npm test\` must pass (for Rust crates, emit \`cargo test --lib\` only when \`[lib]\` or \`src/lib.rs\` exists; otherwise use \`cargo test --bins\`, \`cargo test --workspace\`, \`cargo test\`, or \`cargo test --manifest-path src-tauri/Cargo.toml [--bins|--lib]\`)
 - **Decision budget:** \`none\``;
 
 const TIER_TABLE = `| Tier | Role | Example models | Typical work |
 | --- | --- | --- | --- |
-| tier-1 | Reasoning, architecture, review | Claude Fable 5.2 / Opus 5.5, OpenAI GPT-6.3 Astra / GPT-6-Cyber, Gemini 4 Carbon / Neon (Gemini Pro), DeepSeek R1 / V4-Pro, Grok 4.7, GLM-5.4, Qwen4 Max | Issue decomposition, architectural decisions, review gate |
-| tier-2 | Large-context discovery and triage | Claude Sonnet 5.5, OpenAI GPT-6.2 Sol / GPT-6.1 Terra / Codex, Gemini 4 Hydrogen / Gemini Helium / Pro (1M), DeepSeek V3 | Repository exploration, discovery triage |
+| tier-1 | Reasoning, architecture, review | Claude Fable 5.2 / Opus 5.5 / 5.6, OpenAI GPT-6.3 Astra (incl. law/healthcare) / GPT-6-Cyber / GPT-6.2 Cyber / GPT-6 Rosalind, Gemini 4 Carbon / Neon (Gemini Pro), DeepSeek R1 / V4-Pro, Grok 4.7, GLM-5.4, Qwen4 Max | Issue decomposition, architectural decisions, review gate |
+| tier-2 | Large-context discovery and triage | Claude Sonnet 5.5 / 5.6, OpenAI GPT-6.2 Sol / GPT-6.1 Terra / Codex, Gemini 4 Hydrogen / Gemini Helium / Pro (1M), DeepSeek V3 | Repository exploration, discovery triage |
 | tier-3 | Scoped execution | Claude Haiku 5.5, OpenAI GPT-6 Luna, Gemini Flash, DeepSeek Flash, GLM-5.3-Flash, Kimi K3 | Single-contract subtasks, atomic commits |`;
 
 export function listMcpPrompts(): PromptDefinition[] {

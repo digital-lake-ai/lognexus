@@ -31,13 +31,14 @@ reviewer: auto
 # Tip: Cross-family review is recommended for critical milestones, while intra-fleet review (e.g. Fable/Opus -> Sonnet, GPT-6.3 Astra -> Sol/Luna in ChatGPT/Codex, Carbon/Neon -> Hydrogen/Flash) works out of the box for single-provider teams. Cross-vendor review is never forced: review_gate: auto uses intra-fleet, and single-session ChatGPT/solo workflows may set review_gate: advisory or off.
 
 # Operational Tier Taxonomy (Empirical recommendations across Gemini, Claude, OpenAI, DeepSeek, Kimi — Dec 2026)
-# tier-1 (Reasoning / Arch / Review Gate): Gemini 4 Carbon, Gemini 4 Neon, Claude Fable 5.2 / Mythos 5.2 / Opus 5.5, OpenAI GPT-6.3 Astra / GPT-6-Cyber, DeepSeek R1 / V4-Pro, Grok 4.7, GLM-5.4, Qwen4 Max
-# tier-2 (Orchestration / Large Context >500 lines): Gemini 4 Hydrogen, Gemini Helium, Gemini 3.8 Flash High, Claude Sonnet 5.5, OpenAI GPT-6.2 Sol / GPT-6.1 Terra / Codex
+# tier-1 (Reasoning / Arch / Review Gate): Gemini 4 Carbon, Gemini 4 Neon, Claude Fable 5.2 / Mythos 5.2 / Opus 5.5 / 5.6, OpenAI GPT-6.3 Astra (incl. law/healthcare) / GPT-6-Cyber / GPT-6.2 Cyber / GPT-6 Rosalind, DeepSeek R1 / V4-Pro, Grok 4.7, GLM-5.4, Qwen4 Max
+# tier-2 (Orchestration / Large Context >500 lines): Gemini 4 Hydrogen, Gemini Helium, Gemini 3.8 Flash High, Claude Sonnet 5.5 / 5.6, OpenAI GPT-6.2 Sol / GPT-6.1 Terra / Codex
 # tier-3 (Scoped Execution / Focused Modules <500 lines): Gemini Flash, DeepSeek Flash / V3 (Chat), GLM-5.3-Flash, Kimi Code / Kimi K3, Claude Haiku 5.5, OpenAI GPT-6 Luna
 
 # Native Assistant Autonomy & Contract Execution Governance
 # max_subtask_files: 6
 # max_subtask_loc: 1200
+# rust_verification_cmd: Emit cargo test --lib only when [lib] or src/lib.rs exists; otherwise use cargo test --bins, cargo test --workspace, cargo test, or cargo test --manifest-path src-tauri/Cargo.toml [--bins|--lib]
 # assistant_autonomy: Operate freely with native IDE/assistant capabilities during conversation, analysis, and exploration
 # contract_governance: When executing an active subtask contract (.lognexus/state.json), strictly obey allowedFiles, forbiddenFiles, decisionBudget, and verificationCmd
 `;
