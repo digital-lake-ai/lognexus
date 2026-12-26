@@ -674,9 +674,9 @@ describe("Canonical family normalization for the flagship Gemini 4 identities", 
       expect(parseIdentity("Z.ai GLM 5.4")?.family).toBe("zai/glm-5.4");
       expect(parseIdentity("deepseek-v4-pro-high")?.family).toBe("deepseek/v4-pro");
       expect(parseIdentity("DeepSeek V4 Pro")?.family).toBe("deepseek/v4-pro");
-      expect(parseIdentity("qwen-4-max")?.family).toBe("qwen/qwen-4-max");
-      expect(parseIdentity("qwen-4-max-high")?.family).toBe("qwen/qwen-4-max");
-      expect(parseIdentity("qwen/qwen-4-max")?.family).toBe("qwen/qwen-4-max");
+      expect(parseIdentity("qwen-4-max")?.family).toBe("qwen/qwen4-max");
+      expect(parseIdentity("qwen-4-max-high")?.family).toBe("qwen/qwen4-max");
+      expect(parseIdentity("qwen/qwen-4-max")?.family).toBe("qwen/qwen4-max");
       expect(parseIdentity("qwen4-max")?.family).toBe("qwen/qwen4-max");
       expect(parseIdentity("qwen4-max-high")?.family).toBe("qwen/qwen4-max");
       expect(parseIdentity("qwen3.8-max")?.family).toBe("qwen/qwen3.8-max");
@@ -690,6 +690,11 @@ describe("Canonical family normalization for the flagship Gemini 4 identities", 
       expect(checkReviewGate("x-ai/grok-4.7", "grok-4.7", "intra-fleet").violated).toBe(true);
       expect(checkReviewGate("z.ai/glm-5.4", "glm-5.4", "intra-fleet").violated).toBe(true);
       expect(checkReviewGate("qwen-4-max", "qwen/qwen-4-max", "intra-fleet").violated).toBe(true);
+      expect(checkReviewGate("alibaba/qwen4-max", "qwen/qwen-4-max", "intra-fleet").violated).toBe(
+        true,
+      );
+      expect(checkReviewGate("alibaba/4-max", "qwen/qwen4-max", "intra-fleet").violated).toBe(true);
+      expect(checkReviewGate("qwen/4-max", "alibaba/qwen4-max", "intra-fleet").violated).toBe(true);
       expect(checkReviewGate("xai/grok-4.7", "zai/glm-5.4", "cross-vendor").violated).toBe(false);
     });
 
@@ -1767,7 +1772,7 @@ describe("Canonical family normalization for the flagship Gemini 4 identities", 
       // Preserve dual-vendor client qualifier + valid controls
       expect(isInvalidPlaceholderIdentity("deepseek/VS Code (kimi-code)")).toBe(false);
       expect(parseIdentity("deepseek/VS Code (kimi-code)")?.family).toBe("deepseek/vs-code");
-      expect(parseIdentity("Qwen 4-Max")?.family).toBe("qwen/qwen-4-max");
+      expect(parseIdentity("Qwen 4-Max")?.family).toBe("qwen/qwen4-max");
     });
 
     it("preserves all 43 unique historical D1 intra-fleet verdicts unchanged", () => {
@@ -1990,7 +1995,7 @@ describe("Canonical family normalization for the flagship Gemini 4 identities", 
       // R1-M1: preserve -max on Qwen and dashed Qwen variants
       expect(parseIdentity("Alibaba Qwen4-Max High")?.family).toBe("qwen/qwen4-max");
       expect(parseIdentity("dashscope/qwen4-max-high")?.family).toBe("qwen/qwen4-max");
-      expect(parseIdentity("dashscope-qwen-2.5-max-high")?.family).toBe("qwen/qwen-2.5-max");
+      expect(parseIdentity("dashscope-qwen-2.5-max-high")?.family).toBe("qwen/qwen2.5-max");
 
       // R1-M2: unwrap third-party models hosted on Alibaba/DashScope
       expect(parseIdentity("dashscope/deepseek-v4-pro")?.family).toBe("deepseek/v4-pro");
@@ -2247,8 +2252,14 @@ describe("Canonical family normalization for the flagship Gemini 4 identities", 
         forms: ["moonshot/k3.1-pro", "moonshot/kimi-k3.1-pro", "Kimi K3.1 Pro"],
       },
       {
-        expectedFamily: "qwen/qwen-4-max",
-        forms: ["alibaba/4-max", "alibaba/4-max-high", "qwen/qwen-4-max", "qwen-4-max"],
+        expectedFamily: "qwen/qwen4-max",
+        forms: [
+          "alibaba/4-max",
+          "alibaba/4-max-high",
+          "alibaba/qwen4-max",
+          "qwen/qwen-4-max",
+          "qwen-4-max",
+        ],
       },
     ];
 

@@ -809,6 +809,9 @@ function stripCanonicalDecorations(collapsed: string): string {
   }
   if (slug.startsWith("deepseek-")) slug = `deepseek/${slug.slice("deepseek-".length)}`;
   if (/^qwen(?:[-0-9.]|$)/.test(slug)) slug = `qwen/${slug}`;
+  if (slug.startsWith("qwen/qwen-") && slug.length > 10 && isAsciiDigit(slug.charCodeAt(10))) {
+    slug = `qwen/qwen${slug.slice(10)}`;
+  }
   if (slug === "fable" || slug.startsWith("fable-")) slug = `claude/${slug}`;
   if (slug === "mythos" || slug.startsWith("mythos-")) slug = `claude/${slug}`;
   if (
@@ -898,8 +901,8 @@ const SEGMENT_TO_FAMILY_STEM = new Map<string, string>([
   ["zai/5.4", "zai/glm-5.4"],
   ["moonshot/k3.1-pro", "kimi/k3.1-pro"],
   ["kimi/k3.1-pro", "kimi/k3.1-pro"],
-  ["alibaba/4-max", "qwen/qwen-4-max"],
-  ["qwen/4-max", "qwen/qwen-4-max"],
+  ["alibaba/4-max", "qwen/qwen4-max"],
+  ["qwen/4-max", "qwen/qwen4-max"],
 ]);
 
 /**

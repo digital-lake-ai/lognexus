@@ -495,3 +495,41 @@ describe("active issue detection lane parity", () => {
     expect(extractIssueNumber("master")).toBeNull();
   });
 });
+
+describe("getProjectStatus rustVerificationCmd", () => {
+  it("reports safe cargo verification hints for binary-only Rust, Tauri, and Node-only repos", () => {
+    const rustDir = mkdtempSync(join(tmpdir(), "lognexus-status-rust-"));
+    const tauriDir = mkdtempSync(join(tmpdir(), "lognexus-status-tauri-"));
+    const nodeDir = mkdtempSync(join(tmpdir(), "lognexus-status-node-"));
+    try {
+      mkdirSync(join(rustDir, "src"), { recursive: true });
+      writeFileSync(join(rustDir, "Cargo.toml"), '[package]\nname = "app"\nversion = "0.1.0"\n');
+      writeFileSync(join(rustDir, "src", "main.rs"), "fn main() {}\n");
+      expect(getProjectStatus(rustDir).rustVerificationCmd).toBe("cargo test --bins");
+
+      mkdirSync(join(tauriDir, "src-tauri", "src"), { recursive: true });
+      writeFileSync(
+        join(tauriDir, "package.json"),
+        JSON.stringify({ name: "desktop", version: "0.1.0" }),
+      );
+      writeFileSync(
+        join(tauriDir, "src-tauri", "Cargo.toml"),
+        '[package]\nname = "desktop"\nversion = "0.1.0"\n',
+      );
+      writeFileSync(join(tauriDir, "src-tauri", "src", "main.rs"), "fn main() {}\n");
+      expect(getProjectStatus(tauriDir).rustVerificationCmd).toBe(
+        "cargo test --manifest-path src-tauri/Cargo.toml --bins",
+      );
+
+      writeFileSync(
+        join(nodeDir, "package.json"),
+        JSON.stringify({ name: "web", version: "1.0.0" }),
+      );
+      expect(getProjectStatus(nodeDir).rustVerificationCmd).toBeNull();
+    } finally {
+      rmSync(rustDir, { recursive: true, force: true });
+      rmSync(tauriDir, { recursive: true, force: true });
+      rmSync(nodeDir, { recursive: true, force: true });
+    }
+  });
+});

@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.8.3] - 2026-12-26
+
+### Security
+- **`SPLIT_SCOPE_ACTIVE` Guard, `--role` Enforcement & `Qwen4 Max` Stem Unification (`src/state/split-scope.ts`, `src/state/manager.ts`, `src/state/sync.ts`, `src/notes/attach.ts`, `src/cli.ts`, `src/cli-v17.ts`, `src/audit/audit.ts`, `#163`, `#168`):** Failed closed with `SPLIT_SCOPE_ACTIVE` on ambiguous unscoped legacy `note attach` and `state sync|finish-task|clear` calls when active Split-Scopes exist (preserving explicit `--scope <key>`, `--legacy`, atomic `executeAtomicCommit` notes, and MCP base reads/guards). Added `--role <orchestrator|builder|reviewer>` failing closed with `REVIEW_ROLE_FORBIDDEN` on conflicts with `LOGNEXUS_ROLE`, and folded `qwen/qwen-<digit>` stems onto `qwen/qwen<digit>` (unifying `alibaba/qwen4-max`, `qwen/qwen-4-max`, `alibaba/4-max`, and `qwen/4-max` onto `qwen/qwen4-max`).
+- **Local-Runtime & Colon-Tag Review-Gate Guard (`src/audit/audit.ts`, `src/telemetry/detector.ts`, `#165`, `#167`):** Added linear-time `O(N)` rejection for local runtime prefixes and quantized colon suffixes (`ollama/`, `lmstudio/`, `vllm/`, `llamacpp/`, `localai/`, `:<size|quant|latest>`) so local tags resolve as unresolved and cannot bypass `checkReviewGate`.
+
+### Added
+- **Verified `ratifiedBlobs` `INV-8` Exemptions & `overlappingBranchFiles` (`src/audit/audit-v2.ts`, `#164`, `#166`):** Exempted from `INV-8` (`CONTEXT_MAX_FILES` / `CONTEXT_MAX_LOC`) strictly protected entries (`effectiveProtectedPatterns`) whose exact `40`/`64`-hex OID at `headSha` or `"DELETED"` status is cryptographically verified in `sshsig` `ratifiedBlobs` (keeping unprotected source files and mixed protected-to-source renames counted). Degraded pre-sign non-`--ci` `INV-8` excess to `[WARN]` only when source counts stay within budget, keeping strict `[FAIL]` under `--ci` and on non-protected excess. Added `AuditBaseDriftReport.overlappingBranchFiles` and formatted `[BASE DRIFT]` with `overlaps allowedFiles: ...; overlaps branch diff: ...`.
+- **`--ratify-protected`, Post-`seal` Telemetry Sync & `*.removing-*` GC (`src/state/split-scope.ts`, `src/cli-v17.ts`, `src/pr/seal.ts`, `#163`, `#168`):** Extracted `computeBranchRatifiableBlobs` and wired `--ratify-protected` on `review sign` and `seal` before interactive human TTY confirmation. Added silent `syncTelemetryFromGitNotes` after `executeSafeSeal` (`pull --ff-only` + `gc`), and confined cleanup of interrupted `*.removing-*` directories in `gcOrphanScopes`.
+- **Offline Short-Stem Parity & Binary-Only/Tauri Rust Target Detection (`src/audit/audit.ts`, `src/telemetry/detector.ts`, `src/status.ts`, `src/index.ts`, `#165`, `#167`):** Added offline vendor-prefix short-stem mappings (`openai/6.3-astra`, `openai/6.2-cyber`, `anthropic/opus-5.6`, `anthropic/sonnet-5.6`, `google/4-helium`, `xai/4.7`, `zai/5.4`, `moonshot/k3.1-pro`, `alibaba/4-max`), `Claude Opus / Sonnet 5.6` / `GPT-6.2 Cyber` / `GPT-6 Rosalind` / `openai/terra` classification, linear-time `detectRustVerificationCommand` wired to `ProjectStatus.rustVerificationCmd`, and `1.8.3` library exports in `src/index.ts` / `src/telemetry/index.ts`.
+
+### Fixed
+- **Default-Branch Test Fixture Compatibility (`tests/state.test.ts`, `#163`, `#168`):** Changed `git checkout -b main` to `git checkout -B main` so the suite passes cleanly when global `init.defaultBranch=main`.
+
+### Changed
+- **Biome Upgrade, Cohort Telemetry & Version Sync (`package.json`, `biome.json`, `site/`, `docs/TELEMETRY_PRIVACY.md`):** Upgraded `@biomejs/biome` to `^2.6.11` and aligned `biome.json` `$schema` to `2.6.11` (superseding `#161`), refreshed Zero-PII cohort telemetry (`795` commits across `9` projects, `66.6%` weighted savings, `3,157,385` tokens saved), and synchronized all `7` version surfaces to `1.8.3` while preserving `minCriticalVersion: "0.0.0"`.
+
+---
+
 ## [1.8.2] - 2026-12-20
 
 ### Security
@@ -707,6 +726,7 @@ Official General Availability (GA) release of **LogNexus** — the universal, Gi
   - Strict linting and formatting via Biome.
   - Automated CI workflow on GitHub Actions.
 
+[1.8.3]: https://github.com/digital-lake-ai/lognexus/compare/v1.8.2...v1.8.3
 [1.8.2]: https://github.com/digital-lake-ai/lognexus/compare/v1.8.1...v1.8.2
 [1.8.1]: https://github.com/digital-lake-ai/lognexus/compare/v1.8.0...v1.8.1
 [1.8.0]: https://github.com/digital-lake-ai/lognexus/compare/v1.7.3...v1.8.0
