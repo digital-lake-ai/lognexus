@@ -1,8 +1,14 @@
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { parseScopedBranch, SCOPED_BRANCH_PATTERN } from "../branch.js";
-import { createEmptyState, loadState, saveState } from "./manager.js";
+import { SplitScopeError } from "../utils/ntfs-io.js";
+import { createEmptyState, getStatePath, loadState, saveState } from "./manager.js";
 import type { ActiveIssueState, LognexusState } from "./schema.js";
-import { hasActiveSplitScopeLayout, resolveScopeSync } from "./split-scope.js";
+import {
+  hasActiveSplitScopeLayout,
+  listActiveScopeKeysSync,
+  resolveScopeSync,
+} from "./split-scope.js";
 
 export function getBranchName(targetDir: string = process.cwd()): string | null {
   try {
@@ -127,18 +133,38 @@ export function tryFetchRemoteTags(targetDir: string = process.cwd()): void {
   }
 }
 
-export function syncStateFromGit(targetDir: string = process.cwd()): LognexusState {
+export function syncStateFromGit(
+  targetDir: string = process.cwd(),
+  options?: { scope?: string; legacy?: boolean },
+): LognexusState {
+  if (options?.legacy && options?.scope?.trim()) {
+    throw new SplitScopeError("INVALID_CLI_ARGS", "Cannot combine --scope and --legacy.");
+  }
+  if (!options?.legacy && !options?.scope?.trim() && existsSync(getStatePath(targetDir))) {
+    const activeScopes = listActiveScopeKeysSync(targetDir);
+    if (activeScopes.length > 0) {
+      throw new SplitScopeError(
+        "SPLIT_SCOPE_ACTIVE",
+        `[SPLIT_SCOPE_ACTIVE] Active Split-Scope(s) detected (${activeScopes.join(", ")}). Pass --scope <key> to target a scope or --legacy to explicitly sync legacy .lognexus/state.json.`,
+      );
+    }
+  }
   if (isInsideGitRepo(targetDir)) {
     tryFetchRemoteTags(targetDir);
   }
-  if (hasActiveSplitScopeLayout(targetDir)) {
-    const resolved = resolveScopeSync({ cwd: targetDir });
+  if (!options?.legacy && hasActiveSplitScopeLayout(targetDir, process.env, options?.scope)) {
+    const resolved = resolveScopeSync({ cwd: targetDir, explicitScope: options?.scope });
     if (resolved.kind === "UNSCOPED" || resolved.isStale) {
       return createEmptyState();
     }
-    return loadState(targetDir, { allowUnscoped: true });
+    return loadState(targetDir, {
+      scope: options?.scope,
+      allowUnscoped: true,
+      allowReadOnly: Boolean(options?.scope),
+    });
   }
-  const state = loadState(targetDir);
+  const legacyOpts = options?.legacy ? { legacy: true } : undefined;
+  const state = loadState(targetDir, legacyOpts);
   const branch = getBranchName(targetDir);
   const previousIssueId = state.activeIssue?.id ?? null;
 
@@ -146,7 +172,7 @@ export function syncStateFromGit(targetDir: string = process.cwd()): LognexusSta
     state.activeIssue = null;
     state.currentSubtask = null;
     state.completedSubtasks = [];
-    saveState(state, targetDir);
+    saveState(state, targetDir, legacyOpts);
     return state;
   }
 
@@ -185,6 +211,6 @@ export function syncStateFromGit(targetDir: string = process.cwd()): LognexusSta
     state.completedSubtasks = [];
   }
 
-  saveState(state, targetDir);
+  saveState(state, targetDir, legacyOpts);
   return state;
 }

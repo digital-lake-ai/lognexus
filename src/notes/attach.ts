@@ -4,6 +4,8 @@ import { validateGitReference } from "../git/safe.js";
 import { resolveRoutingProfile } from "../routing/profile.js";
 import { loadState } from "../state/manager.js";
 import type { LognexusState } from "../state/schema.js";
+import { listActiveScopeKeysSync } from "../state/split-scope.js";
+import { SplitScopeError } from "../utils/ntfs-io.js";
 import { getCliVersion } from "../version.js";
 import { canonicalizeJson } from "./ndjson-notes.js";
 import { attachNote, type NoteOptions } from "./notes.js";
@@ -45,6 +47,8 @@ export interface NoteAttachOptions extends NoteOptions {
   swarmPosts?: number;
   /** Optional explicit Split-Scope key or branch when attaching outside cwd inference. */
   scope?: string;
+  /** Explicitly opt into legacy `.lognexus/state.json` when active Split-Scopes exist. */
+  legacy?: boolean;
   /** Pre-finish state snapshot so finished subtasks retain contract and duration in Git Notes (`B1`). */
   stateSnapshot?: LognexusState;
 }
@@ -112,12 +116,16 @@ export function buildStateNotePayload(
     swarmWorkers?: number;
     swarmPosts?: number;
     scope?: string;
+    legacy?: boolean;
     stateSnapshot?: LognexusState;
   } = {},
 ): GitNotePayload {
   const state =
     options.stateSnapshot ??
-    loadState(targetDir, options.scope ? { scope: options.scope } : undefined);
+    loadState(
+      targetDir,
+      options.scope ? { scope: options.scope } : options.legacy ? { legacy: true } : undefined,
+    );
   const meta =
     options.commitSha !== undefined ? inferCommitSubjectMeta(options.commitSha, targetDir) : null;
 
@@ -205,6 +213,18 @@ export function attachCurrentStateToCommit(
   options: NoteAttachOptions = {},
 ): GitNotePayload {
   const cwd = options.cwd ?? process.cwd();
+  if (options.legacy && options.scope?.trim()) {
+    throw new SplitScopeError("INVALID_CLI_ARGS", "Cannot combine --scope and --legacy.");
+  }
+  if (!options.scope?.trim() && !options.stateSnapshot && !options.legacy) {
+    const activeScopes = listActiveScopeKeysSync(cwd);
+    if (activeScopes.length > 0) {
+      throw new SplitScopeError(
+        "SPLIT_SCOPE_ACTIVE",
+        `[SPLIT_SCOPE_ACTIVE] Active Split-Scope(s) detected (${activeScopes.join(", ")}). Pass --scope <key> to attach from a specific scope or --legacy to force legacy .lognexus/state.json.`,
+      );
+    }
+  }
   const safeSha = validateGitReference(commitRef);
 
   // Parche 3: Pre-flight validation against review-gate separation (self-approval)
@@ -233,6 +253,7 @@ export function attachCurrentStateToCommit(
     swarmWorkers: options.swarmWorkers,
     swarmPosts: options.swarmPosts,
     scope: options.scope,
+    legacy: options.legacy,
     stateSnapshot: options.stateSnapshot,
   });
   const serialized = `${canonicalizeJson(payload)}\n`;
