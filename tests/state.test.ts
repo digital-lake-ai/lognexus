@@ -2,7 +2,9 @@ import { execFileSync, execSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { main as runCliMain } from "../src/cli.js";
+import { attachCurrentStateToCommit } from "../src/notes/attach.js";
 import {
   clearState,
   createEmptyState,
@@ -346,7 +348,7 @@ describe("inferActiveIssueFromBranch", () => {
     execSync("git checkout -B master", { cwd: repoDir, stdio: "ignore" });
     expect(inferActiveIssueFromBranch(repoDir)).toBeNull();
 
-    execSync("git checkout -b main", { cwd: repoDir, stdio: "ignore" });
+    execSync("git checkout -B main", { cwd: repoDir, stdio: "ignore" });
     expect(inferActiveIssueFromBranch(repoDir)).toBeNull();
 
     execSync("git checkout -b feature/loose-work", { cwd: repoDir, stdio: "ignore" });
@@ -1000,6 +1002,162 @@ describe("syncStateFromGit — cross-issue reset", () => {
       expect(() => syncStateFromGit(tempDir)).not.toThrow();
     } finally {
       rmSync(bareRemote, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("SPLIT_SCOPE_ACTIVE legacy guard (--scope / --legacy)", () => {
+  let repoDir: string;
+
+  const git = (args: string[], cwd: string = repoDir) => {
+    execFileSync("git", args, { cwd, stdio: "ignore", shell: false });
+  };
+
+  beforeEach(() => {
+    repoDir = mkdtempSync(join(tmpdir(), "lognexus-split-guard-"));
+    git(["init", "-q", "-b", "main"]);
+    git(["config", "user.name", "Test Runner"]);
+    git(["config", "user.email", "test@example.com"]);
+    git(["config", "commit.gpgsign", "false"]);
+    writeFileSync(join(repoDir, "README.md"), "# guard\n", "utf8");
+    git(["add", "README.md"]);
+    git(["commit", "-qm", "chore(#0/T0): init"]);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    rmSync(repoDir, { recursive: true, force: true });
+  });
+
+  it("blocks ambiguous hybrid legacy API calls with SPLIT_SCOPE_ACTIVE while honoring legacy and scope overrides", async () => {
+    git(["branch", "issue/163-guard"]);
+    await initializeScopeState({
+      cwd: repoDir,
+      branch: "issue/163-guard",
+      baseRefOrSha: "main",
+      linkedIssueId: 163,
+    });
+    setSubtask("T1", "Scoped task", undefined, repoDir, { scope: "issue__163-guard" });
+
+    // Seed legacy .lognexus/state.json alongside the ACTIVE Split-Scope
+    saveState(
+      {
+        schemaVersion: "1.0.0",
+        activeIssue: {
+          id: 99,
+          title: "legacy",
+          branch: "issue/99-legacy",
+          phase: "execute",
+          tier: "tier-3",
+          readiness: "ready",
+        },
+        currentSubtask: { id: "T1", title: "Legacy task", status: "in-progress" },
+        completedSubtasks: [],
+        lastSync: new Date().toISOString(),
+      },
+      repoDir,
+      { legacy: true },
+    );
+
+    expect(() => syncStateFromGit(repoDir)).toThrow(/SPLIT_SCOPE_ACTIVE/);
+    expect(() => finishSubtask("T1", repoDir)).toThrow(/SPLIT_SCOPE_ACTIVE/);
+    expect(() => clearState(repoDir)).toThrow(/SPLIT_SCOPE_ACTIVE/);
+    expect(() => attachCurrentStateToCommit("HEAD", { cwd: repoDir })).toThrow(
+      /SPLIT_SCOPE_ACTIVE/,
+    );
+
+    // Combining scope and legacy fails closed with INVALID_CLI_ARGS
+    expect(() => syncStateFromGit(repoDir, { scope: "issue__163-guard", legacy: true })).toThrow(
+      /Cannot combine --scope and --legacy/,
+    );
+    expect(() => finishSubtask("T1", repoDir, { scope: "issue__163-guard", legacy: true })).toThrow(
+      /Cannot combine --scope and --legacy/,
+    );
+    expect(() => clearState(repoDir, { scope: "issue__163-guard", legacy: true })).toThrow(
+      /Cannot combine --scope and --legacy/,
+    );
+    expect(() =>
+      attachCurrentStateToCommit("HEAD", {
+        cwd: repoDir,
+        scope: "issue__163-guard",
+        legacy: true,
+      }),
+    ).toThrow(/Cannot combine --scope and --legacy/);
+
+    // Explicit --scope reads the Split-Scope cleanly without overwriting legacy state
+    const scopedSync = syncStateFromGit(repoDir, { scope: "issue__163-guard" });
+    expect(scopedSync.activeIssue?.id).toBe(163);
+
+    // Explicit stateSnapshot bypasses SPLIT_SCOPE_ACTIVE for internal executeAtomicCommit path
+    const snapPayload = attachCurrentStateToCommit("HEAD", {
+      cwd: repoDir,
+      stateSnapshot: createEmptyState(),
+    });
+    expect(snapPayload.tier).toBe("tier-3");
+
+    // Explicit legacy: true operates strictly on .lognexus/state.json
+    const finishedLegacy = finishSubtask("T1", repoDir, { legacy: true });
+    expect(finishedLegacy.completedSubtasks).toContain("T1");
+    expect(loadState(repoDir, { scope: "issue__163-guard" }).completedSubtasks).toEqual([]);
+
+    const noteLegacy = attachCurrentStateToCommit("HEAD", {
+      cwd: repoDir,
+      legacy: true,
+      force: true,
+    });
+    expect(noteLegacy.issue?.id).toBe(99);
+
+    const clearedLegacy = clearState(repoDir, { legacy: true });
+    expect(clearedLegacy.activeIssue).toBeNull();
+    expect(loadState(repoDir, { scope: "issue__163-guard" }).activeIssue?.id).toBe(163);
+
+    const syncedLegacy = syncStateFromGit(repoDir, { legacy: true });
+    expect(syncedLegacy.activeIssue).toBeNull();
+  });
+
+  it("blocks ambiguous CLI state sync/finish-task/clear and note attach with SPLIT_SCOPE_ACTIVE even without state.json", async () => {
+    git(["branch", "issue/163-cli-guard"]);
+    await initializeScopeState({
+      cwd: repoDir,
+      branch: "issue/163-cli-guard",
+      baseRefOrSha: "main",
+      linkedIssueId: 163,
+    });
+    setSubtask("T1", "CLI scoped task", undefined, repoDir, { scope: "issue__163-cli-guard" });
+
+    const prevCwd = process.cwd();
+    const errs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation((...parts: unknown[]) => {
+      errs.push(parts.map(String).join(" "));
+    });
+
+    try {
+      process.chdir(repoDir);
+
+      for (const argv of [
+        ["state", "sync"],
+        ["state", "finish-task", "T1"],
+        ["state", "clear"],
+        ["note", "attach", "HEAD"],
+      ]) {
+        errs.length = 0;
+        expect(await runCliMain(argv)).toBe(1);
+        expect(errs.join("\n")).toContain("SPLIT_SCOPE_ACTIVE");
+      }
+
+      // --scope works on read-only CLI routes from main and --legacy bypasses cleanly
+      expect(await runCliMain(["state", "sync", "--scope", "issue__163-cli-guard"])).toBe(0);
+      expect(await runCliMain(["note", "attach", "HEAD", "--scope", "issue__163-cli-guard"])).toBe(
+        0,
+      );
+      expect(await runCliMain(["state", "sync", "--legacy"])).toBe(0);
+      expect(await runCliMain(["state", "finish-task", "T1", "--legacy"])).toBe(0);
+      expect(await runCliMain(["state", "clear", "--legacy"])).toBe(0);
+      expect(await runCliMain(["note", "attach", "HEAD", "--legacy"])).toBe(0);
+      expect(existsSync(join(repoDir, ".lognexus", "state.json"))).toBe(true);
+    } finally {
+      process.chdir(prevCwd);
     }
   });
 });

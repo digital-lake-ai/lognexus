@@ -2,6 +2,7 @@ import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { prepareTaskReview, TEST_TTY_BYPASS_SYMBOL } from "../src/audit/sshsig-review.js";
+import { attachNote } from "../src/notes/notes.js";
 import { buildPrMergeTrailersBody, executeSafePrMerge } from "../src/pr/merge.js";
 import {
   discoverSealCandidate,
@@ -10,6 +11,7 @@ import {
   listActiveScopes,
 } from "../src/pr/seal.js";
 import { initializeScopeState, resolveGitWorkspace } from "../src/state/split-scope.js";
+import { enableTelemetry, loadTelemetry } from "../src/telemetry/collector.js";
 import { SplitScopeError } from "../src/utils/ntfs-io.js";
 import {
   cleanupFixtureDirs,
@@ -965,5 +967,155 @@ describe("Safe PR Merge & Deterministic Seal Pipeline (src/pr/merge.ts + src/pr/
     expect(git(["branch", "--list", "lognexus/scratch-live-seal"], fx.mainRepo)).toContain(
       "lognexus/scratch-live-seal",
     );
+  }, 240_000);
+
+  it("auto-ratifies protected blobs with ratifyProtected before confirmFn, rejects conflicting explicit --ratify, enforces TTY, and refreshes telemetry after seal", async () => {
+    const fx = await setupSealFixture({ withAllowedSigners: true });
+    await fsp.writeFile(path.join(fx.mainRepo, ".gitignore"), ".lognexus/telemetry.json\n", "utf8");
+    git(["add", ".gitignore"], fx.mainRepo);
+    git(["commit", "-m", "chore(#0/T0): ignore local telemetry"], fx.mainRepo);
+    git(["push", "origin", "main"], fx.mainRepo);
+    const updatedBaseSha = git(["rev-parse", "HEAD"], fx.mainRepo);
+
+    const branch = "issue/163-ratify-and-telemetry";
+    git(["branch", branch, updatedBaseSha], fx.mainRepo);
+    git(["worktree", "add", fx.worktreeDir, branch], fx.mainRepo);
+    await initializeScopeState({
+      cwd: fx.worktreeDir,
+      branch,
+      baseRefOrSha: updatedBaseSha,
+      linkedIssueId: 163,
+    });
+
+    await fsp.mkdir(path.join(fx.worktreeDir, ".lognexus"), { recursive: true });
+    await fsp.writeFile(
+      path.join(fx.worktreeDir, ".lognexus", "policy.json"),
+      JSON.stringify({ protectedPatterns: [".lognexus/policy.json"] }, null, 2),
+      "utf8",
+    );
+    git(["add", ".lognexus/policy.json"], fx.worktreeDir);
+    git(
+      [
+        "commit",
+        "-m",
+        "chore(#163/T1): update protected policy",
+        "-m",
+        "Authored-by: google/gemini-4-hydrogen-high (antigravity)",
+      ],
+      fx.worktreeDir,
+    );
+    const tipSha = git(["rev-parse", "HEAD"], fx.worktreeDir);
+    const expectedOid = git(["rev-parse", `${tipSha}:.lognexus/policy.json`], fx.worktreeDir);
+    attachNote(
+      JSON.stringify({
+        issue: { id: 163, title: "seal-telemetry", tier: "tier-2" },
+        subtask: { id: "T1", title: "policy", status: "completed" },
+        tier: "tier-2",
+        author: "google/gemini-4-hydrogen-high (antigravity)",
+      }),
+      tipSha,
+      { cwd: fx.worktreeDir },
+    );
+    git(["push", "-u", "origin", branch], fx.worktreeDir);
+
+    await prepareTaskReview({
+      cwd: fx.worktreeDir,
+      taskId: "T1",
+      verdict: "APPROVED",
+      summary: "Approved protected policy update",
+      reviewer: "anthropic/claude-opus-4-6 (claude-code)",
+    });
+
+    // Non-TTY / agent environment fails closed with REVIEW_NONINTERACTIVE_FORBIDDEN
+    await expect(
+      executeSafeSeal({
+        cwd: fx.mainRepo,
+        explicitScope: "issue__163-ratify-and-telemetry",
+        prRef: "163",
+        keyPath: fx.keyPath,
+        signer: fx.signer,
+        ratifyProtected: true,
+        isTty: false,
+        env: { ...process.env, LOGNEXUS_NONINTERACTIVE: "1" },
+        inspectRemotePrFn: () => ({
+          number: 163,
+          state: "OPEN",
+          headRefOid: tipSha,
+          headRefName: branch,
+          baseRefName: "main",
+        }),
+      }),
+    ).rejects.toMatchObject({ code: "REVIEW_NONINTERACTIVE_FORBIDDEN" });
+
+    // Conflicting explicit --ratify fails BEFORE confirmFn runs
+    let confirmCalled = false;
+    await expect(
+      executeSafeSeal({
+        cwd: fx.mainRepo,
+        explicitScope: "issue__163-ratify-and-telemetry",
+        prRef: "163",
+        keyPath: fx.keyPath,
+        signer: fx.signer,
+        ratifyProtected: true,
+        ratifiedBlobs: { ".lognexus/policy.json": "0".repeat(40) },
+        confirmFn: async () => {
+          confirmCalled = true;
+          return true;
+        },
+        inspectRemotePrFn: () => ({
+          number: 163,
+          state: "OPEN",
+          headRefOid: tipSha,
+          headRefName: branch,
+          baseRefName: "main",
+        }),
+        [TEST_TTY_BYPASS_SYMBOL]: true,
+        isTty: true,
+      }),
+    ).rejects.toMatchObject({ code: "REVIEW_INVALID_STATE" });
+    expect(confirmCalled).toBe(false);
+
+    // Enable local telemetry on main checkout before live seal
+    enableTelemetry({ cwd: fx.mainRepo, acceptTerms: true });
+    expect(loadTelemetry(fx.mainRepo).summary.totalCommits).toBe(0);
+
+    git(["worktree", "remove", fx.worktreeDir], fx.mainRepo);
+
+    let seenConfirmPayload = "";
+    const sealed = await executeSafeSeal({
+      cwd: fx.mainRepo,
+      explicitScope: "issue__163-ratify-and-telemetry",
+      prRef: "163",
+      keyPath: fx.keyPath,
+      signer: fx.signer,
+      ratifyProtected: true,
+      confirmFn: async (payload) => {
+        seenConfirmPayload = payload;
+        return true;
+      },
+      inspectRemotePrFn: () => ({
+        number: 163,
+        state: "OPEN",
+        headRefOid: tipSha,
+        headRefName: branch,
+        baseRefName: "main",
+      }),
+      ghMergeExecFn: () => {
+        const simClone = path.join(fx.root, "sim-gh-merge-telemetry");
+        ghGit(["clone", "--branch", "main", fx.bareOrigin, simClone], fx.root);
+        writeRepoIdentity(simClone, GITHUB_IDENTITY);
+        ghGit(["fetch", "origin", branch], simClone);
+        ghGit(["merge", "--no-ff", "-m", "Merge PR #163", `origin/${branch}`], simClone);
+        ghGit(["push", "origin", "main"], simClone);
+      },
+      [TEST_TTY_BYPASS_SYMBOL]: true,
+      isTty: true,
+    });
+
+    expect(sealed.merged).toBe(true);
+    expect(sealed.signed).toBe(true);
+    expect(seenConfirmPayload).toContain(`".lognexus/policy.json":"${expectedOid.toLowerCase()}"`);
+    // Telemetry store was refreshed silently after pull --ff-only and gc
+    expect(loadTelemetry(fx.mainRepo).summary.totalCommits).toBeGreaterThanOrEqual(2);
   }, 240_000);
 });
