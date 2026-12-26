@@ -8,6 +8,7 @@ import {
   type OrchestrationMode,
   resolveRoutingProfile,
 } from "./routing/profile.js";
+import { detectRustVerificationCommand } from "./telemetry/detector.js";
 
 export interface ProjectStatus {
   branch: string;
@@ -21,6 +22,7 @@ export interface ProjectStatus {
   scopeDrift: ScopeDrift;
   projectVersion: string | null;
   publishedReleases: number;
+  rustVerificationCmd: string | null;
 }
 
 export interface ScopeDrift {
@@ -394,5 +396,6 @@ export function getProjectStatus(targetDir: string = process.cwd()): ProjectStat
       : { detected: false, unauthorizedFiles: [], allowedFiles: [] },
     projectVersion: detectHostProjectVersion(targetDir),
     publishedReleases: isInsideGit ? countPublishedReleases(targetDir) : 0,
+    rustVerificationCmd: detectRustVerificationCommand(targetDir),
   };
 }

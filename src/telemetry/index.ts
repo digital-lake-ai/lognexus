@@ -35,6 +35,7 @@ export {
   classifyFileCategory,
   type DiffStatItem,
   detectProjectStacks,
+  detectRustVerificationCommand,
   extractCommitDiffStats,
   extractModelFamilyCategory,
   inferTierFromAuthor,
