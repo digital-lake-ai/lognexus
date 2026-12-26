@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { auditBranch, formatAuditResult } from "./audit/audit.js";
 import {
+  extractCliRoleFlag,
   handleAuditV2Cli,
   handleCheckProtectedCli,
   handleNoteSyncCli,
@@ -13,6 +14,7 @@ import {
   handleScopeCli,
   handleSealCli,
   handleTaskCli,
+  resolveEffectiveCliRole,
 } from "./cli-v17.js";
 import { executeAtomicCommit, type ParsedCommitArgs, parseCommitArgs } from "./commit.js";
 import { runDiagnostics } from "./doctor.js";
@@ -43,6 +45,7 @@ import {
   parseSetTaskArgs,
   setSubtask,
 } from "./state/manager.js";
+import { assertNotAmbiguousSplitScopeSync } from "./state/split-scope.js";
 import { syncStateFromGit } from "./state/sync.js";
 import { getProjectStatus } from "./status.js";
 import {
@@ -231,24 +234,25 @@ Commit Command:
 
 State Subcommands:
   lognexus state [show]             Display current active issue and task state
-  lognexus state sync               Sync state from current Git branch & GitHub
+  lognexus state sync [--scope <k> | --legacy]
+                                    Sync state from current Git branch & GitHub
   lognexus state set-task <id> [t]  Set active subtask (e.g. lognexus state set-task T1 "Add schema")
                                     [--id <id>] [--title "<t>"] [--scope <key>] [--queue]
                                     [--planned-by "<identity>"] [--assignee "<identity>"]
-                                    [--tier <tier-1|tier-2|tier-3>]
+                                    [--tier <tier-1|tier-2|tier-3>] [--role <orchestrator|builder|reviewer>]
                                     [--isolation <subagent|swarm|worktree|branch|shared>]
                                     [--swarm-workers <n>] [--swarm-posts <n>]
                                     [--allowed <csv>] [--forbidden <csv>]
                                     [--budget <none|narrow|full>]
                                     [--verify "<cmd>" | --verify-file <path>] [--stdin-json]
                                     [--disjoint <off|warn|strict> | --strict-disjoint]
-  lognexus state finish-task <id>   Mark subtask as completed (e.g. lognexus state finish-task T1)
-  lognexus state clear              Reset persistent state to empty
+  lognexus state finish-task <id>   Mark subtask as completed [--scope <k> | --legacy]
+  lognexus state clear              Reset persistent state to empty [--scope <k> | --legacy]
 
 Note Subcommands:
   lognexus note [show] [commit]     Display LogNexus Git Note for commit (default: HEAD)
   lognexus note attach [commit]     Attach current session state as Git Note to commit
-                                    [--swarm-workers <n>] [--swarm-posts <n>]
+                                    [--scope <k> | --legacy] [--swarm-workers <n>] [--swarm-posts <n>]
   lognexus note export [--since <ref>] [--issue <id>] [-o|--output <path>]
                                     Export Git Notes as local JSONL
   lognexus note list                List all commits with LogNexus Git Notes
@@ -277,10 +281,12 @@ Seal, Review & Split-Scope:
   lognexus seal [flags]             Deterministic closing gate (--dry-run, --json, --no-color,
                                     --require-sshsig, --no-sshsig, --normalize-notes, --scope <k>,
                                     --pr <ref>, --base <ref>, --remote <r>, --key <path>,
-                                    --signer <id>, --ratify <path>=<oid|DELETED>)
+                                    --signer <id>, --ratify <path>=<oid|DELETED>, --ratify-protected,
+                                    --role <orchestrator|builder|reviewer>)
   lognexus review <subcmd>          prepare | show [<taskId>] | sign | verify | status (--task,
                                     --verdict, --summary, --reviewer, --all-commits, --key, --signer,
-                                    --ratify, --base, --head, --signers-from, --scope, --markdown, --json)
+                                    --ratify, --ratify-protected, --role, --base, --head,
+                                    --signers-from, --scope, --markdown, --json)
   lognexus scope <subcmd>           init | list | show | tasks | check-overlap | status | bind |
                                     clear | reset | refresh-guards | gc (--branch, --base,
                                     --linked-issue, --planned-by, --scope, --allowed, --strict,
@@ -510,6 +516,69 @@ export async function handleStatus(
   return 0;
 }
 
+function parseLegacyScopeFlags(
+  args: readonly string[],
+  commandLabel: string,
+  allowPositional: boolean,
+): { positional: string[]; scope?: string; legacy: boolean } {
+  const positional: string[] = [];
+  let scope: string | undefined;
+  let legacy = false;
+
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i] ?? "";
+    if (arg === "--legacy") {
+      legacy = true;
+    } else if (arg === "--scope" || arg.startsWith("--scope=")) {
+      const rawScope = arg === "--scope" ? args[++i] : arg.slice("--scope=".length);
+      if (!rawScope || rawScope.startsWith("-") || rawScope.trim() === "") {
+        throw new SplitScopeError(
+          "INVALID_CLI_ARGS",
+          `Missing or invalid value for "--scope" in ${commandLabel}.`,
+        );
+      }
+      scope = rawScope.trim();
+    } else if (arg.startsWith("-")) {
+      throw new SplitScopeError("INVALID_CLI_ARGS", `Unknown option "${arg}" for ${commandLabel}.`);
+    } else if (allowPositional) {
+      positional.push(arg);
+    } else {
+      throw new SplitScopeError(
+        "INVALID_CLI_ARGS",
+        `Unexpected positional argument "${arg}" for ${commandLabel}.`,
+      );
+    }
+  }
+
+  if (legacy && scope) {
+    throw new SplitScopeError("INVALID_CLI_ARGS", "Cannot combine --scope and --legacy.");
+  }
+  return { positional, scope, legacy };
+}
+
+function resolveEffectiveLegacyOrScope(
+  targetDir: string,
+  scope: string | undefined,
+  legacy: boolean,
+  commandLabel: string,
+): string | undefined {
+  if (scope || legacy) return scope;
+  const liveScope = assertNotAmbiguousSplitScopeSync(targetDir, commandLabel);
+  if (liveScope !== null) {
+    const hybridStatePath = join(liveScope.workspace.worktreeRoot, ".lognexus", "state.json");
+    if (existsSync(hybridStatePath)) {
+      if (liveScope.source === "explicit-env" && liveScope.accessMode !== "READ_WRITE") {
+        throw new SplitScopeError(
+          "SCOPE_UNSCOPED",
+          `[SCOPE_UNSCOPED] Working directory "${targetDir}" is outside the owning worktree of LOGNEXUS_SCOPE ("${liveScope.scopeKey}").`,
+        );
+      }
+      return liveScope.scopeKey;
+    }
+  }
+  return undefined;
+}
+
 export async function handleState(args: string[], targetDir: string = process.cwd()) {
   const sub = args[0]?.toLowerCase() || "show";
 
@@ -572,9 +641,11 @@ export async function handleState(args: string[], targetDir: string = process.cw
     }
 
     case "sync": {
+      const { scope, legacy } = parseLegacyScopeFlags(args.slice(1), "state sync", false);
+      const effectiveScope = resolveEffectiveLegacyOrScope(targetDir, scope, legacy, "state sync");
       printHeader();
       console.log("Synchronizing state from current Git branch and GitHub...\n");
-      const synced = syncStateFromGit(targetDir);
+      const synced = syncStateFromGit(targetDir, { scope: effectiveScope, legacy });
       if (synced.activeIssue) {
         console.log(
           `[OK] Synchronized with Issue #${synced.activeIssue.id} (${synced.activeIssue.title})`,
@@ -588,7 +659,15 @@ export async function handleState(args: string[], targetDir: string = process.cw
     }
 
     case "set-task": {
-      if (args.length < 2) {
+      const roleExtracted = extractCliRoleFlag(args.slice(1), VALUE_TAKING_FLAGS);
+      const effectiveRole = resolveEffectiveCliRole(roleExtracted.role, process.env);
+      if (effectiveRole === "builder") {
+        throw new SplitScopeError(
+          "REVIEW_ROLE_FORBIDDEN",
+          `Role "${roleExtracted.role ?? process.env.LOGNEXUS_ROLE}" cannot mutate task contracts via state set-task.`,
+        );
+      }
+      if (roleExtracted.rest.length < 1) {
         console.error(
           "Error: Subtask ID is required (e.g. lognexus state set-task T1 'Add schema')\n",
         );
@@ -596,7 +675,7 @@ export async function handleState(args: string[], targetDir: string = process.cw
       }
       let parsed: ParsedSetTaskArgs;
       try {
-        parsed = parseSetTaskArgs(args.slice(1));
+        parsed = parseSetTaskArgs(roleExtracted.rest);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         console.error(`Error: ${msg}\n`);
@@ -617,20 +696,39 @@ export async function handleState(args: string[], targetDir: string = process.cw
     }
 
     case "finish-task": {
-      const taskId = args[1];
+      const { positional, scope, legacy } = parseLegacyScopeFlags(
+        args.slice(1),
+        "state finish-task",
+        true,
+      );
+      if (positional.length > 1) {
+        throw new SplitScopeError(
+          "INVALID_CLI_ARGS",
+          `Unexpected positional argument "${positional[1]}" for state finish-task.`,
+        );
+      }
+      const taskId = positional[0];
       if (!taskId) {
         console.error("Error: Subtask ID is required (e.g. lognexus state finish-task T1)\n");
         process.exit(1);
       }
+      const effectiveScope = resolveEffectiveLegacyOrScope(
+        targetDir,
+        scope,
+        legacy,
+        "state finish-task",
+      );
       printHeader();
-      finishSubtask(taskId, targetDir);
+      finishSubtask(taskId, targetDir, { scope: effectiveScope, legacy });
       console.log(`[OK] Subtask ${taskId} marked as completed.\n`);
       break;
     }
 
     case "clear": {
+      const { scope, legacy } = parseLegacyScopeFlags(args.slice(1), "state clear", false);
+      const effectiveScope = resolveEffectiveLegacyOrScope(targetDir, scope, legacy, "state clear");
       printHeader();
-      clearState(targetDir);
+      clearState(targetDir, { scope: effectiveScope, legacy });
       console.log("[OK] Persistent state cleared.\n");
       break;
     }
@@ -665,9 +763,22 @@ async function handleNote(args: string[]): Promise<number> {
       let commit = "HEAD";
       let swarmWorkers: number | undefined;
       let swarmPosts: number | undefined;
+      let scope: string | undefined;
+      let legacy = false;
       for (let i = 1; i < args.length; i++) {
         const arg = args[i];
-        if (arg === "--swarm-workers") {
+        if (arg === "--legacy") {
+          legacy = true;
+        } else if (arg === "--scope" || arg.startsWith("--scope=")) {
+          const rawScope = arg === "--scope" ? args[++i] : arg.slice("--scope=".length);
+          if (!rawScope || rawScope.startsWith("-") || rawScope.trim() === "") {
+            throw new SplitScopeError(
+              "INVALID_CLI_ARGS",
+              'Missing or invalid value for "--scope" in note attach.',
+            );
+          }
+          scope = rawScope.trim();
+        } else if (arg === "--swarm-workers") {
           const val = args[++i];
           if (!val || !/^\d+$/.test(val)) {
             console.error("Error: --swarm-workers must be a non-negative integer.\n");
@@ -690,8 +801,17 @@ async function handleNote(args: string[]): Promise<number> {
         }
       }
 
+      if (legacy && scope) {
+        throw new SplitScopeError("INVALID_CLI_ARGS", "Cannot combine --scope and --legacy.");
+      }
+
       printHeader();
-      const payload = attachCurrentStateToCommit(commit, { swarmWorkers, swarmPosts });
+      const payload = attachCurrentStateToCommit(commit, {
+        swarmWorkers,
+        swarmPosts,
+        scope,
+        legacy,
+      });
       console.log(`[OK] Attached LogNexus note to commit [${commit}] (refs/notes/lognexus):`);
       console.log(
         `     Issue:   ${payload.issue ? `#${payload.issue.id} — ${payload.issue.title}` : "(none)"}`,
@@ -1567,6 +1687,7 @@ const VALUE_TAKING_FLAGS = new Set([
   "--planned-by",
   "--max-files",
   "--max-loc",
+  "--role",
 ]);
 
 /**
@@ -1591,70 +1712,109 @@ export function hasStandaloneHelpFlag(args: readonly string[]): boolean {
 }
 
 export async function main(args: string[] = process.argv.slice(2)): Promise<number> {
-  const command = args[0]?.toLowerCase();
+  const initialCommand = args[0]?.toLowerCase();
 
-  if (command !== "mcp" && hasStandaloneHelpFlag(args)) {
+  if (initialCommand !== "mcp" && hasStandaloneHelpFlag(args)) {
     printUsage();
     return 0;
   }
 
-  runStartupGate(command);
-
   try {
+    let forwardedArgs: string[] = [...args];
+    let flagRole: string | undefined;
+    if (initialCommand !== "mcp") {
+      const extracted = extractCliRoleFlag(args, VALUE_TAKING_FLAGS);
+      flagRole = extracted.role;
+      forwardedArgs = extracted.rest;
+    }
+    const command = forwardedArgs[0]?.toLowerCase();
+    const subcommand = forwardedArgs[1]?.toLowerCase();
+    runStartupGate(command);
+
+    const needsRoleCheck =
+      flagRole !== undefined ||
+      command === "commit" ||
+      command === "handoff" ||
+      command === "seal" ||
+      (command === "review" && (subcommand === "prepare" || subcommand === "sign")) ||
+      (command === "task" && subcommand === "set") ||
+      (command === "state" && subcommand === "set-task");
+    const effectiveRole = needsRoleCheck
+      ? resolveEffectiveCliRole(flagRole, process.env)
+      : undefined;
+    if (effectiveRole === "reviewer" && (command === "commit" || command === "handoff")) {
+      throw new SplitScopeError(
+        "REVIEW_ROLE_FORBIDDEN",
+        `Role "${flagRole ?? process.env.LOGNEXUS_ROLE}" cannot run ${command}.`,
+      );
+    }
+    if (
+      effectiveRole === "builder" &&
+      (command === "seal" ||
+        (command === "review" && (subcommand === "prepare" || subcommand === "sign")) ||
+        (command === "task" && subcommand === "set") ||
+        (command === "state" && subcommand === "set-task"))
+    ) {
+      throw new SplitScopeError(
+        "REVIEW_ROLE_FORBIDDEN",
+        `Role "${flagRole ?? process.env.LOGNEXUS_ROLE}" cannot run ${subcommand ? `${command} ${subcommand}` : command}.`,
+      );
+    }
+
     switch (command) {
       case "commit":
-        await handleCommit(args.slice(1));
+        await handleCommit(forwardedArgs.slice(1));
         break;
       case "telemetry":
-        await handleTelemetry(args.slice(1));
+        await handleTelemetry(forwardedArgs.slice(1));
         break;
       case "init":
-        await handleInit(args.slice(1));
+        await handleInit(forwardedArgs.slice(1));
         break;
       case "doctor":
         await maybePromptTelemetryConsent({
           command,
-          args: args.slice(1),
+          args: forwardedArgs.slice(1),
           targetDir: process.cwd(),
         });
-        await handleDoctor(args.slice(1));
+        await handleDoctor(forwardedArgs.slice(1));
         break;
       case "status":
         await maybePromptTelemetryConsent({
           command,
-          args: args.slice(1),
+          args: forwardedArgs.slice(1),
           targetDir: process.cwd(),
         });
-        return await handleStatus(process.cwd(), args.slice(1));
+        return await handleStatus(process.cwd(), forwardedArgs.slice(1));
       case "state":
-        await handleState(args.slice(1));
+        await handleState(forwardedArgs.slice(1));
         break;
       case "note":
-        return await handleNote(args.slice(1));
+        return await handleNote(forwardedArgs.slice(1));
       case "timeline":
-        await handleTimeline(args.slice(1));
+        await handleTimeline(forwardedArgs.slice(1));
         break;
       case "audit":
-        return await handleAudit(args.slice(1));
+        return await handleAudit(forwardedArgs.slice(1));
       case "handoff":
-        await handleHandoff(args.slice(1));
+        await handleHandoff(forwardedArgs.slice(1));
         break;
       case "seal":
-        return await handleSealCli(args.slice(1));
+        return await handleSealCli(forwardedArgs.slice(1));
       case "check-protected":
-        return await handleCheckProtectedCli(args.slice(1));
+        return await handleCheckProtectedCli(forwardedArgs.slice(1));
       case "review":
-        return await handleReviewCli(args.slice(1));
+        return await handleReviewCli(forwardedArgs.slice(1));
       case "scope":
-        return await handleScopeCli(args.slice(1));
+        return await handleScopeCli(forwardedArgs.slice(1));
       case "task":
-        return await handleTaskCli(args.slice(1));
+        return await handleTaskCli(forwardedArgs.slice(1));
       case "gc":
-        return await handleScopeCli(["gc", ...args.slice(1)]);
+        return await handleScopeCli(["gc", ...forwardedArgs.slice(1)]);
       case "pr":
-        return await handlePrCli(args.slice(1));
+        return await handlePrCli(forwardedArgs.slice(1));
       case "terms":
-        await handleTerms(args.slice(1));
+        await handleTerms(forwardedArgs.slice(1));
         break;
       case "mcp":
         // stdout is reserved for JSON-RPC frames: never print the banner here.

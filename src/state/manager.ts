@@ -16,6 +16,7 @@ import {
 } from "./schema.js";
 import {
   advanceActiveTaskAfterFinish,
+  assertNotAmbiguousSplitScopeSync,
   atomicWriteJsonSync,
   computeLocalGuardHashes,
   findTamperedLocalGuardFiles,
@@ -162,11 +163,36 @@ export function getScopedTaskDurationSec(
   return res.kind === "SCOPED" ? res.state?.tasks[taskId]?.durationSec : undefined;
 }
 
+function assertNotConflictingScopeLegacy(options?: { scope?: string; legacy?: boolean }): void {
+  if (options?.legacy && options?.scope?.trim()) {
+    throw new SplitScopeError("INVALID_CLI_ARGS", "Cannot combine --scope and --legacy.");
+  }
+}
+
+function resolveHybridScopeForMutation(
+  targetDir: string,
+  operation: string,
+): ScopedResolution | null {
+  const liveScope = assertNotAmbiguousSplitScopeSync(targetDir, operation);
+  if (
+    liveScope !== null &&
+    liveScope.source === "explicit-env" &&
+    liveScope.accessMode !== "READ_WRITE"
+  ) {
+    throw new SplitScopeError(
+      "SCOPE_UNSCOPED",
+      `[SCOPE_UNSCOPED] Working directory "${targetDir}" is outside the owning worktree of LOGNEXUS_SCOPE ("${liveScope.scopeKey}").`,
+    );
+  }
+  return liveScope;
+}
+
 export function loadState(
   targetDir: string = process.cwd(),
-  options?: { scope?: string; allowReadOnly?: boolean; allowUnscoped?: boolean },
+  options?: { scope?: string; allowReadOnly?: boolean; allowUnscoped?: boolean; legacy?: boolean },
 ): LognexusState {
-  if (hasActiveSplitScopeLayout(targetDir, process.env, options?.scope)) {
+  assertNotConflictingScopeLegacy(options);
+  if (!options?.legacy && hasActiveSplitScopeLayout(targetDir, process.env, options?.scope)) {
     if (
       options?.allowUnscoped !== false &&
       !options?.scope?.trim() &&
@@ -269,9 +295,10 @@ function rescueState(json: unknown): LognexusState {
 export function saveState(
   state: LognexusState,
   targetDir: string = process.cwd(),
-  options?: { scope?: string },
+  options?: { scope?: string; legacy?: boolean },
 ): void {
-  if (hasActiveSplitScopeLayout(targetDir, process.env, options?.scope)) {
+  assertNotConflictingScopeLegacy(options);
+  if (!options?.legacy && hasActiveSplitScopeLayout(targetDir, process.env, options?.scope)) {
     const resolved = resolveFailClosedScope(targetDir, {
       scope: options?.scope,
       mutating: true,
@@ -328,27 +355,35 @@ export function saveState(
 
 export function clearState(
   targetDir: string = process.cwd(),
-  options?: { scope?: string },
+  options?: { scope?: string; legacy?: boolean },
 ): LognexusState {
-  if (hasActiveSplitScopeLayout(targetDir, process.env, options?.scope)) {
-    const resolved = resolveFailClosedScope(targetDir, {
-      scope: options?.scope,
-      mutating: true,
-      allowUninitialized: true,
-    });
-    if (resolved.state === null) {
-      return createEmptyState();
+  assertNotConflictingScopeLegacy(options);
+  if (!options?.legacy) {
+    const useSplitScope = hasActiveSplitScopeLayout(targetDir, process.env, options?.scope);
+    const hybridLiveScope =
+      !useSplitScope && !options?.scope?.trim()
+        ? resolveHybridScopeForMutation(targetDir, "state clear")
+        : null;
+    if (useSplitScope || hybridLiveScope !== null) {
+      const resolved = resolveFailClosedScope(targetDir, {
+        scope: options?.scope ?? hybridLiveScope?.scopeKey,
+        mutating: true,
+        allowUninitialized: true,
+      });
+      if (resolved.state === null) {
+        return createEmptyState();
+      }
+      const updated = mutateScopeStateSync(resolved, "clear-state", (current) => {
+        current.activeTask = null;
+        current.tasks = {};
+        return current;
+      });
+      return LognexusStateSchema.parse(toUpstreamLognexusState(updated));
     }
-    const updated = mutateScopeStateSync(resolved, "clear-state", (current) => {
-      current.activeTask = null;
-      current.tasks = {};
-      return current;
-    });
-    return LognexusStateSchema.parse(toUpstreamLognexusState(updated));
   }
 
   const empty = createEmptyState();
-  saveState(empty, targetDir);
+  saveState(empty, targetDir, options?.legacy ? { legacy: true } : undefined);
   return empty;
 }
 
@@ -470,43 +505,52 @@ export function setSubtask(
 export function finishSubtask(
   taskId: string,
   targetDir: string = process.cwd(),
-  options?: { scope?: string },
+  options?: { scope?: string; legacy?: boolean },
 ): LognexusState {
-  if (hasActiveSplitScopeLayout(targetDir, process.env, options?.scope)) {
-    const resolved = resolveFailClosedScope(targetDir, {
-      scope: options?.scope,
-      mutating: true,
-    });
-    const updated = mutateScopeStateSync(resolved, `finish-task:${taskId}`, (current) => {
-      const target = current.tasks[taskId];
-      if (target) {
-        target.completed = true;
-        if (target.startedAt) {
-          const startedMs = Date.parse(target.startedAt);
-          if (Number.isFinite(startedMs)) {
-            target.durationSec = Math.max(1, Math.round((Date.now() - startedMs) / 1000));
+  assertNotConflictingScopeLegacy(options);
+  if (!options?.legacy) {
+    const useSplitScope = hasActiveSplitScopeLayout(targetDir, process.env, options?.scope);
+    const hybridLiveScope =
+      !useSplitScope && !options?.scope?.trim()
+        ? resolveHybridScopeForMutation(targetDir, "state finish-task")
+        : null;
+    if (useSplitScope || hybridLiveScope !== null) {
+      const resolved = resolveFailClosedScope(targetDir, {
+        scope: options?.scope ?? hybridLiveScope?.scopeKey,
+        mutating: true,
+      });
+      const updated = mutateScopeStateSync(resolved, `finish-task:${taskId}`, (current) => {
+        const target = current.tasks[taskId];
+        if (target) {
+          target.completed = true;
+          if (target.startedAt) {
+            const startedMs = Date.parse(target.startedAt);
+            if (Number.isFinite(startedMs)) {
+              target.durationSec = Math.max(1, Math.round((Date.now() - startedMs) / 1000));
+            }
           }
+        } else {
+          current.tasks[taskId] = {
+            id: taskId,
+            title: "",
+            allowedFiles: [],
+            forbiddenFiles: [],
+            decisionBudget: "none",
+            decisionsUsed: 0,
+            completed: true,
+          };
         }
-      } else {
-        current.tasks[taskId] = {
-          id: taskId,
-          title: "",
-          allowedFiles: [],
-          forbiddenFiles: [],
-          decisionBudget: "none",
-          decisionsUsed: 0,
-          completed: true,
-        };
-      }
-      advanceActiveTaskAfterFinish(current, taskId);
-      return current;
-    });
-    recordTaskFinish(taskId, targetDir);
-    refreshContextHandoff(targetDir, { scope: resolved.scopeKey });
-    return LognexusStateSchema.parse(toUpstreamLognexusState(updated));
+        advanceActiveTaskAfterFinish(current, taskId);
+        return current;
+      });
+      recordTaskFinish(taskId, targetDir);
+      refreshContextHandoff(targetDir, { scope: resolved.scopeKey });
+      return LognexusStateSchema.parse(toUpstreamLognexusState(updated));
+    }
   }
 
-  const state = loadState(targetDir);
+  const legacyOpts = options?.legacy ? { legacy: true } : undefined;
+  const state = loadState(targetDir, legacyOpts);
   if (!state.completedSubtasks.includes(taskId)) {
     state.completedSubtasks.push(taskId);
   }
@@ -526,7 +570,7 @@ export function finishSubtask(
       status: "completed",
     };
   }
-  saveState(state, targetDir);
+  saveState(state, targetDir, legacyOpts);
   recordTaskFinish(taskId, targetDir);
   return state;
 }

@@ -3,7 +3,7 @@ import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { handleStatus, main } from "../src/cli.js";
+import { handleStatus, hasStandaloneHelpFlag, main } from "../src/cli.js";
 import { handleTaskCli } from "../src/cli-v17.js";
 import type { EnforcedReviewGateMode, ReviewGateMode } from "../src/index.js";
 import { LOGNEXUS_NOTES_REF, readCommitNotes } from "../src/notes/ndjson-notes.js";
@@ -552,15 +552,18 @@ describe("LogNexus v1.7.0 CLI surface (src/cli.ts + src/cli-v17.ts)", () => {
       // Return to primary checkout on main
       process.chdir(repo);
 
-      // Role guards still block builder/reviewer even when --scope is passed from main
+      // Role guards block builder even when --scope is passed from main, while reviewer and orchestrator are allowed
       process.env.LOGNEXUS_ROLE = "builder";
       await expect(
         handleTaskCli(["set", "T1", "Blocked", "--scope", "issue__148-main-scope"], repo),
       ).rejects.toMatchObject({ code: "REVIEW_ROLE_FORBIDDEN" });
       process.env.LOGNEXUS_ROLE = "reviewer";
-      await expect(
-        handleTaskCli(["set", "T1", "Blocked", "--scope", "issue__148-main-scope"], repo),
-      ).rejects.toMatchObject({ code: "REVIEW_ROLE_FORBIDDEN" });
+      expect(
+        await handleTaskCli(
+          ["set", "T1", "Reviewer allowed", "--scope", "issue__148-main-scope"],
+          repo,
+        ),
+      ).toBe(0);
       delete process.env.LOGNEXUS_ROLE;
 
       // task set --scope and --queue from main
@@ -703,4 +706,145 @@ describe("LogNexus v1.7.0 CLI surface (src/cli.ts + src/cli-v17.ts)", () => {
       process.chdir(prevCwd);
     }
   }, 180_000);
+
+  it("enforces --role guards, contradiction checks with LOGNEXUS_ROLE, boolean help flags, and review sign --ratify-protected TTY gate", async () => {
+    const repo = await makeTempDir("lognexus-cli-role-");
+    await fsp.mkdir(path.join(repo, ".lognexus"), { recursive: true });
+    git(["init", "-b", "main"], repo);
+    git(["config", "user.name", "Cli Tester"], repo);
+    git(["config", "user.email", "tester@example.com"], repo);
+    git(["config", "commit.gpgsign", "false"], repo);
+    await fsp.writeFile(path.join(repo, "README.md"), "# Seed\n", "utf8");
+    git(["add", "-A"], repo);
+    git(["commit", "-m", "chore(#0/T0): seed base"], repo);
+    git(["branch", "issue/163-role-scope"], repo);
+
+    const prevCwd = process.cwd();
+    const prevRole = process.env.LOGNEXUS_ROLE;
+    delete process.env.LOGNEXUS_ROLE;
+    const errs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation((...parts: unknown[]) => {
+      errs.push(parts.map(String).join(" "));
+    });
+
+    try {
+      process.chdir(repo);
+
+      // Value-taking vs boolean flags in hasStandaloneHelpFlag
+      expect(hasStandaloneHelpFlag(["seal", "--role", "--help"])).toBe(false);
+      expect(hasStandaloneHelpFlag(["seal", "--ratify-protected", "--help"])).toBe(true);
+      expect(hasStandaloneHelpFlag(["state", "sync", "--legacy", "--help"])).toBe(true);
+
+      // Contradiction with LOGNEXUS_ROLE throws REVIEW_ROLE_FORBIDDEN
+      process.env.LOGNEXUS_ROLE = "builder";
+      errs.length = 0;
+      expect(await main(["task", "set", "T1", "Mismatch", "--role", "reviewer"])).toBe(1);
+      expect(errs.join("\n")).toContain("REVIEW_ROLE_FORBIDDEN");
+      delete process.env.LOGNEXUS_ROLE;
+
+      // Reviewer blocked on commit and handoff
+      for (const argv of [
+        ["commit", "--role", "reviewer", "-m", "feat(#163/T1): blocked"],
+        ["handoff", "--role", "reviewer"],
+      ]) {
+        errs.length = 0;
+        expect(await main(argv)).toBe(1);
+        expect(errs.join("\n")).toContain("REVIEW_ROLE_FORBIDDEN");
+      }
+
+      // Builder blocked on review prepare/sign, seal, task set, and state set-task
+      for (const argv of [
+        [
+          "review",
+          "prepare",
+          "T1",
+          "--role",
+          "builder",
+          "--verdict",
+          "APPROVED",
+          "--summary",
+          "nope",
+          "--reviewer",
+          "anthropic/claude-opus-4-6 (claude-code)",
+        ],
+        [
+          "review",
+          "sign",
+          "T1",
+          "--role",
+          "builder",
+          "--key",
+          "fake.key",
+          "--signer",
+          "reviewer@example.com",
+        ],
+        ["seal", "--role", "builder", "--dry-run"],
+        ["task", "set", "T1", "Nope", "--role", "builder", "--scope", "issue__163-role-scope"],
+        [
+          "state",
+          "set-task",
+          "T1",
+          "Nope",
+          "--role",
+          "builder",
+          "--scope",
+          "issue__163-role-scope",
+        ],
+      ]) {
+        errs.length = 0;
+        expect(await main(argv)).toBe(1);
+        expect(errs.join("\n")).toContain("REVIEW_ROLE_FORBIDDEN");
+      }
+
+      // Orchestrator and reviewer are allowed on task set / state set-task
+      expect(
+        await main([
+          "task",
+          "set",
+          "T1",
+          "Orchestrator set",
+          "--role",
+          "orchestrator",
+          "--scope",
+          "issue__163-role-scope",
+        ]),
+      ).toBe(0);
+      expect(
+        await main([
+          "state",
+          "set-task",
+          "T2",
+          "Reviewer queued",
+          "--role",
+          "reviewer",
+          "--queue",
+          "--scope",
+          "issue__163-role-scope",
+        ]),
+      ).toBe(0);
+
+      // review sign --ratify-protected fails closed in non-TTY / agent environment
+      errs.length = 0;
+      expect(
+        await main([
+          "review",
+          "sign",
+          "T1",
+          "--scope",
+          "issue__163-role-scope",
+          "--key",
+          "fake.key",
+          "--signer",
+          "reviewer@example.com",
+          "--ratify-protected",
+        ]),
+      ).toBe(1);
+      expect(errs.join("\n")).toContain("REVIEW_NONINTERACTIVE_FORBIDDEN");
+    } finally {
+      if (prevRole === undefined) delete process.env.LOGNEXUS_ROLE;
+      else process.env.LOGNEXUS_ROLE = prevRole;
+      process.chdir(prevCwd);
+    }
+  }, 120_000);
 });

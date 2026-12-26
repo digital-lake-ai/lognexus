@@ -638,6 +638,114 @@ export function withScopeLockSync<T>(
   }
 }
 
+const REMOVING_SCOPE_DIR_REGEX = /^.+?\.removing-.+$/;
+
+function normalizeRealFsPath(p: string): string {
+  let resolved: string;
+  try {
+    resolved = fs.realpathSync.native(p);
+  } catch {
+    resolved = path.resolve(p);
+  }
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+/**
+ * Synchronously lists scope keys in `<gitCommonDir>/lognexus/scopes/` whose `state.json`
+ * has `status === "ACTIVE"`, ignoring symlinks and interrupted `*.removing-*` directories.
+ */
+export function listActiveScopeKeysSync(cwd: string = process.cwd()): string[] {
+  let ws: GitWorkspacePaths;
+  try {
+    ws = resolveGitWorkspace(cwd);
+  } catch {
+    return [];
+  }
+  const scopesRoot = path.join(ws.gitCommonDir, "lognexus", "scopes");
+  if (!fs.existsSync(scopesRoot)) {
+    return [];
+  }
+  try {
+    const rootStat = fs.lstatSync(scopesRoot);
+    if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+      return [];
+    }
+    const entries = fs
+      .readdirSync(scopesRoot, { withFileTypes: true })
+      .sort((a, b) => a.name.localeCompare(b.name, "en"));
+    const activeKeys: string[] = [];
+    for (const entry of entries) {
+      if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+      if (REMOVING_SCOPE_DIR_REGEX.test(entry.name)) continue;
+      const statePath = path.join(scopesRoot, entry.name, "state.json");
+      let state: ScopeStateV2 | null = null;
+      try {
+        state = readJsonSync<ScopeStateV2>(statePath);
+      } catch {
+        continue;
+      }
+      if (state !== null && state.status === "ACTIVE") {
+        activeKeys.push(entry.name);
+      }
+    }
+    return activeKeys;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Resolves the single live (`ACTIVE`, non-stale) Split-Scope for `cwd`, or returns `null`
+ * when unscoped, uninitialized, stale, archived, or ambiguous across multiple scopes.
+ */
+export function resolveSingleLiveScopeSync(
+  cwd: string = process.cwd(),
+  env: NodeJS.ProcessEnv = process.env,
+  explicitScope?: string,
+): ScopedResolution | null {
+  let resolved: ScopeResolution;
+  try {
+    resolved = resolveScopeSync({ cwd, env, explicitScope });
+  } catch {
+    return null;
+  }
+  if (
+    resolved.kind !== "SCOPED" ||
+    resolved.isStale ||
+    resolved.state === null ||
+    resolved.state.status !== "ACTIVE"
+  ) {
+    return null;
+  }
+  return resolved;
+}
+
+/**
+ * Guards legacy implicit commands against active Split-Scopes only when `cwd` does not
+ * resolve to a single live scope. Returns the resolved live scope when present.
+ */
+export function assertNotAmbiguousSplitScopeSync(
+  cwd: string,
+  operation: string,
+  options?: { scope?: string; legacy?: boolean; env?: NodeJS.ProcessEnv },
+): ScopedResolution | null {
+  if (options?.legacy || options?.scope?.trim()) {
+    return null;
+  }
+  const liveScope = resolveSingleLiveScopeSync(cwd, options?.env ?? process.env);
+  if (liveScope !== null) {
+    return liveScope;
+  }
+  const activeScopes = listActiveScopeKeysSync(cwd);
+  if (activeScopes.length > 0) {
+    throw new SplitScopeError(
+      "SPLIT_SCOPE_ACTIVE",
+      `[SPLIT_SCOPE_ACTIVE] Active Split-Scope(s) detected (${activeScopes.join(", ")}). Pass --scope <key> to target a scope or --legacy to force legacy .lognexus/state.json for ${operation}.`,
+    );
+  }
+  return null;
+}
+
 /**
  * Detects whether `cwd` operates under Split-Scope layout rather than classic `1.6.x` `.lognexus/state.json`.
  * Non-Git directories cleanly return `false` unless `explicitScope` or `LOGNEXUS_SCOPE` is supplied.
@@ -2086,6 +2194,81 @@ export function detectBranchRangeDrift(
   });
 }
 
+export interface RatifiableBlobEntry {
+  path: string;
+  oid: string;
+  change: "A" | "M" | "D";
+}
+
+export interface BranchRatifiableBlobsResult {
+  ratifiedBlobs: Record<string, string>;
+  entries: RatifiableBlobEntry[];
+  omittedCaseVariants: string[];
+}
+
+/** Computes canonical `<path>=<fullOid|DELETED>` ratifications for protected paths modified in `baseRef..tipSha`. */
+export function computeBranchRatifiableBlobs(
+  ws: GitWorkspacePaths,
+  baseRef: string,
+  tipSha: string,
+): BranchRatifiableBlobsResult {
+  const baseSha = execGitSafe(["rev-parse", "--verify", `${baseRef}^{commit}`], {
+    cwd: ws.worktreeRoot,
+  }).stdout;
+  const resolvedTipSha = execGitSafe(["rev-parse", "--verify", `${tipSha}^{commit}`], {
+    cwd: ws.worktreeRoot,
+  }).stdout;
+  const policyAtBase = loadAuditPolicyFromGitRef(baseSha, ws.worktreeRoot);
+  if (!policyAtBase.valid) {
+    throw new SplitScopeError(
+      "REVIEW_INVALID_STATE",
+      `Invalid .lognexus/policy.json at base "${baseRef}": ${policyAtBase.errors.join("; ")}`,
+    );
+  }
+  const protectedPatterns = resolveEffectiveProtectedPatterns(policyAtBase);
+  const initial = detectBranchRangeDrift(
+    ws,
+    baseSha,
+    resolvedTipSha,
+    { allowedFiles: ["**/*"], forbiddenFiles: [] },
+    { protectedPatterns },
+  );
+
+  const ratifiedBlobs: Record<string, string> = {};
+  const entries: RatifiableBlobEntry[] = [];
+  const omittedCaseVariants: string[] = [];
+
+  for (const relPath of initial.forbiddenTouched) {
+    const isCanonicalMatch = matchesAnyGlob(relPath, protectedPatterns, { ignoreCase: false });
+    const isCaseVariantOnly =
+      matchesAnyGlob(relPath, protectedPatterns, { ignoreCase: true }) && !isCanonicalMatch;
+    if (
+      isCaseVariantOnly &&
+      !matchesAnyGlob(relPath, SYSTEM_PROTECTED_PATTERNS, { ignoreCase: false })
+    ) {
+      omittedCaseVariants.push(relPath);
+      continue;
+    }
+    const baseBlob = execGitSafe(["rev-parse", "--verify", "--quiet", `${baseSha}:${relPath}`], {
+      cwd: ws.worktreeRoot,
+      allowNonZero: true,
+    });
+    const headBlob = execGitSafe(
+      ["rev-parse", "--verify", "--quiet", `${resolvedTipSha}:${relPath}`],
+      {
+        cwd: ws.worktreeRoot,
+        allowNonZero: true,
+      },
+    );
+    const oid = headBlob.exitCode === 0 ? headBlob.stdout.trim().toLowerCase() : "DELETED";
+    const change: "A" | "M" | "D" = oid === "DELETED" ? "D" : baseBlob.exitCode === 0 ? "M" : "A";
+    ratifiedBlobs[relPath] = oid;
+    entries.push({ path: relPath, oid, change });
+  }
+
+  return { ratifiedBlobs, entries, omittedCaseVariants };
+}
+
 /** Resolves allowed contract & residual branch prefixes (`issue`, `security`, plus policy `extraBranchPrefixes`). */
 export function resolveResidualBranchPrefixes(
   cwd: string,
@@ -2297,30 +2480,85 @@ export async function gcOrphanScopes(
     : new Set<string>();
 
   if (fs.existsSync(scopesRoot)) {
-    const entries = await fsp.readdir(scopesRoot, { withFileTypes: true });
-    for (const entry of entries) {
-      if (!entry.isDirectory() || !strictKeyRegex.test(entry.name)) continue;
-      try {
-        const branch = scopeKeyToBranch(entry.name, extraPrefixes);
-        const tipSha = branchTips.get(branch);
-        if (tipSha) {
-          const state = await readJsonResilient<ScopeStateV2>(
-            getScopePaths(ws, entry.name).stateFilePath,
-          );
-          if (
-            isScopeMergedIntoBase(ws, state, tipSha, baseBranch, { resolvedBase, mergedBranches })
-          ) {
-            await archiveScopeDirLocked(ws, entry.name, `merged-${stamp}`, Boolean(options.purge));
+    const rootStat = fs.lstatSync(scopesRoot);
+    if (!rootStat.isSymbolicLink() && rootStat.isDirectory()) {
+      const scopesRootReal = fs.realpathSync.native(scopesRoot);
+      const scopesRootRealNorm = normalizeRealFsPath(scopesRootReal);
+      const liveWorktreeNormPaths = listGitWorktrees(ws, { prune: false }).map((wt) =>
+        normalizeRealFsPath(wt.worktreePath),
+      );
+      const entries = await fsp.readdir(scopesRoot, { withFileTypes: true });
+      for (const entry of entries) {
+        if (REMOVING_SCOPE_DIR_REGEX.test(entry.name)) {
+          try {
+            if (entry.isSymbolicLink()) {
+              failed.push(entry.name);
+              continue;
+            }
+            const candidatePath = path.join(scopesRoot, entry.name);
+            const candidateStat = fs.lstatSync(candidatePath);
+            if (candidateStat.isSymbolicLink() || !candidateStat.isDirectory()) {
+              failed.push(entry.name);
+              continue;
+            }
+            const candidateReal = fs.realpathSync.native(candidatePath);
+            const rel = path.relative(scopesRootReal, candidateReal);
+            if (
+              !rel ||
+              rel === "." ||
+              rel.startsWith("..") ||
+              path.isAbsolute(rel) ||
+              rel.includes(path.sep) ||
+              rel.includes("/") ||
+              normalizeRealFsPath(path.dirname(candidateReal)) !== scopesRootRealNorm
+            ) {
+              failed.push(entry.name);
+              continue;
+            }
+            const candidateNorm = normalizeRealFsPath(candidateReal);
+            const overlapsWorktree = liveWorktreeNormPaths.some(
+              (wtNorm) =>
+                wtNorm === candidateNorm || wtNorm.startsWith(`${candidateNorm}${path.sep}`),
+            );
+            if (overlapsWorktree) {
+              failed.push(entry.name);
+              continue;
+            }
+            await fsp.rm(candidateReal, { recursive: true, force: true });
             archived.push(entry.name);
-            continue;
+          } catch {
+            failed.push(entry.name);
           }
-          kept.push(entry.name);
           continue;
         }
-        await archiveScopeDirLocked(ws, entry.name, `gc-${stamp}`, Boolean(options.purge));
-        archived.push(entry.name);
-      } catch {
-        failed.push(entry.name);
+        if (!entry.isDirectory() || !strictKeyRegex.test(entry.name)) continue;
+        try {
+          const branch = scopeKeyToBranch(entry.name, extraPrefixes);
+          const tipSha = branchTips.get(branch);
+          if (tipSha) {
+            const state = await readJsonResilient<ScopeStateV2>(
+              getScopePaths(ws, entry.name).stateFilePath,
+            );
+            if (
+              isScopeMergedIntoBase(ws, state, tipSha, baseBranch, { resolvedBase, mergedBranches })
+            ) {
+              await archiveScopeDirLocked(
+                ws,
+                entry.name,
+                `merged-${stamp}`,
+                Boolean(options.purge),
+              );
+              archived.push(entry.name);
+              continue;
+            }
+            kept.push(entry.name);
+            continue;
+          }
+          await archiveScopeDirLocked(ws, entry.name, `gc-${stamp}`, Boolean(options.purge));
+          archived.push(entry.name);
+        } catch {
+          failed.push(entry.name);
+        }
       }
     }
   }

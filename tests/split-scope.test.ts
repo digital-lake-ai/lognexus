@@ -14,6 +14,7 @@ import {
   checkActiveScopeOverlaps,
   checkActiveScopeOverlapsSync,
   compareTaskIdsNatural,
+  computeBranchRatifiableBlobs,
   detectBranchRangeDrift,
   detectWorkingTreeDrift,
   doScopePatternsOverlap,
@@ -23,6 +24,7 @@ import {
   inspectScopeContract,
   inspectScopeContractSync,
   isScopeMergedIntoBase,
+  listActiveScopeKeysSync,
   matchesAnyGlob,
   mutateScopeState,
   mutateScopeStateSync,
@@ -1220,4 +1222,149 @@ describe("Split-Scope v0.2 invariants (src/state/split-scope.ts)", () => {
       expect(git(repoDir, ["branch", "--list", preserved])).toContain(preserved);
     }
   }, 120_000);
+
+  it("listActiveScopeKeysSync returns sorted ACTIVE keys and skips STALE, ARCHIVED, symlinks, and *.removing-* dirs", async () => {
+    const { repoDir } = createTempRepo();
+    const baseSha = git(repoDir, ["rev-parse", "HEAD"]);
+    const scopesRoot = path.join(repoDir, ".git", "lognexus", "scopes");
+    const externalDir = fs.mkdtempSync(path.join(os.tmpdir(), "lognexus-ext-scope-"));
+    tempRoots.push(externalDir);
+
+    git(repoDir, ["branch", "issue/10-beta", baseSha]);
+    git(repoDir, ["branch", "issue/11-alpha", baseSha]);
+    await initializeScopeState({ cwd: repoDir, branch: "issue/10-beta", baseRefOrSha: baseSha });
+    await initializeScopeState({ cwd: repoDir, branch: "issue/11-alpha", baseRefOrSha: baseSha });
+
+    // STALE and ARCHIVED scopes must be excluded
+    const staleDir = path.join(scopesRoot, "issue__12-stale");
+    fs.mkdirSync(staleDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(staleDir, "state.json"),
+      JSON.stringify({ schemaVersion: 2, scopeKey: "issue__12-stale", status: "STALE" }),
+      "utf8",
+    );
+    const archivedDir = path.join(scopesRoot, "issue__13-archived");
+    fs.mkdirSync(archivedDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(archivedDir, "state.json"),
+      JSON.stringify({ schemaVersion: 2, scopeKey: "issue__13-archived", status: "ARCHIVED" }),
+      "utf8",
+    );
+
+    // Interrupted *.removing-* directory and symlink must be excluded
+    const removingDir = path.join(scopesRoot, "issue__14-old.removing-1234");
+    fs.mkdirSync(removingDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(removingDir, "state.json"),
+      JSON.stringify({
+        schemaVersion: 2,
+        scopeKey: "issue__14-old",
+        status: "ACTIVE",
+      }),
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(externalDir, "state.json"),
+      JSON.stringify({ schemaVersion: 2, scopeKey: "issue__15-sym", status: "ACTIVE" }),
+      "utf8",
+    );
+    fs.symlinkSync(externalDir, path.join(scopesRoot, "issue__15-sym"), "dir");
+
+    expect(listActiveScopeKeysSync(repoDir)).toEqual(["issue__10-beta", "issue__11-alpha"]);
+  });
+
+  it("gcOrphanScopes sweeps safe *.removing-* dirs and refuses symlinks and live worktree paths", async () => {
+    const { repoDir } = createTempRepo();
+    const baseSha = git(repoDir, ["rev-parse", "HEAD"]);
+    const scopesRoot = path.join(repoDir, ".git", "lognexus", "scopes");
+    fs.mkdirSync(scopesRoot, { recursive: true });
+
+    const orphanRemoving = path.join(scopesRoot, "issue__99-orphan.removing-1700000000");
+    fs.mkdirSync(orphanRemoving, { recursive: true });
+    fs.writeFileSync(path.join(orphanRemoving, "state.json"), "{}\n", "utf8");
+
+    const externalTarget = fs.mkdtempSync(path.join(os.tmpdir(), "lognexus-removing-ext-"));
+    tempRoots.push(externalTarget);
+    const keepMarker = path.join(externalTarget, "keep.txt");
+    fs.writeFileSync(keepMarker, "do-not-delete\n", "utf8");
+    const symlinkRemoving = path.join(scopesRoot, "issue__98-evil.removing-1700000001");
+    fs.symlinkSync(externalTarget, symlinkRemoving, "dir");
+
+    // A live git worktree located at a *.removing-* path inside scopesRoot must never be removed
+    const liveRemovingWt = path.join(scopesRoot, "issue__97-live.removing-1700000002");
+    git(repoDir, ["worktree", "add", "-b", "feature/live-removing", liveRemovingWt, baseSha]);
+
+    const gcRes = await gcOrphanScopes({ cwd: repoDir, baseBranch: "main", pruneBranches: false });
+
+    expect(gcRes.archived).toContain("issue__99-orphan.removing-1700000000");
+    expect(fs.existsSync(orphanRemoving)).toBe(false);
+
+    expect(gcRes.failed).toContain("issue__98-evil.removing-1700000001");
+    expect(fs.existsSync(keepMarker)).toBe(true);
+    expect(fs.lstatSync(symlinkRemoving).isSymbolicLink()).toBe(true);
+
+    expect(gcRes.failed).toContain("issue__97-live.removing-1700000002");
+    expect(fs.existsSync(liveRemovingWt)).toBe(true);
+
+    git(repoDir, ["worktree", "remove", "--force", liveRemovingWt]);
+  });
+
+  it("computeBranchRatifiableBlobs returns canonical A/M/D protected entries and omits custom case variants", () => {
+    const { repoDir } = createTempRepo();
+    fs.mkdirSync(path.join(repoDir, ".lognexus"), { recursive: true });
+    fs.writeFileSync(
+      path.join(repoDir, ".lognexus", "policy.json"),
+      JSON.stringify({ protectedPatterns: ["config/Secret.json"] }, null, 2),
+      "utf8",
+    );
+    fs.mkdirSync(path.join(repoDir, "config"), { recursive: true });
+    fs.writeFileSync(path.join(repoDir, "config", "Secret.json"), '{"v":1}\n', "utf8");
+    git(repoDir, ["add", "."]);
+    git(repoDir, ["commit", "-m", "chore(#0/T0): seed protected files"]);
+    const baseSha = git(repoDir, ["rev-parse", "HEAD"]);
+
+    git(repoDir, ["checkout", "-b", "issue/163-ratify-blobs"]);
+    fs.writeFileSync(path.join(repoDir, "config", "Secret.json"), '{"v":2}\n', "utf8");
+    fs.writeFileSync(path.join(repoDir, "config", "secret.json"), '{"variant":true}\n', "utf8");
+    fs.writeFileSync(path.join(repoDir, ".lognexus", "new-guard.json"), "{}\n", "utf8");
+    git(repoDir, ["rm", "-q", ".lognexus/policy.json"]);
+    git(repoDir, ["add", "config/Secret.json", "config/secret.json", ".lognexus/new-guard.json"]);
+    git(repoDir, ["commit", "-m", "chore(#163/T1): update protected fixtures"]);
+    const tipSha = git(repoDir, ["rev-parse", "HEAD"]);
+
+    const expectedModifiedOid = git(repoDir, ["rev-parse", `${tipSha}:config/Secret.json`]);
+    const expectedAddedOid = git(repoDir, ["rev-parse", `${tipSha}:.lognexus/new-guard.json`]);
+    const res = computeBranchRatifiableBlobs(
+      {
+        worktreeRoot: repoDir,
+        gitDir: path.join(repoDir, ".git"),
+        gitCommonDir: path.join(repoDir, ".git"),
+        isLinkedWorktree: false,
+        currentBranch: "issue/163-ratify-blobs",
+        headSha: tipSha,
+      },
+      baseSha,
+      tipSha,
+    );
+
+    expect(res.ratifiedBlobs).toEqual({
+      ".lognexus/new-guard.json": expectedAddedOid.toLowerCase(),
+      ".lognexus/policy.json": "DELETED",
+      "config/Secret.json": expectedModifiedOid.toLowerCase(),
+    });
+    expect(res.entries).toEqual([
+      {
+        path: ".lognexus/new-guard.json",
+        oid: expectedAddedOid.toLowerCase(),
+        change: "A",
+      },
+      { path: ".lognexus/policy.json", oid: "DELETED", change: "D" },
+      {
+        path: "config/Secret.json",
+        oid: expectedModifiedOid.toLowerCase(),
+        change: "M",
+      },
+    ]);
+    expect(res.omittedCaseVariants).toEqual(["config/secret.json"]);
+  });
 });

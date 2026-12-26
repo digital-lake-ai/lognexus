@@ -12,13 +12,14 @@ import {
 import { execGitSafe, resolveGitWorkspace } from "./git/git-safe.js";
 import { syncNotes } from "./notes/ndjson-notes.js";
 import { executeSafePrMerge } from "./pr/merge.js";
-import { executeSafeSeal, listActiveScopes } from "./pr/seal.js";
+import { executeSafeSeal, listActiveScopes, mergeRatifiedBlobs } from "./pr/seal.js";
 import { parseSetTaskArgs, setSubtask } from "./state/manager.js";
 import {
   bindWorktreeToScope,
   checkActiveScopeOverlaps,
   clearWorktreeBinding,
   compareTaskIdsNatural,
+  computeBranchRatifiableBlobs,
   computeLocalGuardHashes,
   detectBranchRangeDrift,
   detectWorkingTreeDrift,
@@ -26,11 +27,9 @@ import {
   initializeScopeState,
   inspectScopeContract,
   isInvalidPlaceholderIdentity,
-  matchesAnyGlob,
   mutateScopeState,
   resetScope,
   resolveScope,
-  SYSTEM_PROTECTED_PATTERNS,
 } from "./state/split-scope.js";
 import { maybePromptGitHubStar } from "./ui/star-prompt.js";
 import { isAgentOrNonInteractive, SplitScopeError } from "./utils/ntfs-io.js";
@@ -156,6 +155,115 @@ function parsePositiveIntArg(raw: string, flag: string): number {
   return num;
 }
 
+export type CliRole = "orchestrator" | "builder" | "reviewer";
+
+const VALID_CLI_ROLES = new Set<string>(["orchestrator", "builder", "reviewer"]);
+const TASK_SET_VALUE_FLAGS = new Set([
+  "--id",
+  "--title",
+  "--tier",
+  "--allowed",
+  "--forbidden",
+  "--budget",
+  "--verify",
+  "--verify-file",
+  "--assignee",
+  "--isolation",
+  "--swarm-workers",
+  "--swarm-posts",
+  "--scope",
+  "--planned-by",
+  "--disjoint",
+]);
+
+/** Validates `--role` against `LOGNEXUS_ROLE`, throwing `REVIEW_ROLE_FORBIDDEN` on contradiction. */
+export function resolveEffectiveCliRole(
+  explicitRole: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): CliRole | undefined {
+  const rawEnv = (env.LOGNEXUS_ROLE ?? "").trim().toLowerCase();
+  const rawFlag = explicitRole !== undefined ? explicitRole.trim().toLowerCase() : undefined;
+  if (rawFlag !== undefined && !VALID_CLI_ROLES.has(rawFlag)) {
+    throw new SplitScopeError(
+      "INVALID_CLI_ARGS",
+      `Invalid --role "${explicitRole}". Expected one of: orchestrator, builder, reviewer.`,
+    );
+  }
+  if (rawEnv && rawFlag && rawEnv !== rawFlag) {
+    throw new SplitScopeError(
+      "REVIEW_ROLE_FORBIDDEN",
+      `--role "${rawFlag}" contradicts LOGNEXUS_ROLE="${env.LOGNEXUS_ROLE}".`,
+    );
+  }
+  if (rawFlag !== undefined) {
+    return rawFlag as CliRole;
+  }
+  if (rawEnv && VALID_CLI_ROLES.has(rawEnv)) {
+    return rawEnv as CliRole;
+  }
+  return undefined;
+}
+
+/** Extracts `--role <val>` / `--role=<val>` while skipping values of `valueTakingFlags` and stopping at `--`. */
+export function extractCliRoleFlag(
+  args: readonly string[],
+  valueTakingFlags: ReadonlySet<string> = new Set(),
+): { role?: CliRole; rest: string[] } {
+  const rest: string[] = [];
+  let role: CliRole | undefined;
+
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i] ?? "";
+    if (arg === "--") {
+      rest.push(...args.slice(i));
+      break;
+    }
+    if (arg === "--role" || arg.startsWith("--role=")) {
+      const rawVal = arg === "--role" ? args[++i] : arg.slice("--role=".length);
+      if (!rawVal || rawVal.startsWith("-")) {
+        throw new SplitScopeError("INVALID_CLI_ARGS", 'Missing or invalid value for "--role".');
+      }
+      const norm = rawVal.trim().toLowerCase();
+      if (!VALID_CLI_ROLES.has(norm)) {
+        throw new SplitScopeError(
+          "INVALID_CLI_ARGS",
+          `Invalid --role "${rawVal}". Expected one of: orchestrator, builder, reviewer.`,
+        );
+      }
+      if (role !== undefined && role !== norm) {
+        throw new SplitScopeError(
+          "INVALID_CLI_ARGS",
+          `Conflicting --role values ("${role}" vs "${norm}").`,
+        );
+      }
+      role = norm as CliRole;
+      continue;
+    }
+    rest.push(arg);
+    if (valueTakingFlags.has(arg) && i + 1 < args.length) {
+      i += 1;
+      rest.push(args[i] ?? "");
+    }
+  }
+
+  return { role, rest };
+}
+
+function getValidatedRoleFlag(parsed: ParsedFlags): string | undefined {
+  const list = parsed.values.get("--role");
+  if (!list || list.length === 0) return undefined;
+  const first = list[0]?.trim().toLowerCase();
+  for (const val of list.slice(1)) {
+    if (val.trim().toLowerCase() !== first) {
+      throw new SplitScopeError(
+        "INVALID_CLI_ARGS",
+        `Conflicting --role values ("${first}" vs "${val}").`,
+      );
+    }
+  }
+  return first;
+}
+
 /** CLI handler for `lognexus seal`. */
 export async function handleSealCli(
   args: readonly string[],
@@ -163,7 +271,7 @@ export async function handleSealCli(
 ): Promise<number> {
   const parsed = parseCliFlags(
     args,
-    new Set(["--scope", "--pr", "--base", "--remote", "--key", "--signer", "--ratify"]),
+    new Set(["--scope", "--pr", "--base", "--remote", "--key", "--signer", "--ratify", "--role"]),
     new Set([
       "--dry-run",
       "--json",
@@ -171,6 +279,7 @@ export async function handleSealCli(
       "--require-sshsig",
       "--no-sshsig",
       "--normalize-notes",
+      "--ratify-protected",
     ]),
     "seal",
   );
@@ -178,6 +287,14 @@ export async function handleSealCli(
     throw new SplitScopeError(
       "INVALID_CLI_ARGS",
       `Unexpected positional argument "${parsed.positional[0]}" for seal.`,
+    );
+  }
+  const flagRole = getValidatedRoleFlag(parsed);
+  const effectiveRole = resolveEffectiveCliRole(flagRole, env);
+  if (effectiveRole === "builder") {
+    throw new SplitScopeError(
+      "REVIEW_ROLE_FORBIDDEN",
+      `Role "${flagRole ?? env.LOGNEXUS_ROLE}" cannot run seal.`,
     );
   }
   const requireSshsigFlag = parsed.booleans.has("--require-sshsig");
@@ -200,6 +317,7 @@ export async function handleSealCli(
     keyPath: getLastFlagValue(parsed, "--key"),
     signer: getLastFlagValue(parsed, "--signer"),
     ratifiedBlobs: parseRatifiedPairs(parsed.values.get("--ratify") ?? []),
+    ratifyProtected: parsed.booleans.has("--ratify-protected"),
     requireSshsig: requireSshsigFlag ? true : noSshsigFlag ? false : undefined,
     dryRun: parsed.booleans.has("--dry-run"),
     normalizeNotes: parsed.booleans.has("--normalize-notes"),
@@ -330,32 +448,16 @@ export async function handleCheckProtectedCli(args: readonly string[]): Promise<
   );
 
   if (parsed.booleans.has("--print-ratify")) {
+    const computed = computeBranchRatifiableBlobs(ws, baseSha, headSha);
+    for (const relPath of computed.omittedCaseVariants) {
+      console.error(
+        `[WARN] Omitting non-canonical casing protected path "${relPath}" from --print-ratify.`,
+      );
+    }
     const flags: string[] = [];
-    for (const relPath of initial.forbiddenTouched) {
-      const isCanonicalMatch = matchesAnyGlob(relPath, protectedPatterns, { ignoreCase: false });
-      const isCaseVariantOnly =
-        matchesAnyGlob(relPath, protectedPatterns, { ignoreCase: true }) && !isCanonicalMatch;
-      if (
-        isCaseVariantOnly &&
-        !matchesAnyGlob(relPath, SYSTEM_PROTECTED_PATTERNS, { ignoreCase: false })
-      ) {
-        console.error(
-          `[WARN] Omitting non-canonical casing protected path "${relPath}" from --print-ratify.`,
-        );
-        continue;
-      }
-      const baseBlob = execGitSafe(["rev-parse", "--verify", "--quiet", `${baseSha}:${relPath}`], {
-        cwd: ws.worktreeRoot,
-        allowNonZero: true,
-      });
-      const headBlob = execGitSafe(["rev-parse", "--verify", "--quiet", `${headSha}:${relPath}`], {
-        cwd: ws.worktreeRoot,
-        allowNonZero: true,
-      });
-      const oid = headBlob.exitCode === 0 ? headBlob.stdout.trim() : "DELETED";
-      const tag = oid === "DELETED" ? "D" : baseBlob.exitCode === 0 ? "M" : "A";
-      console.error(`[RATIFY] ${tag} ${relPath} -> ${oid}`);
-      flags.push(`--ratify ${relPath}=${oid}`);
+    for (const entry of computed.entries) {
+      console.error(`[RATIFY] ${entry.change} ${entry.path} -> ${entry.oid}`);
+      flags.push(`--ratify ${entry.path}=${entry.oid}`);
     }
     if (flags.length === 0) {
       console.error("[INFO] No ratifiable protected paths modified between --base and --head.");
@@ -409,10 +511,18 @@ export async function handleReviewCli(args: readonly string[]): Promise<number> 
     case "prepare": {
       const parsed = parseCliFlags(
         rest,
-        new Set(["--task", "--verdict", "--summary", "--reviewer", "--scope"]),
+        new Set(["--task", "--verdict", "--summary", "--reviewer", "--scope", "--role"]),
         new Set(["--all-commits"]),
         "review prepare",
       );
+      const flagRole = getValidatedRoleFlag(parsed);
+      const effectiveRole = resolveEffectiveCliRole(flagRole, process.env);
+      if (effectiveRole === "builder") {
+        throw new SplitScopeError(
+          "REVIEW_ROLE_FORBIDDEN",
+          `Role "${flagRole ?? process.env.LOGNEXUS_ROLE}" cannot run review prepare.`,
+        );
+      }
       const taskId = getLastFlagValue(parsed, "--task") ?? parsed.positional[0];
       const verdictRaw = getLastFlagValue(parsed, "--verdict")?.toUpperCase();
       const summary = getLastFlagValue(parsed, "--summary");
@@ -499,26 +609,77 @@ export async function handleReviewCli(args: readonly string[]): Promise<number> 
     case "sign": {
       const parsed = parseCliFlags(
         rest,
-        new Set(["--task", "--key", "--signer", "--ratify", "--scope"]),
-        new Set(),
+        new Set(["--task", "--key", "--signer", "--ratify", "--scope", "--role"]),
+        new Set(["--ratify-protected"]),
         "review sign",
       );
+      const flagRole = getValidatedRoleFlag(parsed);
+      const effectiveRole = resolveEffectiveCliRole(flagRole, process.env);
+      if (effectiveRole === "builder") {
+        throw new SplitScopeError(
+          "REVIEW_ROLE_FORBIDDEN",
+          `Role "${flagRole ?? process.env.LOGNEXUS_ROLE}" cannot run review sign.`,
+        );
+      }
       const taskId = getLastFlagValue(parsed, "--task") ?? parsed.positional[0];
       const keyPath = getLastFlagValue(parsed, "--key");
       const signer = getLastFlagValue(parsed, "--signer");
+      const explicitScope = getLastFlagValue(parsed, "--scope");
       if (!taskId || !keyPath || !signer) {
         throw new SplitScopeError(
           "REVIEW_INVALID_STATE",
-          "Usage: lognexus review sign <taskId> --key <path> --signer <principal> [--ratify <path>=<oid|DELETED>] [--scope <key>]",
+          "Usage: lognexus review sign <taskId> --key <path> --signer <principal> [--ratify <path>=<oid|DELETED>] [--ratify-protected] [--scope <key>]",
         );
+      }
+      let ratifiedBlobs = parseRatifiedPairs(parsed.values.get("--ratify") ?? []);
+      if (parsed.booleans.has("--ratify-protected")) {
+        if (isAgentOrNonInteractive()) {
+          throw new SplitScopeError(
+            "REVIEW_NONINTERACTIVE_FORBIDDEN",
+            "review sign --ratify-protected requires an interactive human TTY without agent environment variables.",
+          );
+        }
+        const resolved = await resolveScope({
+          cwd: process.cwd(),
+          explicitScope,
+        });
+        if (resolved.kind !== "SCOPED") {
+          throw new SplitScopeError("SCOPE_UNSCOPED", "No active scope.");
+        }
+        const pending = await readPendingReview({
+          cwd: process.cwd(),
+          explicitScope,
+          taskId,
+        });
+        if (!pending) {
+          throw new SplitScopeError(
+            "REVIEW_INVALID_STATE",
+            `No pending review found for "${taskId}".`,
+          );
+        }
+        const baseSha =
+          resolved.state?.baseSha ??
+          execGitSafe(["merge-base", "main", resolved.branch], {
+            cwd: resolved.workspace.worktreeRoot,
+          }).stdout;
+        const computed = computeBranchRatifiableBlobs(resolved.workspace, baseSha, pending.tipSha);
+        for (const omitted of computed.omittedCaseVariants) {
+          console.error(
+            `[WARN] Omitting non-canonical casing protected path "${omitted}" from --ratify-protected.`,
+          );
+        }
+        for (const entry of computed.entries) {
+          console.error(`[RATIFY] ${entry.change} ${entry.path} -> ${entry.oid}`);
+        }
+        ratifiedBlobs = mergeRatifiedBlobs(computed.ratifiedBlobs, ratifiedBlobs);
       }
       const att = await signTaskReview({
         cwd: process.cwd(),
-        explicitScope: getLastFlagValue(parsed, "--scope"),
+        explicitScope,
         taskId,
         keyPath,
         signer,
-        ratifiedBlobs: parseRatifiedPairs(parsed.values.get("--ratify") ?? []),
+        ratifiedBlobs,
       });
       console.log(JSON.stringify(att, null, 2));
       return 0;
@@ -1026,14 +1187,15 @@ export async function handleTaskCli(
       return runScopeTasksList(rest, cwd, "task list");
 
     case "set": {
-      const role = (process.env.LOGNEXUS_ROLE ?? "").trim().toLowerCase();
-      if (role === "builder" || role === "reviewer") {
+      const extracted = extractCliRoleFlag(rest, TASK_SET_VALUE_FLAGS);
+      const effectiveRole = resolveEffectiveCliRole(extracted.role, process.env);
+      if (effectiveRole === "builder") {
         throw new SplitScopeError(
           "REVIEW_ROLE_FORBIDDEN",
-          `Role "${process.env.LOGNEXUS_ROLE}" cannot mutate task contracts via task set.`,
+          `Role "${extracted.role ?? process.env.LOGNEXUS_ROLE}" cannot mutate task contracts via task set.`,
         );
       }
-      const parsed = parseSetTaskArgs([...rest], {
+      const parsed = parseSetTaskArgs([...extracted.rest], {
         defaultDisjoint: "warn",
         ...(options?.readStdinSync ? { readStdinSync: options.readStdinSync } : {}),
       });
