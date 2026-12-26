@@ -2175,4 +2175,165 @@ describe("Canonical family normalization for the flagship Gemini 4 identities", 
       ).toBe(false);
     });
   });
+
+  describe("Issue #165 — ModelCanon v0.4.5 short stems and local-runtime guards", () => {
+    const SHORT_STEM_EQUIVALENCE_MATRIX: ReadonlyArray<{
+      expectedFamily: string;
+      forms: readonly string[];
+    }> = [
+      {
+        expectedFamily: "openai/gpt-6.3-astra",
+        forms: [
+          "openai/6.3-astra",
+          "openai/6.3-astra-high",
+          "openai/gpt-6.3-astra",
+          "openai/gpt-6-3-astra",
+          "OpenAI GPT-6.3 Astra",
+        ],
+      },
+      {
+        expectedFamily: "openai/gpt-6.2-cyber",
+        forms: [
+          "openai/6.2-cyber",
+          "openai/gpt-6.2-cyber",
+          "openai/gpt-6-2-cyber",
+          "gpt-6-2-cyber-high",
+        ],
+      },
+      {
+        expectedFamily: "claude/opus-5.6",
+        forms: [
+          "anthropic/opus-5.6",
+          "claude/opus-5.6",
+          "anthropic/claude-opus-5-6-high",
+          "Claude Opus 5.6",
+        ],
+      },
+      {
+        expectedFamily: "claude/sonnet-5.6",
+        forms: [
+          "anthropic/sonnet-5.6",
+          "claude/sonnet-5.6",
+          "anthropic/claude-sonnet-5-6-medium",
+          "Claude Sonnet 5.6",
+        ],
+      },
+      {
+        expectedFamily: "gemini/carbon",
+        forms: ["google/4-carbon", "google/gemini-4-carbon-high", "Gemini 4 Carbon"],
+      },
+      {
+        expectedFamily: "gemini/neon",
+        forms: ["google/4-neon", "google/gemini-4-neon-high", "Gemini 4 Neon"],
+      },
+      {
+        expectedFamily: "gemini/hydrogen",
+        forms: ["google/4-hydrogen", "google/gemini-4-hydrogen-high", "Gemini 4 Hydrogen"],
+      },
+      {
+        expectedFamily: "gemini/helium",
+        forms: ["google/4-helium", "google/gemini-helium-high (antigravity)", "Gemini 4 Helium"],
+      },
+      {
+        expectedFamily: "xai/grok-4.7",
+        forms: ["xai/4.7", "xai/grok-4.7", "x-ai/grok-4.7", "xAI Grok 4.7"],
+      },
+      {
+        expectedFamily: "zai/glm-5.4",
+        forms: ["zai/5.4", "zai/glm-5.4", "z.ai/glm-5.4", "Z.ai GLM 5.4"],
+      },
+      {
+        expectedFamily: "kimi/k3.1-pro",
+        forms: ["moonshot/k3.1-pro", "moonshot/kimi-k3.1-pro", "Kimi K3.1 Pro"],
+      },
+      {
+        expectedFamily: "qwen/qwen-4-max",
+        forms: ["alibaba/4-max", "alibaba/4-max-high", "qwen/qwen-4-max", "qwen-4-max"],
+      },
+    ];
+
+    it.each(SHORT_STEM_EQUIVALENCE_MATRIX)(
+      "maps short stem and canonical aliases identically to $expectedFamily",
+      ({ expectedFamily, forms }) => {
+        const [shortForm, ...canonicalPeers] = forms;
+        expect(parseIdentity(shortForm)?.family, shortForm).toBe(expectedFamily);
+        for (const peer of canonicalPeers) {
+          expect(parseIdentity(peer)?.family, peer).toBe(expectedFamily);
+          const gate = checkReviewGate(shortForm, peer, "intra-fleet");
+          expect(gate.violated, `${shortForm} vs ${peer}`).toBe(true);
+          expect(gate.severity).toBe("error");
+        }
+      },
+    );
+
+    it("keeps distinct short-stem models separated in intra-fleet while enforcing cross-vendor vendor checks", () => {
+      expect(checkReviewGate("openai/6.3-astra", "openai/6.2-cyber", "intra-fleet").violated).toBe(
+        false,
+      );
+      expect(checkReviewGate("openai/6.3-astra", "openai/6.2-cyber", "cross-vendor").violated).toBe(
+        true,
+      );
+      expect(
+        checkReviewGate("anthropic/opus-5.6", "google/4-helium", "cross-vendor").violated,
+      ).toBe(false);
+    });
+
+    const LOCAL_RUNTIME_AND_QUANT_TAGS = [
+      "ollama/llama3:8b",
+      "ollama/qwen3",
+      "lmstudio/qwen2.5-coder:q4_k_m",
+      "vllm/deepseek-r1",
+      "llamacpp/mistral:Q5_K_M",
+      "localai/phi-4:latest",
+      "Orchestrator (ollama/llama3:8b)",
+      "qwen2.5-coder:7b",
+      "llama3.2:3b-instruct-q4_k_m",
+      "deepseek-r1:q4_k_m",
+      "gemma3:latest",
+      "mistral:fp16",
+      "mixtral:8x7b",
+      "phi4:120m",
+      "model:IQ4_XS",
+      "model:UD_Q4_K_XL",
+      "openai/gpt-oss:20b",
+    ] as const;
+
+    it.each(LOCAL_RUNTIME_AND_QUANT_TAGS)(
+      "classifies %s as local/unresolved and rejects it in checkReviewGate",
+      (localIdentity) => {
+        expect(isInvalidPlaceholderIdentity(localIdentity)).toBe(false);
+        expect(parseIdentity(localIdentity)?.family).toBe("local/unresolved");
+
+        const asAuthor = checkReviewGate(localIdentity, "Gemini 4 Carbon", "intra-fleet");
+        expect(asAuthor.violated).toBe(true);
+        expect(asAuthor.severity).toBe("error");
+        expect(asAuthor.message).toContain("Unresolved local runtime identity");
+
+        const asReviewer = checkReviewGate("Gemini 4 Carbon", localIdentity, "intra-fleet");
+        expect(asReviewer.violated).toBe(true);
+        expect(asReviewer.severity).toBe("error");
+
+        const crossVendor = checkReviewGate(localIdentity, "Claude Opus 5.6", "cross-vendor");
+        expect(crossVendor.violated).toBe(true);
+        expect(crossVendor.severity).toBe("error");
+
+        const advisory = checkReviewGate(localIdentity, "Gemini 4 Carbon", "advisory");
+        expect(advisory.violated).toBe(true);
+        expect(advisory.severity).toBe("warn");
+      },
+    );
+
+    it("does not false-flag non-local identities containing colons and stays linear on long tags", () => {
+      expect(parseIdentity("gemini/3.8-flash (antigravity, role: orchestrator)")?.family).toBe(
+        "gemini/3.8-flash",
+      );
+      expect(parseIdentity("Orchestrator: Gemini 4 Carbon")?.family).toBe("gemini/carbon");
+      expect(parseIdentity("foo:role")?.family).toBe("foo:role");
+      expect(parseIdentity("task:q12345")?.family).toBe("task:q12345");
+      expect(parseIdentity("https://example.com/model")?.family).not.toBe("local/unresolved");
+
+      const pathological = `local-model:${"q".repeat(5000)}`;
+      expect(parseIdentity(pathological)?.family).toBe(`local-model:${"q".repeat(5000)}`);
+    });
+  });
 });
