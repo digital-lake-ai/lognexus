@@ -110,7 +110,7 @@ reviewer: auto
 ┌──────────────────────────────────────────────────────────────────────────────────────────┐
 │                                 POPULAR DEPLOYMENT SETUPS                                │
 ├──────────────────────────────────────────────────────────────────────────────────────────┤
-│ Setup A (Claude Code):       Claude Fable 5.2 / Opus 5.6 / 5.5 (t1) + Sonnet (t2) + Haiku (t3) │
+│ Setup A (Claude Code):       Claude Fable 5.2 / Opus 5.6 (t1) + Sonnet (t2) + Haiku (t3) │
 │ Setup B (Antigravity Fleet): Gemini 4 Neon/Carbon (t1) + Hydrogen/Helium/Flash (t2/t3)   │
 │ Setup C (ChatGPT / Codex):   GPT-6.3 Astra (t1) + GPT-6.2 Sol (t2) + GPT-6 Luna (t3)     │
 │ Setup D (Cross-Vendor):      Claude Fable 5.2 / Opus (t1) + GPT-6 Luna / DeepSeek (t3)   │
