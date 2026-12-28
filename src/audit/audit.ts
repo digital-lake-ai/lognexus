@@ -57,11 +57,11 @@ export interface AuditResult {
   };
 }
 
-const VALID_TYPES = "feat, fix, docs, refactor, test, chore, style, perf, ci, build";
+const VALID_TYPES = "feat, fix, docs, refactor, test, chore, style, perf, ci, build, security";
 export const TICKET_PATTERN_SOURCE = "(?:#\\d+|[A-Z][A-Z0-9]*-\\d+)";
 export const SUBTASK_PATTERN_SOURCE = "T\\d+(?:-[a-zA-Z0-9]+)?";
 export const COMMIT_FORMAT_PATTERN = new RegExp(
-  `^(feat|fix|docs|refactor|test|chore|style|perf|ci|build)\\(${TICKET_PATTERN_SOURCE}(\\/${SUBTASK_PATTERN_SOURCE})?\\): \\S+`,
+  `^(feat|fix|docs|refactor|test|chore|style|perf|ci|build|security)\\(${TICKET_PATTERN_SOURCE}(\\/${SUBTASK_PATTERN_SOURCE})?\\): \\S+`,
 );
 export const SUBJECT_TASK_PATTERN = new RegExp(
   `\\(${TICKET_PATTERN_SOURCE}\\/(${SUBTASK_PATTERN_SOURCE})\\)`,
@@ -885,6 +885,11 @@ function normalizeCanonicalFamily(raw: string): string {
 const SEGMENT_TO_FAMILY_STEM = new Map<string, string>([
   ["openai/6.3-astra", "openai/gpt-6.3-astra"],
   ["openai/6.2-cyber", "openai/gpt-6.2-cyber"],
+  ["openai/sol", "openai/gpt-6.2-sol"],
+  ["openai/6.1-sol", "openai/gpt-6.1-sol"],
+  ["openai/6.2-sol", "openai/gpt-6.2-sol"],
+  ["openai/terra", "openai/gpt-6.1-terra"],
+  ["openai/6.1-terra", "openai/gpt-6.1-terra"],
   ["anthropic/opus-5.6", "claude/opus-5.6"],
   ["claude/opus-5.6", "claude/opus-5.6"],
   ["anthropic/sonnet-5.6", "claude/sonnet-5.6"],

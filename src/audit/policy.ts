@@ -39,6 +39,14 @@ const RESERVED_BRANCH_PREFIXES = new Set(["issue", "security", "main", "master",
 const SAFE_BRANCH_PREFIX_REGEX = /^[a-z][a-z0-9-]*$/;
 const SAFE_REF_PREFIX_REGEX = /^refs\/[a-z0-9][a-z0-9/_-]*\/?$/;
 const WILDCARD_CHARS_REGEX = /[*?[\]{}\\]/;
+const RECOMMENDED_VERSION_REGEX = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+
+const RecommendedVersionSchema = z
+  .string()
+  .regex(
+    RECOMMENDED_VERSION_REGEX,
+    "recommendedVersion must be a valid SemVer string (e.g. '1.9.0')",
+  );
 
 function hasControlChars(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
@@ -122,6 +130,7 @@ export const AuditPolicySchema = z
     requireSshsig: z.boolean().optional(),
     extraBranchPrefixes: z.array(ExtraBranchPrefixSchema).optional(),
     ignoredRefPrefixes: z.array(IgnoredRefPrefixSchema).optional(),
+    recommendedVersion: RecommendedVersionSchema.optional(),
   })
   .strict();
 
@@ -137,6 +146,7 @@ export interface LoadedAuditPolicy {
   requireSshsig?: boolean;
   extraBranchPrefixes?: string[];
   ignoredRefPrefixes?: string[];
+  recommendedVersion?: string;
 }
 
 const OVERRIDABLE_RULE_SET = new Set<string>(OVERRIDABLE_AUDIT_RULES);
@@ -201,8 +211,98 @@ function parseAuditPolicyContent(content: string): LoadedAuditPolicy {
   if (parsed.data.ignoredRefPrefixes !== undefined) {
     result.ignoredRefPrefixes = parsed.data.ignoredRefPrefixes;
   }
+  if (parsed.data.recommendedVersion !== undefined) {
+    result.recommendedVersion = parsed.data.recommendedVersion;
+  }
 
   return result;
+}
+
+const NUMERIC_SEGMENT_REGEX = /^\d+$/;
+
+function parseSemverParts(
+  version: string,
+): { core: [number, number, number]; pre: string[] } | null {
+  const normalized = version.trim().replace(/^v/, "");
+  if (!RECOMMENDED_VERSION_REGEX.test(normalized)) {
+    return null;
+  }
+  const hyphenIdx = normalized.indexOf("-");
+  const coreStr = hyphenIdx === -1 ? normalized : normalized.slice(0, hyphenIdx);
+  const preStr = hyphenIdx === -1 ? "" : normalized.slice(hyphenIdx + 1);
+  const [major, minor, patch] = coreStr.split(".").map((n) => Number.parseInt(n, 10));
+  return {
+    core: [major, minor, patch],
+    pre: preStr.length > 0 ? preStr.split(".") : [],
+  };
+}
+
+/**
+ * Compares two SemVer strings (`major.minor.patch[-prerelease]`).
+ * Returns `-1` when `a < b`, `0` when equal, `1` when `a > b`, or `null` if either is invalid.
+ */
+export function compareSemver(a: string, b: string): number | null {
+  const parsedA = parseSemverParts(a);
+  const parsedB = parseSemverParts(b);
+  if (!parsedA || !parsedB) {
+    return null;
+  }
+
+  for (let i = 0; i < 3; i += 1) {
+    if (parsedA.core[i] !== parsedB.core[i]) {
+      return parsedA.core[i] < parsedB.core[i] ? -1 : 1;
+    }
+  }
+
+  if (parsedA.pre.length === 0 && parsedB.pre.length === 0) {
+    return 0;
+  }
+  if (parsedA.pre.length === 0) {
+    return 1;
+  }
+  if (parsedB.pre.length === 0) {
+    return -1;
+  }
+
+  const len = Math.max(parsedA.pre.length, parsedB.pre.length);
+  for (let i = 0; i < len; i += 1) {
+    const idA = parsedA.pre[i];
+    const idB = parsedB.pre[i];
+    if (idA === undefined) return -1;
+    if (idB === undefined) return 1;
+    if (idA === idB) continue;
+
+    const numA = NUMERIC_SEGMENT_REGEX.test(idA);
+    const numB = NUMERIC_SEGMENT_REGEX.test(idB);
+    if (numA && numB) {
+      const diff = Number.parseInt(idA, 10) - Number.parseInt(idB, 10);
+      if (diff !== 0) return diff < 0 ? -1 : 1;
+    } else if (numA !== numB) {
+      return numA ? -1 : 1;
+    } else {
+      return idA < idB ? -1 : 1;
+    }
+  }
+
+  return 0;
+}
+
+/**
+ * Returns an advisory warning string when a valid policy specifies `recommendedVersion`
+ * and `currentVersion` is strictly older. Never throws and never returns a blocking error.
+ */
+export function getRecommendedVersionWarning(
+  policy: LoadedAuditPolicy,
+  currentVersion: string,
+): string | undefined {
+  if (!policy.exists || !policy.valid || !policy.recommendedVersion) {
+    return undefined;
+  }
+  const cmp = compareSemver(currentVersion, policy.recommendedVersion);
+  if (cmp === null || cmp >= 0) {
+    return undefined;
+  }
+  return `Policy recommends @digital-lake/lognexus >= ${policy.recommendedVersion} (local CLI is ${currentVersion}; advisory only)`;
 }
 
 /**

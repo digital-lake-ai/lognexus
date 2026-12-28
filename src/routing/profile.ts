@@ -3,6 +3,8 @@ import { join } from "node:path";
 
 export type RoutingMode = "confirm" | "warn" | "off";
 
+export type BillingMode = "subscription" | "api" | "hybrid";
+
 export type OrchestrationMode = "auto" | "swarm" | "subagent" | "off";
 
 export type ReviewGateMode = "auto" | "cross-vendor" | "intra-fleet" | "advisory" | "off";
@@ -31,6 +33,7 @@ export interface DetectedEcosystems {
 
 export interface ParsedRoutingConfig {
   routingMode: RoutingMode;
+  billingMode: BillingMode;
   orchestrationMode: OrchestrationMode;
   configuredReviewGate: ReviewGateMode;
   implementer: string | null;
@@ -109,6 +112,7 @@ export const ECOSYSTEM_MARKERS: Record<
 };
 
 const VALID_ROUTING_MODES = new Set<string>(["confirm", "warn", "off"]);
+const VALID_BILLING_MODES = new Set<string>(["subscription", "api", "hybrid"]);
 const VALID_ORCHESTRATION_MODES = new Set<string>(["auto", "swarm", "subagent", "off"]);
 const VALID_REVIEW_GATES = new Set<string>([
   "auto",
@@ -244,6 +248,7 @@ function isLowerSnakeKey(value: string): boolean {
  */
 export function parseRoutingConfigContent(content: string): ParsedRoutingConfig {
   let routingMode: RoutingMode = "confirm";
+  let billingMode: BillingMode = "subscription";
   let orchestrationMode: OrchestrationMode = "auto";
   let configuredReviewGate: ReviewGateMode = "auto";
   let implementer: string | null = null;
@@ -297,6 +302,17 @@ export function parseRoutingConfigContent(content: string): ParsedRoutingConfig 
         }
         break;
       }
+      case "billing_mode": {
+        const normalized = value.toLowerCase();
+        if (VALID_BILLING_MODES.has(normalized)) {
+          billingMode = normalized as BillingMode;
+        } else {
+          warnings.push(
+            `Invalid billing_mode value '${value}' in .lognexus/routing.md; defaulting to 'subscription'`,
+          );
+        }
+        break;
+      }
       case "orchestration": {
         const normalized = value.toLowerCase();
         if (VALID_ORCHESTRATION_MODES.has(normalized)) {
@@ -333,6 +349,7 @@ export function parseRoutingConfigContent(content: string): ParsedRoutingConfig 
 
   return {
     routingMode,
+    billingMode,
     orchestrationMode,
     configuredReviewGate,
     implementer,
@@ -352,6 +369,7 @@ export function resolveRoutingProfile(targetDir: string = process.cwd()): Routin
   if (!existsSync(routingPath)) {
     return {
       routingMode: "confirm",
+      billingMode: "subscription",
       orchestrationMode: "auto",
       configuredReviewGate: "auto",
       effectiveReviewGate: "intra-fleet",
@@ -369,6 +387,7 @@ export function resolveRoutingProfile(targetDir: string = process.cwd()): Routin
   } catch {
     return {
       routingMode: "confirm",
+      billingMode: "subscription",
       orchestrationMode: "auto",
       configuredReviewGate: "auto",
       effectiveReviewGate: "intra-fleet",

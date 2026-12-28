@@ -233,6 +233,22 @@ describe("Traceability audit", () => {
     expect(result.passed).toBe(true);
   });
 
+  it("accepts security commit type without a commit-format warning", () => {
+    const secSha = commitFile(
+      tempDir,
+      "hardening.txt",
+      "hardened",
+      "security(#176/T1): harden git hook fallback\n\nAuthored-by: google/gemini-4-hydrogen-high (antigravity)\n",
+    );
+    attachCurrentStateToCommit(secSha, { cwd: tempDir });
+
+    const result = auditBranch(baseBranch, tempDir);
+    const formatWarnings = result.violations.filter((v) => v.rule === "commit-format");
+    expect(formatWarnings).toEqual([]);
+    expect(result.commitCount).toBe(1);
+    expect(result.passed).toBe(true);
+  });
+
   it("warns when a tier-1 author changes implementation files on a contracted subtask", () => {
     commitFile(
       tempDir,
@@ -2345,6 +2361,51 @@ describe("Canonical family normalization for the flagship Gemini 4 identities", 
 
       const pathological = `local-model:${"q".repeat(5000)}`;
       expect(parseIdentity(pathological)?.family).toBe(`local-model:${"q".repeat(5000)}`);
+    });
+  });
+
+  describe("Issue #176 — OpenAI Sol and Terra canonical short stems", () => {
+    const SOL_TERRA_STEM_MATRIX = [
+      {
+        expectedFamily: "openai/gpt-6.2-sol",
+        forms: ["openai/sol", "openai/6.2-sol", "openai/6.2-sol-high", "openai/gpt-6.2-sol"],
+      },
+      {
+        expectedFamily: "openai/gpt-6.1-sol",
+        forms: ["openai/6.1-sol", "openai/6.1-sol-high", "openai/gpt-6.1-sol"],
+      },
+      {
+        expectedFamily: "openai/gpt-6.1-terra",
+        forms: [
+          "openai/terra",
+          "openai/6.1-terra",
+          "openai/6.1-terra-high",
+          "openai/gpt-6.1-terra",
+        ],
+      },
+    ];
+
+    it.each(SOL_TERRA_STEM_MATRIX)(
+      "maps OpenAI Sol/Terra short stems identically to $expectedFamily",
+      ({ expectedFamily, forms }) => {
+        const [shortForm, ...peers] = forms;
+        expect(parseIdentity(shortForm)?.family, shortForm).toBe(expectedFamily);
+        for (const peer of peers) {
+          expect(parseIdentity(peer)?.family, peer).toBe(expectedFamily);
+          const gate = checkReviewGate(shortForm, peer, "intra-fleet");
+          expect(gate.violated, `${shortForm} vs ${peer}`).toBe(true);
+          expect(gate.severity).toBe("error");
+        }
+      },
+    );
+
+    it("keeps Sol 6.1, Sol 6.2, and Terra distinct in intra-fleet while enforcing cross-vendor separation", () => {
+      expect(checkReviewGate("openai/sol", "openai/6.1-sol", "intra-fleet").violated).toBe(false);
+      expect(checkReviewGate("openai/sol", "openai/terra", "intra-fleet").violated).toBe(false);
+      expect(checkReviewGate("openai/sol", "openai/terra", "cross-vendor").violated).toBe(true);
+      expect(checkReviewGate("openai/terra", "google/4-carbon", "cross-vendor").violated).toBe(
+        false,
+      );
     });
   });
 });

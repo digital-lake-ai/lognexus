@@ -11,6 +11,7 @@ import {
   getProjectStatus,
   getScopeDrift,
 } from "../src/status.js";
+import { getCliVersion } from "../src/version.js";
 
 describe("getProjectStatus", () => {
   it("reports current repository status and branch", () => {
@@ -530,6 +531,83 @@ describe("getProjectStatus rustVerificationCmd", () => {
       rmSync(rustDir, { recursive: true, force: true });
       rmSync(tauriDir, { recursive: true, force: true });
       rmSync(nodeDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("getProjectStatus billingMode and recommendedVersionWarning", () => {
+  it("defaults billingMode to subscription and reflects configured billing_mode values", () => {
+    const dir = mkdtempSync(join(tmpdir(), "lognexus-status-billing-"));
+    try {
+      expect(getProjectStatus(dir).billingMode).toBe("subscription");
+
+      mkdirSync(join(dir, ".lognexus"), { recursive: true });
+      writeFileSync(join(dir, ".lognexus", "routing.md"), "routing: confirm\n", "utf8");
+      expect(getProjectStatus(dir).billingMode).toBe("subscription");
+
+      writeFileSync(
+        join(dir, ".lognexus", "routing.md"),
+        "routing: confirm\nbilling_mode: api\n",
+        "utf8",
+      );
+      expect(getProjectStatus(dir).billingMode).toBe("api");
+
+      writeFileSync(
+        join(dir, ".lognexus", "routing.md"),
+        "routing: confirm\nbilling_mode: hybrid\n",
+        "utf8",
+      );
+      expect(getProjectStatus(dir).billingMode).toBe("hybrid");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("exposes recommendedVersionWarning only when policy recommendedVersion is strictly newer", () => {
+    const dir = mkdtempSync(join(tmpdir(), "lognexus-status-policy-ver-"));
+    try {
+      mkdirSync(join(dir, ".lognexus"), { recursive: true });
+      const cliVersion = getCliVersion();
+      const [major, minor] = cliVersion
+        .split("-")[0]
+        .split(".")
+        .map((part) => Number.parseInt(part, 10));
+      const newerVersion = `${major}.${minor + 1}.0`;
+      const olderVersion = major > 0 ? `${major - 1}.0.0` : "0.0.1";
+
+      expect(getProjectStatus(dir).recommendedVersionWarning).toBeUndefined();
+
+      writeFileSync(
+        join(dir, ".lognexus", "policy.json"),
+        JSON.stringify({ recommendedVersion: newerVersion }),
+        "utf8",
+      );
+      const newerStatus = getProjectStatus(dir);
+      expect(newerStatus.recommendedVersionWarning).toContain(newerVersion);
+      expect(newerStatus.recommendedVersionWarning).toContain(cliVersion);
+
+      writeFileSync(
+        join(dir, ".lognexus", "policy.json"),
+        JSON.stringify({ recommendedVersion: cliVersion }),
+        "utf8",
+      );
+      expect(getProjectStatus(dir).recommendedVersionWarning).toBeUndefined();
+
+      writeFileSync(
+        join(dir, ".lognexus", "policy.json"),
+        JSON.stringify({ recommendedVersion: olderVersion }),
+        "utf8",
+      );
+      expect(getProjectStatus(dir).recommendedVersionWarning).toBeUndefined();
+
+      writeFileSync(
+        join(dir, ".lognexus", "policy.json"),
+        JSON.stringify({ recommendedVersion: "not-a-semver" }),
+        "utf8",
+      );
+      expect(getProjectStatus(dir).recommendedVersionWarning).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

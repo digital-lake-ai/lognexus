@@ -12,6 +12,7 @@ import {
   checkVersionMaturity,
   runDiagnostics,
 } from "../src/doctor.js";
+import { getCliVersion } from "../src/version.js";
 
 describe("doctor diagnostics", () => {
   let tempDir: string;
@@ -288,6 +289,62 @@ describe("doctor diagnostics", () => {
     expect(invalidCheck.name).toBe("LogNexus Rules");
     expect(invalidCheck.status).toBe("fail");
     expect(invalidCheck.message).toContain("Invalid .lognexus/policy.json");
+  });
+
+  it("handles policy recommendedVersion as advisory warn when newer, pass when equal or older, and fail when invalid", () => {
+    const logDir = join(tempDir, ".lognexus");
+    mkdirSync(logDir, { recursive: true });
+    writeFileSync(join(logDir, "routing.md"), "# Routing\nrouting: confirm\n", "utf8");
+
+    const cliVersion = getCliVersion();
+    const [major, minor, patch] = cliVersion
+      .split("-")[0]
+      .split(".")
+      .map((part) => Number.parseInt(part, 10));
+    const newerVersion = `${major}.${minor + 1}.0`;
+    const olderVersion = major > 0 ? `${major - 1}.0.0` : `0.0.${Math.max(0, patch - 1)}`;
+
+    // Newer recommendedVersion -> advisory warning, never fail
+    writeFileSync(
+      join(logDir, "policy.json"),
+      JSON.stringify({ recommendedVersion: newerVersion }),
+      "utf8",
+    );
+    const newerCheck = checkRulesConfig(tempDir);
+    expect(newerCheck.status).toBe("warn");
+    expect(newerCheck.message).toContain(newerVersion);
+    expect(newerCheck.message).toContain(cliVersion);
+
+    // Equal recommendedVersion -> pass with no warning
+    writeFileSync(
+      join(logDir, "policy.json"),
+      JSON.stringify({ recommendedVersion: cliVersion }),
+      "utf8",
+    );
+    const equalCheck = checkRulesConfig(tempDir);
+    expect(equalCheck.status).toBe("pass");
+
+    // Older recommendedVersion -> pass with no warning
+    writeFileSync(
+      join(logDir, "policy.json"),
+      JSON.stringify({ recommendedVersion: olderVersion }),
+      "utf8",
+    );
+    const olderCheck = checkRulesConfig(tempDir);
+    expect(olderCheck.status).toBe("pass");
+
+    // Invalid SemVer recommendedVersion -> policy schema rejection (fail)
+    for (const invalidVersion of ["v1.9.0", "1.9", "latest", "1.9.0+meta", ""]) {
+      writeFileSync(
+        join(logDir, "policy.json"),
+        JSON.stringify({ recommendedVersion: invalidVersion }),
+        "utf8",
+      );
+      const invalidCheck = checkRulesConfig(tempDir);
+      expect(invalidCheck.status, invalidVersion).toBe("fail");
+      expect(invalidCheck.message).toContain("Invalid .lognexus/policy.json");
+      expect(invalidCheck.message).toContain("recommendedVersion");
+    }
   });
 
   describe("MCP Client Configs (#39)", () => {
