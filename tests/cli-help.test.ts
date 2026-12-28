@@ -141,27 +141,50 @@ describe("Universal CLI --help handling", () => {
   });
 
   it("completes cleanly on doctor --mcp", async () => {
-    const logs: string[] = [];
-    const errors: string[] = [];
-    vi.spyOn(console, "log").mockImplementation((...parts: unknown[]) => {
-      logs.push(parts.map(String).join(" "));
-    });
-    vi.spyOn(console, "error").mockImplementation((...parts: unknown[]) => {
-      errors.push(parts.map(String).join(" "));
-    });
-    const exitSpy = vi.spyOn(process, "exit").mockImplementation((() => {
-      throw new Error("unexpected process.exit");
-    }) as never);
+    const savedEnv: Record<string, string | undefined> = {
+      HOME: process.env.HOME,
+      USERPROFILE: process.env.USERPROFILE,
+      APPDATA: process.env.APPDATA,
+      LOCALAPPDATA: process.env.LOCALAPPDATA,
+      XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+    };
+    process.env.HOME = tempDir;
+    process.env.USERPROFILE = tempDir;
+    process.env.APPDATA = join(tempDir, "AppData", "Roaming");
+    process.env.LOCALAPPDATA = join(tempDir, "AppData", "Local");
+    process.env.XDG_CONFIG_HOME = join(tempDir, ".config");
 
-    const code = await main(["doctor", "--mcp"]);
+    try {
+      const logs: string[] = [];
+      const errors: string[] = [];
+      vi.spyOn(console, "log").mockImplementation((...parts: unknown[]) => {
+        logs.push(parts.map(String).join(" "));
+      });
+      vi.spyOn(console, "error").mockImplementation((...parts: unknown[]) => {
+        errors.push(parts.map(String).join(" "));
+      });
+      const exitSpy = vi.spyOn(process, "exit").mockImplementation((() => {
+        throw new Error("unexpected process.exit");
+      }) as never);
 
-    expect(code).toBe(0);
-    expect(exitSpy).not.toHaveBeenCalled();
-    expect(process.exitCode).toBe(originalExitCode);
-    expect(errors).toEqual([]);
-    expect(logs.join("\n")).toContain("Running diagnostics...\n");
-    expect(logs.join("\n")).toContain("Diagnostic complete.\n");
-    expect(logs.join("\n")).toContain("MCP Client Configs");
+      const code = await main(["doctor", "--mcp"]);
+
+      expect(code).toBe(0);
+      expect(exitSpy).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(originalExitCode);
+      expect(errors).toEqual([]);
+      expect(logs.join("\n")).toContain("Running diagnostics...\n");
+      expect(logs.join("\n")).toContain("Diagnostic complete.\n");
+      expect(logs.join("\n")).toContain("MCP Client Configs");
+    } finally {
+      for (const [key, value] of Object.entries(savedEnv)) {
+        if (value === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = value;
+        }
+      }
+    }
   });
 
   it("sets process.exitCode = 1 on doctor --mcp when a diagnostic check fails", async () => {

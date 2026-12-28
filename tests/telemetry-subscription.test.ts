@@ -11,7 +11,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { main as cliMain } from "../src/cli.js";
 import {
   getSubscriptionWindowReport,
   getTelemetryPath,
@@ -503,5 +504,140 @@ describe("Subscription Usage Engine — T2 collector & batch windows", () => {
     expect(b.outputTokens).toBe(90);
     expect(JSON.stringify(store)).not.toContain("AAAAAAAAAAAA");
     expect(JSON.stringify(store)).not.toContain("BBBBBBBBBBBB");
+  });
+
+  it("deduplicates requestId across multiple session files without mutating cursor cache", () => {
+    const base = tmpDir("lognexus-cross-file-dedup-");
+    const repo = join(base, "repo");
+    const claudeDir = join(base, "claude");
+    const codexDir = join(base, "codex");
+    const projDir = join(claudeDir, encodeClaudeProjectDirName(repo));
+    mkdirSync(projDir, { recursive: true });
+    mkdirSync(codexDir, { recursive: true });
+
+    const f1 = join(projDir, "session-a.jsonl");
+    const f2 = join(projDir, "session-b.jsonl");
+    writeFileSync(
+      f1,
+      `${mkC(repo, "req_shared_1", "claude-sonnet-4-6", [200, 1000, 4000, 120], "2026-12-28T10:00:01Z")}\n`,
+    );
+    writeFileSync(
+      f2,
+      `${mkC(repo, "req_shared_1", "claude-sonnet-4-6", [200, 1000, 5000, 340], "2026-12-28T10:00:05Z")}\n`,
+    );
+
+    const cursorStore = createEmptyUsageCursorStore();
+    const first = scanAllSessionSources({
+      claudeProjectsDir: claudeDir,
+      codexSessionsDir: codexDir,
+      cursorStore,
+    });
+    expect(first.events).toHaveLength(1);
+    const merged = first.events[0];
+    expect(merged?.requestId).toBe("req_shared_1");
+    expect(merged?.cacheReadTokens).toBe(5000);
+    expect(merged?.outputTokens).toBe(340);
+    expect(merged?.effectiveQuotaUnits).toBe(
+      computeEffectiveQuotaUnits({
+        uncachedInputTokens: 200,
+        cacheWriteTokens: 1000,
+        cacheReadTokens: 5000,
+        outputTokens: 340,
+      }),
+    );
+
+    // Cursor-cached entry.events for session-a.jsonl must remain untouched (not mutated in place).
+    const cachedA = Object.entries(cursorStore.files).find(([k]) =>
+      k.endsWith("session-a.jsonl"),
+    )?.[1];
+    expect(cachedA?.events[0]?.outputTokens).toBe(120);
+    expect(cachedA?.events[0]?.cacheReadTokens).toBe(4000);
+
+    // Re-scanning from cursor cache hits must preserve cross-file deduplication with 0 bytes read.
+    const second = scanAllSessionSources({
+      claudeProjectsDir: claudeDir,
+      codexSessionsDir: codexDir,
+      cursorStore,
+    });
+    expect(second.bytesRead).toBe(0);
+    expect(second.events).toHaveLength(1);
+    expect(second.events[0]?.outputTokens).toBe(340);
+    expect(second.events[0]?.cacheReadTokens).toBe(5000);
+  });
+
+  it("supports CLI telemetry windows --json and telemetry sync --sessions", async () => {
+    const base = tmpDir("lognexus-cli-windows-sync-");
+    const repo = join(base, "repo");
+    initRepo(repo);
+    const fakeHome = join(base, "home");
+    const claudeDir = join(fakeHome, ".claude", "projects", encodeClaudeProjectDirName(repo));
+    mkdirSync(claudeDir, { recursive: true });
+    writeFileSync(
+      join(claudeDir, "s1.jsonl"),
+      `${mkC(repo, "req_cli_1", "claude-sonnet-4-6", [150, 0, 1000, 80], new Date().toISOString())}\n`,
+    );
+
+    const savedCwd = process.cwd();
+    const savedHome = process.env.HOME;
+    const savedUserProfile = process.env.USERPROFILE;
+    const savedCodexHome = process.env.CODEX_HOME;
+    process.env.HOME = fakeHome;
+    process.env.USERPROFILE = fakeHome;
+    process.env.CODEX_HOME = join(fakeHome, ".codex");
+    process.chdir(repo);
+
+    const logs: string[] = [];
+    const errors: string[] = [];
+    const logSpy = vi.spyOn(console, "log").mockImplementation((...parts: unknown[]) => {
+      logs.push(parts.map(String).join(" "));
+    });
+    const errSpy = vi.spyOn(console, "error").mockImplementation((...parts: unknown[]) => {
+      errors.push(parts.map(String).join(" "));
+    });
+    const exitSpy = vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
+      throw new Error(`EXIT:${code ?? 0}`);
+    }) as never);
+
+    try {
+      const winCode = await cliMain([
+        "telemetry",
+        "windows",
+        "--dir",
+        repo,
+        "--readonly",
+        "--json",
+      ]);
+      expect(winCode).toBe(0);
+      expect(errors).toEqual([]);
+      const parsed = SubscriptionWindowsBatchReportSchema.parse(JSON.parse(logs.join("\n")));
+      expect(parsed.repos).toHaveLength(1);
+      expect(parsed.repos[0]?.subscription.repoUsage.measuredTurns).toBe(1);
+      expect(parsed.repos[0]?.subscription.repoUsage.outputTokens).toBe(80);
+      expect(existsSync(join(repo, ".git", "lognexus", "usage-cursors.json"))).toBe(false);
+
+      logs.length = 0;
+      const syncCode = await cliMain(["telemetry", "sync", "--sessions"]);
+      expect(syncCode).toBe(0);
+      expect(errors).toEqual([]);
+      const syncOutput = logs.join("\n");
+      expect(syncOutput).toContain("[OK] Telemetry synced from Git Notes.");
+      expect(syncOutput).toContain("Measured Turns:          1");
+      expect(existsSync(join(repo, ".git", "lognexus", "usage-cursors.json"))).toBe(true);
+
+      await expect(cliMain(["telemetry", "windows", "--bogus"])).rejects.toThrow("EXIT:1");
+      await expect(cliMain(["telemetry", "sync", "--bogus"])).rejects.toThrow("EXIT:1");
+      expect(exitSpy).toHaveBeenCalled();
+    } finally {
+      logSpy.mockRestore();
+      errSpy.mockRestore();
+      exitSpy.mockRestore();
+      process.chdir(savedCwd);
+      if (savedHome === undefined) delete process.env.HOME;
+      else process.env.HOME = savedHome;
+      if (savedUserProfile === undefined) delete process.env.USERPROFILE;
+      else process.env.USERPROFILE = savedUserProfile;
+      if (savedCodexHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = savedCodexHome;
+    }
   });
 });

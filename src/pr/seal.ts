@@ -45,7 +45,11 @@ import {
   scopeKeyToBranch,
 } from "../state/split-scope.js";
 import type { ScopeStateV2 } from "../state/upstream-adapter.js";
-import { syncTelemetryFromGitNotes } from "../telemetry/collector.js";
+import {
+  isTelemetryActive,
+  syncSessionUsage,
+  syncTelemetryFromGitNotes,
+} from "../telemetry/collector.js";
 import { formatSealDryRunHud } from "../ui/banner.js";
 import { isAgentOrNonInteractive, readJsonResilient, SplitScopeError } from "../utils/ntfs-io.js";
 import { getCliVersion } from "../version.js";
@@ -1409,6 +1413,9 @@ export async function executeSafeSeal(
     archivedScopes = gcRes.archived;
     try {
       syncTelemetryFromGitNotes(ws.worktreeRoot);
+      if (isTelemetryActive(ws.worktreeRoot)) {
+        syncSessionUsage(ws.worktreeRoot);
+      }
     } catch {
       // Silent best-effort telemetry refresh must never fail a completed seal.
     }

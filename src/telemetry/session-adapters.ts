@@ -781,6 +781,7 @@ export function scanAllSessionSources(options: SessionScanOptions = {}): Session
   const codexDir = options.codexSessionsDir ?? getDefaultCodexSessionsDir();
   const cursorStore = options.cursorStore ?? createEmptyUsageCursorStore();
   const events: SessionUsageEvent[] = [];
+  const seenRequestIdx = new Map<string, number>();
   let filesScanned = 0;
   let bytesRead = 0;
   let cursorsModified = false;
@@ -789,7 +790,29 @@ export function scanAllSessionSources(options: SessionScanOptions = {}): Session
     filesScanned += 1;
     bytesRead += res.bytesRead;
     if (res.modified) cursorsModified = true;
-    events.push(...res.events);
+    for (const ev of res.events) {
+      if (ev.requestId) {
+        const existingIdx = seenRequestIdx.get(ev.requestId);
+        if (existingIdx !== undefined && events[existingIdx]) {
+          const target = events[existingIdx];
+          target.uncachedInputTokens = Math.max(target.uncachedInputTokens, ev.uncachedInputTokens);
+          target.cacheWriteTokens = Math.max(target.cacheWriteTokens, ev.cacheWriteTokens);
+          target.cacheReadTokens = Math.max(target.cacheReadTokens, ev.cacheReadTokens);
+          target.outputTokens = Math.max(target.outputTokens, ev.outputTokens);
+          target.reasoningTokens = Math.max(target.reasoningTokens, ev.reasoningTokens);
+          target.effectiveQuotaUnits = computeEffectiveQuotaUnits(target);
+          target.timestampMs = Math.max(target.timestampMs, ev.timestampMs);
+          if (!target.cwd && ev.cwd) target.cwd = ev.cwd;
+          if (!target.encodedProjectDir && ev.encodedProjectDir) {
+            target.encodedProjectDir = ev.encodedProjectDir;
+          }
+          if (!target.gitBranch && ev.gitBranch) target.gitBranch = ev.gitBranch;
+          continue;
+        }
+        seenRequestIdx.set(ev.requestId, events.length);
+      }
+      events.push({ ...ev });
+    }
   };
   for (const fp of walkJsonlFiles(claudeDir, 1)) {
     const parent = dirname(fp);
