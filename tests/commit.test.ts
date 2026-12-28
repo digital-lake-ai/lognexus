@@ -1268,6 +1268,35 @@ describe("Scoped Commit Engine (executeScopedCommit)", () => {
     }
   });
 
+  it("accepts security(#<id>/T<n>) commit subjects in executeScopedCommit", async () => {
+    await initializeScopeState({
+      cwd: alphaDir,
+      branch: "issue/42-alpha",
+      baseRefOrSha: "main",
+    });
+    setOrQueueScopeTask({
+      cwd: alphaDir,
+      taskId: "T1",
+      title: "Harden policy check",
+      allowedFiles: ["hardened.ts"],
+      forbiddenFiles: [],
+      decisionBudget: "none",
+    });
+
+    writeFileSync(join(alphaDir, "hardened.ts"), "export const safe = true;\n", "utf8");
+
+    const res = await executeScopedCommit({
+      cwd: alphaDir,
+      message: "security(#42/T1): harden policy check",
+      author: "google/gemini-4-hydrogen-high (antigravity)",
+      stageAllowed: true,
+      finishTask: true,
+    });
+
+    expect(res.commitSha).toHaveLength(40);
+    expect(res.stagedFiles).toEqual(["hardened.ts"]);
+  });
+
   it("extracts commit trailers in O(N) time under 20k-newline and 20k-space adversarial inputs (< 20 ms)", () => {
     const adversarialBody = `${"\n   ".repeat(20_000)}\n  authored-by: google/gemini-4-hydrogen-high (antigravity)\n  Planned-by: google/gemini-4-carbon-high (antigravity)\n`;
     const noMatchBody = `${"\n".repeat(20_000)}${" ".repeat(20_000)}not-a-trailer: value`;

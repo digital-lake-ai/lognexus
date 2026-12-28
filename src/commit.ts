@@ -659,7 +659,7 @@ export interface ScopedCommitResult {
 }
 
 const COMMIT_SUBJECT_REGEX =
-  /^(feat|fix|docs|refactor|test|chore|style|perf|ci|build)\((?:#(\d+)|([A-Z][A-Z0-9]*-\d+))\/(T\d+(?:-[A-Za-z0-9]+)?)\):\s+\S+/;
+  /^(feat|fix|docs|refactor|test|chore|style|perf|ci|build|security)\((?:#(\d+)|([A-Z][A-Z0-9]*-\d+))\/(T\d+(?:-[A-Za-z0-9]+)?)\):\s+\S+/;
 const AUTHOR_HEAD_REGEX = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_. -]+$/;
 
 function hasValidAuthorFormat(raw: string): boolean {

@@ -151,6 +151,21 @@ describe("parseRoutingConfigContent", () => {
     expect(invalid.warnings[0]).toContain("Invalid orchestration value");
   });
 
+  it("parses valid billing_mode values, defaults to subscription, and warns on invalid values", () => {
+    expect(parseRoutingConfigContent("routing: confirm\n").billingMode).toBe("subscription");
+
+    for (const mode of ["subscription", "api", "hybrid"] as const) {
+      const parsed = parseRoutingConfigContent(`billing_mode: ${mode.toUpperCase()}\n`);
+      expect(parsed.billingMode).toBe(mode);
+      expect(parsed.warnings).toEqual([]);
+    }
+
+    const invalid = parseRoutingConfigContent("billing_mode: prepaid\n");
+    expect(invalid.billingMode).toBe("subscription");
+    expect(invalid.warnings).toHaveLength(1);
+    expect(invalid.warnings[0]).toContain("Invalid billing_mode value");
+  });
+
   it("warns without throwing on unknown keys and invalid values", () => {
     const content = [
       "routing: bogus",
@@ -210,6 +225,7 @@ describe("resolveRoutingProfile", () => {
     const profile = resolveRoutingProfile(tempDir);
     expect(profile.hasRoutingFile).toBe(false);
     expect(profile.routingMode).toBe("confirm");
+    expect(profile.billingMode).toBe("subscription");
     expect(profile.orchestrationMode).toBe("auto");
     expect(profile.configuredReviewGate).toBe("auto");
     expect(profile.effectiveReviewGate).toBe("intra-fleet");
@@ -236,12 +252,13 @@ describe("resolveRoutingProfile", () => {
     mkdirSync(join(tempDir, ".lognexus"));
     writeFileSync(
       join(tempDir, ".lognexus", "routing.md"),
-      "routing: warn\norchestration: swarm\nreview_gate: advisory\nimplementer: claude/sonnet\nreviewer: claude/opus\n",
+      "routing: warn\nbilling_mode: hybrid\norchestration: swarm\nreview_gate: advisory\nimplementer: claude/sonnet\nreviewer: claude/opus\n",
     );
 
     const profile = resolveRoutingProfile(tempDir);
     expect(profile.hasRoutingFile).toBe(true);
     expect(profile.routingMode).toBe("warn");
+    expect(profile.billingMode).toBe("hybrid");
     expect(profile.orchestrationMode).toBe("swarm");
     expect(profile.effectiveReviewGate).toBe("advisory");
     expect(profile.implementer).toBe("claude/sonnet");
