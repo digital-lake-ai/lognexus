@@ -52,13 +52,28 @@ function assertSafeEmptyHooksDir(dirPath: string): void {
   }
 }
 
+function resolveUsableXdgRuntimeDir(rawDir: string | undefined): string | null {
+  const dir = rawDir?.trim();
+  if (!dir) return null;
+  try {
+    const st = fs.lstatSync(dir);
+    if (st.isSymbolicLink() || !st.isDirectory()) return null;
+    const expectedUid = process.getuid?.() ?? st.uid;
+    if (st.uid !== expectedUid) return null;
+    fs.accessSync(dir, fs.constants.W_OK | fs.constants.X_OK);
+    return dir;
+  } catch {
+    return null;
+  }
+}
+
 /** Returns a verified empty user-owned directory for `core.hooksPath` (never `NUL` or `/dev/null`). */
 export function getSafeNullHooksPath(): string {
   const emptyHooksDir =
     process.platform === "win32"
       ? path.join(process.env.LOCALAPPDATA || os.tmpdir(), "lognexus", "empty-hooks")
       : path.join(
-          process.env.XDG_RUNTIME_DIR || os.tmpdir(),
+          resolveUsableXdgRuntimeDir(process.env.XDG_RUNTIME_DIR) ?? os.tmpdir(),
           `lognexus-empty-hooks-${process.getuid?.() ?? "user"}`,
         );
 
