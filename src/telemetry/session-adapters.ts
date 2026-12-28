@@ -246,7 +246,10 @@ export function normalizeAttributionPath(rawPath: string): string {
   } catch {
     // Keep trimmed path.
   }
-  p = p.replace(/\\/g, "/").replace(/\/+$/, "") || "/";
+  p = p.replace(/\\/g, "/");
+  let end = p.length;
+  while (end > 0 && p.charCodeAt(end - 1) === 47) end -= 1;
+  p = end === 0 ? "/" : p.slice(0, end);
   return process.platform === "win32" ? p.toLowerCase() : p;
 }
 

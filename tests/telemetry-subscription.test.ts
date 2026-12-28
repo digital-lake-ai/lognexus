@@ -41,6 +41,7 @@ import {
   eventMatchesAttribution,
   getUsageCursorsPath,
   loadUsageCursors,
+  normalizeAttributionPath,
   saveUsageCursors,
   scanAllSessionSources,
   scanClaudeSessionFile,
@@ -452,5 +453,18 @@ describe("Subscription Usage Engine — T2 collector & batch windows", () => {
     expect(
       machine.machineWindows.find((w) => w.provider === "openai")?.rolling5h.measuredTurns,
     ).toBe(2);
+  });
+
+  it("normalizeAttributionPath trims long slash runs in linear O(N) time (< 50ms)", () => {
+    const start = performance.now();
+    const withTail = normalizeAttributionPath(`x${"/".repeat(50_000)}y`);
+    const trailingOnly = normalizeAttributionPath(`x${"/".repeat(50_000)}`);
+    const elapsedMs = performance.now() - start;
+
+    expect(elapsedMs).toBeLessThan(50);
+    expect(withTail.endsWith("/x/y")).toBe(true);
+    expect(trailingOnly.endsWith("/x")).toBe(true);
+    expect(trailingOnly.endsWith("/")).toBe(false);
+    expect(normalizeAttributionPath("/".repeat(50_000))).toBe("/");
   });
 });

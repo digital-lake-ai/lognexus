@@ -1467,7 +1467,31 @@ export function buildAnonymousDiagnosticPayload(
 
 export const buildAnonymousCommunityPayload = buildAnonymousDiagnosticPayload;
 
-const BILLING_MODE_LINE_PATTERN = /^\s*(?:-\s*)?billing_mode\s*:\s*["']?([a-zA-Z_-]+)["']?/i;
+function parseBillingModeLine(rawLine: string): BillingMode | null {
+  let line = rawLine.trim();
+  if (!line || line.startsWith("#")) return null;
+  if (line.startsWith("-")) {
+    line = line.slice(1).trim();
+  }
+  const colonIdx = line.indexOf(":");
+  if (colonIdx === -1) return null;
+  if (line.slice(0, colonIdx).trim().toLowerCase() !== "billing_mode") return null;
+
+  let value = line.slice(colonIdx + 1).trim();
+  const commentIdx = value.indexOf("#");
+  if (commentIdx !== -1) {
+    value = value.slice(0, commentIdx).trim();
+  }
+  if (
+    value.length >= 2 &&
+    ((value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'")))
+  ) {
+    value = value.slice(1, -1).trim();
+  }
+  const parsed = BillingModeSchema.safeParse(value.toLowerCase());
+  return parsed.success ? parsed.data : null;
+}
 
 /**
  * Reads `billing_mode:` directly from `.lognexus/routing.md` without external dependencies.
@@ -1481,14 +1505,9 @@ export function resolveBillingMode(targetDir: string = process.cwd()): BillingMo
     const stat = lstatSync(routingPath);
     if (stat.isSymbolicLink() || !stat.isFile()) return "subscription";
     const content = readFileSync(routingPath, "utf8");
-    const lines = content.split(/\r?\n/);
-    for (const rawLine of lines) {
-      const trimmed = rawLine.trim();
-      if (trimmed.startsWith("#")) continue;
-      const match = trimmed.match(BILLING_MODE_LINE_PATTERN);
-      if (!match?.[1]) continue;
-      const parsed = BillingModeSchema.safeParse(match[1].toLowerCase());
-      if (parsed.success) return parsed.data;
+    for (const rawLine of content.split(/\r?\n/)) {
+      const mode = parseBillingModeLine(rawLine);
+      if (mode !== null) return mode;
     }
   } catch {
     // Fall back to default billing mode on unreadable routing file.
