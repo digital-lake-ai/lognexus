@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { main as cliMain } from "../src/cli.js";
+import * as gitSafe from "../src/git/git-safe.js";
 import {
   getSubscriptionWindowReport,
   getTelemetryPath,
@@ -147,10 +148,11 @@ describe("Subscription Usage Engine — T1", () => {
       schemaVersion: "3.0.0",
       generatedAt: "2026-12-28T12:00:00Z",
       elapsedMs: 5,
-      repos: [{ repoPath: "/sample/repo", subscription: blk }],
+      repos: { "/sample/repo": blk },
     });
     expect(batch.schemaVersion).toBe("3.0.0");
     expect(batch.machineWindows).toEqual([]);
+    expect(batch.repos["/sample/repo"]?.repoUsage.effectiveQuotaUnits).toBe(2700);
     const legacy = TelemetryStoreSchema.parse({
       anonymousProjectId: "p1",
       consent: { accepted: true, policyVersion: "2.0.0", acceptedAt: null, declinedAt: null },
@@ -434,11 +436,14 @@ describe("Subscription Usage Engine — T2 collector & batch windows", () => {
     const parsed = SubscriptionWindowsBatchReportSchema.parse(rep);
     expect(parsed.schemaVersion).toBe("3.0.0");
     expect(parsed.machineWindows).toEqual([]);
-    expect(parsed.repos).toHaveLength(2);
-    expect(parsed.repos.find((r) => r.repoPath.endsWith("/alpha"))?.billingMode).toBe(
-      "subscription",
-    );
-    expect(parsed.repos.find((r) => r.repoPath.endsWith("/beta"))?.billingMode).toBe("api");
+    const repoKeys = Object.keys(parsed.repos);
+    expect(repoKeys).toHaveLength(2);
+    const alphaKey = repoKeys.find((k) => k.endsWith("/alpha"));
+    const betaKey = repoKeys.find((k) => k.endsWith("/beta"));
+    expect(alphaKey).toBeDefined();
+    expect(betaKey).toBeDefined();
+    expect(parsed.repos[alphaKey ?? ""]?.billingMode).toBe("subscription");
+    expect(parsed.repos[betaKey ?? ""]?.billingMode).toBe("api");
     expect(existsSync(join(alpha, ".git", "lognexus", "usage-cursors.json"))).toBe(false);
     expect(existsSync(join(beta, ".git", "lognexus", "usage-cursors.json"))).toBe(false);
 
@@ -610,9 +615,10 @@ describe("Subscription Usage Engine — T2 collector & batch windows", () => {
       expect(winCode).toBe(0);
       expect(errors).toEqual([]);
       const parsed = SubscriptionWindowsBatchReportSchema.parse(JSON.parse(logs.join("\n")));
-      expect(parsed.repos).toHaveLength(1);
-      expect(parsed.repos[0]?.subscription.repoUsage.measuredTurns).toBe(1);
-      expect(parsed.repos[0]?.subscription.repoUsage.outputTokens).toBe(80);
+      const parsedEntries = Object.entries(parsed.repos);
+      expect(parsedEntries).toHaveLength(1);
+      expect(parsedEntries[0]?.[1].repoUsage.measuredTurns).toBe(1);
+      expect(parsedEntries[0]?.[1].repoUsage.outputTokens).toBe(80);
       expect(existsSync(join(repo, ".git", "lognexus", "usage-cursors.json"))).toBe(false);
 
       logs.length = 0;
@@ -638,6 +644,35 @@ describe("Subscription Usage Engine — T2 collector & batch windows", () => {
       else process.env.USERPROFILE = savedUserProfile;
       if (savedCodexHome === undefined) delete process.env.CODEX_HOME;
       else process.env.CODEX_HOME = savedCodexHome;
+    }
+  });
+
+  it("resolves linked worktree .git file with gitdir + commondir without git subprocesses", () => {
+    const base = tmpDir("lognexus-fast-gitdir-");
+    const mainRepo = join(base, "main-repo");
+    const mainGitDir = join(mainRepo, ".git");
+    const wtMetaDir = join(mainGitDir, "worktrees", "wt-1");
+    const linkedWt = join(base, "linked-wt");
+
+    mkdirSync(wtMetaDir, { recursive: true });
+    mkdirSync(linkedWt, { recursive: true });
+    writeFileSync(join(linkedWt, ".git"), `gitdir: ../main-repo/.git/worktrees/wt-1\n`, "utf8");
+    writeFileSync(join(wtMetaDir, "commondir"), "../..\n", "utf8");
+    writeFileSync(join(wtMetaDir, "gitdir"), `${join(linkedWt, ".git")}\n`, "utf8");
+
+    const wsSpy = vi.spyOn(gitSafe, "resolveGitWorkspace");
+    try {
+      const mainAttr = collectRepoAttributionPaths(mainRepo);
+      const wtAttr = collectRepoAttributionPaths(linkedWt);
+      expect(wsSpy).not.toHaveBeenCalled();
+      expect(mainAttr.gitCommonDir).toBe(mainGitDir);
+      expect(mainAttr.mainRepoRoot).toBe(normalizeAttributionPath(mainRepo));
+      expect(wtAttr.gitCommonDir).toBe(mainGitDir);
+      expect(wtAttr.mainRepoRoot).toBe(normalizeAttributionPath(mainRepo));
+      expect(wtAttr.normalizedPaths).toContain(normalizeAttributionPath(mainRepo));
+      expect(wtAttr.normalizedPaths).toContain(normalizeAttributionPath(linkedWt));
+    } finally {
+      wsSpy.mockRestore();
     }
   });
 });

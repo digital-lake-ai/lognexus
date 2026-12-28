@@ -283,22 +283,77 @@ function collectLastWorktreePaths(value: unknown, target: Set<string>, depth = 0
   }
 }
 
+function resolveGitDirsWithoutSubprocess(
+  resolvedTarget: string,
+): { gitCommonDir: string; mainRepoRoot: string } | null {
+  const dotGit = join(resolvedTarget, ".git");
+  let st: Stats;
+  try {
+    st = lstatSync(dotGit);
+  } catch {
+    return null;
+  }
+
+  if (st.isDirectory()) {
+    return { gitCommonDir: dotGit, mainRepoRoot: resolvedTarget };
+  }
+
+  if (st.isFile()) {
+    try {
+      const content = readFileSync(dotGit, "utf8").trim();
+      const firstLine = content.split(/\r?\n/, 1)[0]?.trim() ?? "";
+      if (!firstLine.startsWith("gitdir:")) return null;
+      const rawGitDir = firstLine.slice("gitdir:".length).trim();
+      if (!rawGitDir) return null;
+      const gitDir = resolve(resolvedTarget, rawGitDir);
+      let gitCommonDir = gitDir;
+      const commonDirFile = join(gitDir, "commondir");
+      try {
+        if (statRegularFile(commonDirFile)) {
+          const rawCommon = readFileSync(commonDirFile, "utf8").trim();
+          if (rawCommon) {
+            gitCommonDir = resolve(gitDir, rawCommon);
+          }
+        }
+      } catch {
+        // Fall back to gitDir when optional commondir is unreadable.
+      }
+      const mainRepoRoot =
+        basename(gitCommonDir) === ".git" ? dirname(gitCommonDir) : resolvedTarget;
+      return { gitCommonDir, mainRepoRoot };
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
+}
+
 /** Collects main repo, `<gitCommonDir>/worktrees/∗/gitdir`, and `lastWorktreePath` entries. */
 export function collectRepoAttributionPaths(
   targetDir: string = process.cwd(),
   options: { includeWorktrees?: boolean } = {},
 ): RepoAttributionInfo {
   const candidates = new Set<string>();
-  let mainRepoRoot = resolve(targetDir);
+  const resolvedTarget = resolve(targetDir);
+  let mainRepoRoot = resolvedTarget;
   let gitCommonDir: string | null = null;
-  try {
-    const ws = resolveGitWorkspace(targetDir);
-    gitCommonDir = ws.gitCommonDir;
-    mainRepoRoot = basename(gitCommonDir) === ".git" ? dirname(gitCommonDir) : ws.worktreeRoot;
+  const fastGit = resolveGitDirsWithoutSubprocess(resolvedTarget);
+  if (fastGit) {
+    gitCommonDir = fastGit.gitCommonDir;
+    mainRepoRoot = fastGit.mainRepoRoot;
     addPathCandidate(candidates, mainRepoRoot);
-    addPathCandidate(candidates, ws.worktreeRoot);
-  } catch {
-    addPathCandidate(candidates, targetDir);
+    addPathCandidate(candidates, resolvedTarget);
+  } else {
+    try {
+      const ws = resolveGitWorkspace(targetDir);
+      gitCommonDir = ws.gitCommonDir;
+      mainRepoRoot = basename(gitCommonDir) === ".git" ? dirname(gitCommonDir) : ws.worktreeRoot;
+      addPathCandidate(candidates, mainRepoRoot);
+      addPathCandidate(candidates, ws.worktreeRoot);
+    } catch {
+      addPathCandidate(candidates, targetDir);
+    }
   }
 
   if (options.includeWorktrees !== false && gitCommonDir) {

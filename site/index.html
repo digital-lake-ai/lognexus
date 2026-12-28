@@ -580,7 +580,7 @@
             <h3>Routing, Policy &amp; Cold-Boot Hardening</h3>
             <ul>
               <li><strong>Billing &amp; Governance Controls:</strong> Adds <code>billing_mode: subscription | api | hybrid</code> in <code>.lognexus/routing.md</code>, <code>security(#id/Tn):</code> commit validation, OpenAI Sol/Terra short stems, and non-blocking advisory <code>recommendedVersion</code> notices in <code>doctor</code>/<code>status</code>.</li>
-              <li><strong>Security &amp; Portability:</strong> Hardens cold-boot / WSL null-hooks resolution with automatic <code>tmpdir</code> fallback, validates signed review <code>devTelemetry</code>, and keeps <code>seal</code> / <code>sshsig</code> 100% opt-in.</li>
+              <li><strong>Security &amp; Portability:</strong> Hardens cold-boot / WSL null-hooks resolution with automatic <code>tmpdir</code> fallback, isolates local review diagnostics out of signed Git Notes, and keeps <code>seal</code> / <code>sshsig</code> 100% opt-in.</li>
               <li><strong>Tooling &amp; Integrity:</strong> Upgrades to TypeScript <code>7.1.2</code> and Biome <code>2.6.12</code> with zero modifications to <code>src/mcp/tools.ts</code> and <code>minCriticalVersion: "0.0.0"</code>.</li>
             </ul>
           </div>

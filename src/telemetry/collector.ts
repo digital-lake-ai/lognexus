@@ -32,7 +32,6 @@ import {
   type DiffCategory,
   type ExtensionStat,
   type ModelStat,
-  type SubscriptionRepoWindowReport,
   type SubscriptionTelemetryBlock,
   SubscriptionTelemetryBlockSchema,
   type SubscriptionWindowsBatchReport,
@@ -1732,16 +1731,12 @@ export function getSubscriptionWindowReport(
     }
   }
 
-  const repos: SubscriptionRepoWindowReport[] = [];
+  const repos: Record<string, SubscriptionTelemetryBlock> = {};
   for (const attr of attributions) {
     const repoEvents = eventsByRepo.get(attr.mainRepoRoot) ?? [];
     const billingMode = resolveBillingMode(attr.mainRepoRoot);
     const subscription = buildSubscriptionTelemetryBlock(repoEvents, billingMode, nowMs);
-    repos.push({
-      repoPath: attr.mainRepoRoot,
-      billingMode,
-      subscription,
-    });
+    repos[attr.mainRepoRoot] = subscription;
   }
 
   const machineWindows =

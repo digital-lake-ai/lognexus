@@ -1686,16 +1686,17 @@ async function handleTelemetry(args: string[]) {
         console.log(
           `Subscription Quota Windows (schema v${report.schemaVersion}, ${report.elapsedMs}ms):\n`,
         );
-        if (report.repos.length === 0) {
+        const repoEntries = Object.entries(report.repos);
+        if (repoEntries.length === 0) {
           console.log("  No repositories matched.\n");
         } else {
-          for (const repo of report.repos) {
-            const u = repo.subscription.repoUsage;
-            console.log(`  Repo: ${repo.repoPath} [${repo.billingMode}]`);
+          for (const [repoPath, subscription] of repoEntries) {
+            const u = subscription.repoUsage;
+            console.log(`  Repo: ${repoPath} [${subscription.billingMode}]`);
             console.log(
-              `    Turns: ${u.measuredTurns} | EQTU: ${u.effectiveQuotaUnits} | Cache Hit: ${u.cacheHitRatioPct}% | Tier-1 Preserved: ${repo.subscription.tier1QuotaPreservedPct}%`,
+              `    Turns: ${u.measuredTurns} | EQTU: ${u.effectiveQuotaUnits} | Cache Hit: ${u.cacheHitRatioPct}% | Tier-1 Preserved: ${subscription.tier1QuotaPreservedPct}%`,
             );
-            for (const win of repo.subscription.providerWindowsRepo) {
+            for (const win of subscription.providerWindowsRepo) {
               console.log(
                 `    Provider ${win.provider}: 5h=${win.rolling5h.effectiveQuotaUnits} EQTU (${win.rolling5h.measuredTurns} turns) | 7d=${win.rolling7d.effectiveQuotaUnits} EQTU (${win.rolling7d.measuredTurns} turns)`,
               );
