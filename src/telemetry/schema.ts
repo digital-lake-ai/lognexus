@@ -91,7 +91,7 @@ export const SubscriptionWindowsBatchReportSchema = z.object({
   generatedAt: z.string(),
   elapsedMs: z.number().nonnegative(),
   machineWindows: z.array(ProviderWindowUsageSchema).default([]),
-  repos: z.array(SubscriptionRepoWindowReportSchema).default([]),
+  repos: z.record(z.string(), SubscriptionTelemetryBlockSchema).default({}),
 });
 export type SubscriptionWindowsBatchReport = z.infer<typeof SubscriptionWindowsBatchReportSchema>;
 

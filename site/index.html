@@ -31,7 +31,7 @@
         "description": "Git-native memory, state machine, and Model Context Protocol (MCP) server for multi-model AI coding agents.",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "Linux, macOS, Windows",
-        "softwareVersion": "1.8.3",
+        "softwareVersion": "1.9.0",
         "license": "https://opensource.org/licenses/MIT",
         "url": "https://digital-lake-ai.github.io/lognexus/",
         "codeRepository": "https://github.com/digital-lake-ai/lognexus",
@@ -55,7 +55,7 @@
         "description": "Lightweight Python distribution of LogNexus Model Context Protocol (MCP) server for Claude Desktop, Cursor, Antigravity, and AI coding agents.",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "Linux, macOS, Windows",
-        "softwareVersion": "1.8.3",
+        "softwareVersion": "1.9.0",
         "license": "https://opensource.org/licenses/MIT",
         "url": "https://digital-lake-ai.github.io/lognexus/",
         "codeRepository": "https://github.com/digital-lake-ai/lognexus",
@@ -342,8 +342,8 @@
       <h1>LogNexus</h1>
       <p class="subtitle">Git-Native Agent Memory &amp; Model Context Protocol (MCP) Server</p>
       <div class="badge-bar">
-        <a class="badge primary" href="https://www.npmjs.com/package/@digital-lake/lognexus">npm: @digital-lake/lognexus (v1.8.3)</a>
-        <a class="badge primary" href="https://pypi.org/project/lognexus-mcp/">PyPI: lognexus-mcp (v1.8.3)</a>
+        <a class="badge primary" href="https://www.npmjs.com/package/@digital-lake/lognexus">npm: @digital-lake/lognexus (v1.9.0)</a>
+        <a class="badge primary" href="https://pypi.org/project/lognexus-mcp/">PyPI: lognexus-mcp (v1.9.0)</a>
         <a class="badge" href="https://glama.ai/mcp/servers/digital-lake-ai/lognexus">Glama Server Hub (Grade A)</a>
         <a class="badge" href="https://github.com/digital-lake-ai/lognexus">GitHub Repository</a>
         <a class="badge" href="llms.txt">llms.txt (AI Index)</a>
@@ -558,6 +558,34 @@
             </ul>
           </div>
         </div>
+      </section>
+
+      <section id="latest-release">
+        <h2>Latest Stable Release — v1.9.0</h2>
+        <div class="badge-bar" style="justify-content: flex-start;">
+          <span class="badge primary">v1.9.0 · 2026-12-28</span>
+          <span class="badge">Zero Network Egress</span>
+          <span class="badge">TypeScript 7.1.2 &amp; Biome 2.6.12</span>
+        </div>
+        <div class="grid">
+          <div class="card">
+            <h3>Subscription Quota &amp; Cache-Bucket Telemetry</h3>
+            <ul>
+              <li><strong>Numeric-Only Session Engine:</strong> Streaming Claude Code and Codex CLI adapters measure 4 token/cache buckets plus pure Effective Quota Units (<code>EQTU</code>), with cross-file <code>requestId</code> deduplication and read-only incremental cursors.</li>
+              <li><strong>New CLI Commands:</strong> Inspect rolling 5h/7d windows via <code>lognexus telemetry windows [--repos-root] [--dir] [--machine] [--readonly] [--json]</code> and refresh notes/sessions via <code>lognexus telemetry sync --sessions</code>.</li>
+              <li><strong>Zero-PII Exports:</strong> Emits additive <code>snapshot-v3.json</code> alongside <code>snapshot-v2.json</code> while hard-stripping machine-wide windows and local <code>devTelemetry</code>; classifies <code>serialized-asset</code> extensions separately from source LOC.</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h3>Routing, Policy &amp; Cold-Boot Hardening</h3>
+            <ul>
+              <li><strong>Billing &amp; Governance Controls:</strong> Adds <code>billing_mode: subscription | api | hybrid</code> in <code>.lognexus/routing.md</code>, <code>security(#id/Tn):</code> commit validation, OpenAI Sol/Terra short stems, and non-blocking advisory <code>recommendedVersion</code> notices in <code>doctor</code>/<code>status</code>.</li>
+              <li><strong>Security &amp; Portability:</strong> Hardens cold-boot / WSL null-hooks resolution with automatic <code>tmpdir</code> fallback, isolates local review diagnostics out of signed Git Notes, and keeps <code>seal</code> / <code>sshsig</code> 100% opt-in.</li>
+              <li><strong>Tooling &amp; Integrity:</strong> Upgrades to TypeScript <code>7.1.2</code> and Biome <code>2.6.12</code> with zero modifications to <code>src/mcp/tools.ts</code> and <code>minCriticalVersion: "0.0.0"</code>.</li>
+            </ul>
+          </div>
+        </div>
+        <p>For the complete version history, see <a href="https://github.com/digital-lake-ai/lognexus/blob/main/CHANGELOG.md">CHANGELOG.md</a>.</p>
       </section>
 
       <section id="cohort-telemetry">

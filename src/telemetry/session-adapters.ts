@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   closeSync,
   type Dirent,
@@ -50,6 +51,7 @@ export interface SessionUsageEvent extends RawTokenCounts {
   cwd: string | null;
   encodedProjectDir?: string;
   gitBranch?: string;
+  matchedRepoHash?: string;
   requestId?: string;
   reasoningTokens: number;
   effectiveQuotaUnits: number;
@@ -70,6 +72,8 @@ export interface UsageCursorEntry {
   provider: string;
   cwd?: string;
   model?: string;
+  matchedRepoHash?: string;
+  repoMatched?: boolean;
   seenRequestIds: string[];
   codexPrevTotals?: CodexCumulativeTotals;
   events: SessionUsageEvent[];
@@ -94,6 +98,7 @@ export interface SessionScanOptions {
   codexSessionsDir?: string;
   readonly?: boolean;
   cursorStore?: UsageCursorStore;
+  attribution?: RepoAttributionInfo;
 }
 
 export interface SessionScanResult {
@@ -256,6 +261,21 @@ export function normalizeAttributionPath(rawPath: string): string {
 export const encodeClaudeProjectDirName = (rawPath: string): string =>
   normalizeAttributionPath(rawPath).replace(/[^a-zA-Z0-9-]/g, "-");
 
+export function hashAttributionToken(value: string): string {
+  return createHash("sha256").update(value).digest("hex").slice(0, 32);
+}
+
+export function buildCursorFileKey(keyPrefix: "claude" | "codex", filePath: string): string {
+  return `${keyPrefix}:${hashAttributionToken(normalizeAttributionPath(filePath))}`;
+}
+
+function isTelemetryEnvDisabled(): boolean {
+  const dnt = process.env.DO_NOT_TRACK?.trim().toLowerCase();
+  if (dnt === "1" || dnt === "true") return true;
+  const flag = process.env.LOGNEXUS_TELEMETRY_DISABLED?.trim().toLowerCase();
+  return flag === "1" || flag === "true";
+}
+
 function addPathCandidate(target: Set<string>, rawPath: string): void {
   const trimmed = rawPath.trim();
   if (!trimmed) return;
@@ -283,22 +303,77 @@ function collectLastWorktreePaths(value: unknown, target: Set<string>, depth = 0
   }
 }
 
+function resolveGitDirsWithoutSubprocess(
+  resolvedTarget: string,
+): { gitCommonDir: string; mainRepoRoot: string } | null {
+  const dotGit = join(resolvedTarget, ".git");
+  let st: Stats;
+  try {
+    st = lstatSync(dotGit);
+  } catch {
+    return null;
+  }
+
+  if (st.isDirectory()) {
+    return { gitCommonDir: dotGit, mainRepoRoot: resolvedTarget };
+  }
+
+  if (st.isFile()) {
+    try {
+      const content = readFileSync(dotGit, "utf8").trim();
+      const firstLine = content.split(/\r?\n/, 1)[0]?.trim() ?? "";
+      if (!firstLine.startsWith("gitdir:")) return null;
+      const rawGitDir = firstLine.slice("gitdir:".length).trim();
+      if (!rawGitDir) return null;
+      const gitDir = resolve(resolvedTarget, rawGitDir);
+      let gitCommonDir = gitDir;
+      const commonDirFile = join(gitDir, "commondir");
+      try {
+        if (statRegularFile(commonDirFile)) {
+          const rawCommon = readFileSync(commonDirFile, "utf8").trim();
+          if (rawCommon) {
+            gitCommonDir = resolve(gitDir, rawCommon);
+          }
+        }
+      } catch {
+        // Fall back to gitDir when optional commondir is unreadable.
+      }
+      const mainRepoRoot =
+        basename(gitCommonDir) === ".git" ? dirname(gitCommonDir) : resolvedTarget;
+      return { gitCommonDir, mainRepoRoot };
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
+}
+
 /** Collects main repo, `<gitCommonDir>/worktrees/∗/gitdir`, and `lastWorktreePath` entries. */
 export function collectRepoAttributionPaths(
   targetDir: string = process.cwd(),
   options: { includeWorktrees?: boolean } = {},
 ): RepoAttributionInfo {
   const candidates = new Set<string>();
-  let mainRepoRoot = resolve(targetDir);
+  const resolvedTarget = resolve(targetDir);
+  let mainRepoRoot = resolvedTarget;
   let gitCommonDir: string | null = null;
-  try {
-    const ws = resolveGitWorkspace(targetDir);
-    gitCommonDir = ws.gitCommonDir;
-    mainRepoRoot = basename(gitCommonDir) === ".git" ? dirname(gitCommonDir) : ws.worktreeRoot;
+  const fastGit = resolveGitDirsWithoutSubprocess(resolvedTarget);
+  if (fastGit) {
+    gitCommonDir = fastGit.gitCommonDir;
+    mainRepoRoot = fastGit.mainRepoRoot;
     addPathCandidate(candidates, mainRepoRoot);
-    addPathCandidate(candidates, ws.worktreeRoot);
-  } catch {
-    addPathCandidate(candidates, targetDir);
+    addPathCandidate(candidates, resolvedTarget);
+  } else {
+    try {
+      const ws = resolveGitWorkspace(targetDir);
+      gitCommonDir = ws.gitCommonDir;
+      mainRepoRoot = basename(gitCommonDir) === ".git" ? dirname(gitCommonDir) : ws.worktreeRoot;
+      addPathCandidate(candidates, mainRepoRoot);
+      addPathCandidate(candidates, ws.worktreeRoot);
+    } catch {
+      addPathCandidate(candidates, targetDir);
+    }
   }
 
   if (options.includeWorktrees !== false && gitCommonDir) {
@@ -378,6 +453,14 @@ export function matchEventToBestRepo(
         }
       }
     }
+    if (best) return best;
+  }
+  if (event.matchedRepoHash) {
+    for (const repo of repos) {
+      if (hashAttributionToken(repo.mainRepoRoot) === event.matchedRepoHash) {
+        return repo;
+      }
+    }
   }
   return best;
 }
@@ -419,15 +502,72 @@ export function saveUsageCursors(
   gitCommonDir: string | null,
   store: UsageCursorStore,
   readonly = false,
+  attribution?: RepoAttributionInfo,
 ): boolean {
-  if (readonly || !gitCommonDir) return false;
+  if (readonly || !gitCommonDir || isTelemetryEnvDisabled()) return false;
+  const effAttr =
+    attribution ??
+    (basename(gitCommonDir) === ".git" ? collectRepoAttributionPaths(dirname(gitCommonDir)) : null);
+  const effHash = effAttr ? hashAttributionToken(effAttr.mainRepoRoot) : undefined;
+  const redactedFiles: Record<string, UsageCursorEntry> = {};
+
+  for (const [key, entry] of Object.entries(store.files)) {
+    const filteredEvents = effAttr
+      ? entry.events.filter((ev) => eventMatchesAttribution(ev, effAttr))
+      : entry.events;
+    const repoMatched =
+      entry.repoMatched ??
+      (entry.cwd && effAttr
+        ? matchEventToBestRepo(
+            {
+              provider: entry.provider,
+              model: "",
+              modelFamily: "",
+              tier: "tier-2",
+              timestampMs: 0,
+              cwd: entry.cwd,
+              uncachedInputTokens: 0,
+              cacheWriteTokens: 0,
+              cacheReadTokens: 0,
+              outputTokens: 0,
+              reasoningTokens: 0,
+              effectiveQuotaUnits: 0,
+              turns: 0,
+            },
+            [effAttr],
+          ) !== null
+        : filteredEvents.length > 0);
+    if (effAttr !== null && !repoMatched && filteredEvents.length === 0) {
+      continue;
+    }
+
+    const entryHash = effHash ?? entry.matchedRepoHash;
+    const redactedEvents: SessionUsageEvent[] = filteredEvents.map((ev) => {
+      const { encodedProjectDir: _enc, gitBranch: _br, ...rest } = ev;
+      return {
+        ...rest,
+        cwd: null,
+        ...(entryHash ? { matchedRepoHash: entryHash } : {}),
+      };
+    });
+    const { cwd: _cwd, ...entryRest } = entry;
+    redactedFiles[key] = {
+      ...entryRest,
+      repoMatched: true,
+      ...(entryHash ? { matchedRepoHash: entryHash } : {}),
+      seenRequestIds: [...entry.seenRequestIds],
+      ...(entry.codexPrevTotals ? { codexPrevTotals: { ...entry.codexPrevTotals } } : {}),
+      events: redactedEvents,
+    };
+  }
+
   const p = getUsageCursorsPath(gitCommonDir);
   try {
     mkdirSync(dirname(p), { recursive: true });
     const payload = {
       schemaVersion: "1.0.0",
       updatedAt: new Date().toISOString(),
-      files: store.files,
+      files: redactedFiles,
     };
     writeFileSync(p, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
     return true;
@@ -555,7 +695,11 @@ function makeUsageEvent(
   timestampMs: number,
   cwd: string | null,
   counts: RawTokenCounts & { reasoningTokens: number },
-  extra: { encodedProjectDir?: string; gitBranch?: string; requestId?: string } = {},
+  extra: {
+    encodedProjectDir?: string;
+    matchedRepoHash?: string;
+    requestId?: string;
+  } = {},
 ): SessionUsageEvent {
   return {
     provider: inferProviderFromModel(model, fallbackProvider),
@@ -580,7 +724,7 @@ function scanFileWithCursor(
 ): { events: SessionUsageEvent[]; bytesRead: number; modified: boolean } {
   const stat = statRegularFile(filePath);
   if (!stat) return { events: [], bytesRead: 0, modified: false };
-  const key = `${keyPrefix}:${normalizeAttributionPath(filePath)}`;
+  const key = buildCursorFileKey(keyPrefix, filePath);
   const { entry, startOffset, unchanged } = getCursorEntry(cursorStore, key, defaultProvider, stat);
   if (unchanged) return { events: entry.events, bytesRead: 0, modified: false };
 
@@ -638,7 +782,6 @@ export function scanClaudeSessionFile(
     const model = nonEmpty(msg.model) ?? "claude/unknown";
     const cwd = nonEmpty(parsed.cwd) ?? entry.cwd ?? null;
     if (cwd) entry.cwd = cwd;
-    const gitBranch = nonEmpty(parsed.gitBranch);
     const timestampMs = parseTimestampMs(parsed.timestamp, stat.mtimeMs);
     const requestId = nonEmpty(parsed.requestId) ?? nonEmpty(msg.id);
 
@@ -655,7 +798,9 @@ export function scanClaudeSessionFile(
         ev.effectiveQuotaUnits = computeEffectiveQuotaUnits(ev);
         ev.timestampMs = Math.max(ev.timestampMs, timestampMs);
         if (!ev.cwd && cwd) ev.cwd = cwd;
-        if (!ev.gitBranch && gitBranch) ev.gitBranch = gitBranch;
+        if (!ev.matchedRepoHash && entry.matchedRepoHash) {
+          ev.matchedRepoHash = entry.matchedRepoHash;
+        }
         return;
       }
       if (seen) return;
@@ -664,8 +809,8 @@ export function scanClaudeSessionFile(
     entry.events.push(
       makeUsageEvent(model, "anthropic", timestampMs, cwd, counts, {
         encodedProjectDir,
-        gitBranch,
         requestId,
+        ...(entry.matchedRepoHash ? { matchedRepoHash: entry.matchedRepoHash } : {}),
       }),
     );
     if (requestId) reqIdx.set(requestId, entry.events.length - 1);
@@ -700,7 +845,12 @@ export function scanCodexSessionFile(
     if (!parsed || !payload) return;
 
     if (parsed.type === "session_meta" || parsed.type === "turn_context") {
-      entry.cwd = nonEmpty(payload.cwd) ?? entry.cwd;
+      const nextCwd = nonEmpty(payload.cwd);
+      if (nextCwd) {
+        entry.cwd = nextCwd;
+        entry.repoMatched = undefined;
+        entry.matchedRepoHash = undefined;
+      }
       entry.model = nonEmpty(payload.model) ?? entry.model;
       return;
     }
@@ -751,6 +901,7 @@ export function scanCodexSessionFile(
           outputTokens: d.outputTokens,
           reasoningTokens: d.reasoningTokens,
         },
+        entry.matchedRepoHash ? { matchedRepoHash: entry.matchedRepoHash } : {},
       ),
     );
   });
@@ -781,6 +932,7 @@ export function scanAllSessionSources(options: SessionScanOptions = {}): Session
   const codexDir = options.codexSessionsDir ?? getDefaultCodexSessionsDir();
   const cursorStore = options.cursorStore ?? createEmptyUsageCursorStore();
   const events: SessionUsageEvent[] = [];
+  const seenRequestIdx = new Map<string, number>();
   let filesScanned = 0;
   let bytesRead = 0;
   let cursorsModified = false;
@@ -789,9 +941,46 @@ export function scanAllSessionSources(options: SessionScanOptions = {}): Session
     filesScanned += 1;
     bytesRead += res.bytesRead;
     if (res.modified) cursorsModified = true;
-    events.push(...res.events);
+    for (const ev of res.events) {
+      if (ev.requestId) {
+        const existingIdx = seenRequestIdx.get(ev.requestId);
+        if (existingIdx !== undefined && events[existingIdx]) {
+          const target = events[existingIdx];
+          target.uncachedInputTokens = Math.max(target.uncachedInputTokens, ev.uncachedInputTokens);
+          target.cacheWriteTokens = Math.max(target.cacheWriteTokens, ev.cacheWriteTokens);
+          target.cacheReadTokens = Math.max(target.cacheReadTokens, ev.cacheReadTokens);
+          target.outputTokens = Math.max(target.outputTokens, ev.outputTokens);
+          target.reasoningTokens = Math.max(target.reasoningTokens, ev.reasoningTokens);
+          target.effectiveQuotaUnits = computeEffectiveQuotaUnits(target);
+          target.timestampMs = Math.max(target.timestampMs, ev.timestampMs);
+          if (!target.cwd && ev.cwd) target.cwd = ev.cwd;
+          if (!target.encodedProjectDir && ev.encodedProjectDir) {
+            target.encodedProjectDir = ev.encodedProjectDir;
+          }
+          if (!target.matchedRepoHash && ev.matchedRepoHash) {
+            target.matchedRepoHash = ev.matchedRepoHash;
+          }
+          continue;
+        }
+        seenRequestIdx.set(ev.requestId, events.length);
+      }
+      events.push({ ...ev });
+    }
   };
-  for (const fp of walkJsonlFiles(claudeDir, 1)) {
+  const claudeFiles: string[] = [];
+  if (options.attribution) {
+    const isWin = process.platform === "win32";
+    const targets = options.attribution.encodedClaudeDirs.map((c) => (isWin ? c.toLowerCase() : c));
+    for (const e of readSafeDir(claudeDir)) {
+      if (e.isSymbolicLink() || !e.isDirectory()) continue;
+      const name = isWin ? e.name.toLowerCase() : e.name;
+      if (!targets.some((c) => name === c || name.startsWith(`${c}-`))) continue;
+      claudeFiles.push(...walkJsonlFiles(join(claudeDir, e.name), 0));
+    }
+  } else {
+    claudeFiles.push(...walkJsonlFiles(claudeDir, 1));
+  }
+  for (const fp of claudeFiles) {
     const parent = dirname(fp);
     const enc = parent !== claudeDir ? basename(parent) : undefined;
     collect(scanClaudeSessionFile(fp, cursorStore, enc));

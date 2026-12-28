@@ -86,7 +86,7 @@ export const CONTEXT_MAX_FILES = 6;
 export const CONTEXT_MAX_LOC = 1200;
 
 const TASK_SUBJECT_REGEX =
-  /^(feat|fix|docs|refactor|test|chore|style|perf|ci|build)\((?:#\d+|[A-Z][A-Z0-9]*-\d+)\/(T[A-Za-z0-9._-]*)\):\s+\S+/i;
+  /^(feat|fix|docs|refactor|test|chore|style|perf|ci|build|security)\((?:#\d+|[A-Z][A-Z0-9]*-\d+)\/(T[A-Za-z0-9._-]*)\):\s+\S+/i;
 
 export interface AuditInvariantCheck {
   id: "INV-1" | "INV-2" | "INV-3" | "INV-4" | "INV-5" | "INV-6" | "INV-7" | "INV-8";

@@ -60,11 +60,14 @@ import {
   declineTelemetry,
   disableTelemetry,
   enableTelemetry,
+  getSubscriptionWindowReport,
   getTelemetryConsentState,
+  isTelemetryActive,
   isTelemetryGloballyDisabled,
   LOCAL_ONLY_TELEMETRY_ERROR,
   loadTelemetry,
   type ScopedTelemetryFilter,
+  syncSessionUsage,
   syncTelemetryFromGitNotes,
 } from "./telemetry/collector.js";
 import { isAgentEnvironment, maybePromptTelemetryConsent } from "./telemetry/consent-prompt.js";
@@ -212,6 +215,10 @@ Telemetry Subcommands:
   lognexus telemetry benchmark [paths...] [--discover <dir>] [--watermark <f>]
                                     [--update-watermark] [--site-json <f>] [-o f] [--json]
                                     Aggregate snapshots or discovered repos into a cohort benchmark
+  lognexus telemetry windows [--repos-root <dir>] [--dir <path>] [--machine] [--readonly] [--json]
+                                    Inspect rolling 5h/7d subscription quota windows (read-only)
+  lognexus telemetry sync [--sessions]
+                                    Refresh telemetry from Git Notes and optional local session logs
   lognexus telemetry disable        Disable all telemetry immediately
   lognexus telemetry clear          Reset local telemetry store
 
@@ -1624,6 +1631,146 @@ async function handleTelemetry(args: string[]) {
       break;
     }
 
+    case "windows": {
+      const windowArgs = args.slice(1);
+      const dirs: string[] = [];
+      let reposRoot: string | undefined;
+      let includeMachineWide = false;
+      let readonlyFlag = false;
+      let json = false;
+
+      const readWindowFlagValue = (flag: string, idx: number): string => {
+        const value = windowArgs[idx + 1];
+        if (value === undefined || value.startsWith("-") || value.trim() === "") {
+          console.error(`[FAIL] ${flag} requires a value.\n`);
+          process.exit(1);
+        }
+        return value;
+      };
+
+      for (let i = 0; i < windowArgs.length; i += 1) {
+        const arg = windowArgs[i];
+        if (arg === "--repos-root") {
+          reposRoot = readWindowFlagValue("--repos-root", i);
+          i += 1;
+        } else if (arg === "--dir") {
+          dirs.push(readWindowFlagValue("--dir", i));
+          i += 1;
+        } else if (arg === "--machine") {
+          includeMachineWide = true;
+        } else if (arg === "--readonly") {
+          readonlyFlag = true;
+        } else if (arg === "--json") {
+          json = true;
+        } else if (arg.startsWith("-")) {
+          console.error(`[FAIL] Unknown telemetry windows flag: ${arg}\n`);
+          process.exit(1);
+        } else {
+          console.error(`[FAIL] Unexpected telemetry windows argument: ${arg}\n`);
+          process.exit(1);
+        }
+      }
+
+      if (!json && isTelemetryGloballyDisabled()) {
+        printHeader();
+        console.log(
+          "[INFO] Local telemetry is disabled by environment flag (DO_NOT_TRACK / LOGNEXUS_TELEMETRY_DISABLED).\n",
+        );
+        break;
+      }
+
+      const effectiveDirs =
+        dirs.length > 0 ? dirs : reposRoot !== undefined ? undefined : [process.cwd()];
+      const report = getSubscriptionWindowReport({
+        dirs: effectiveDirs,
+        reposRoot,
+        includeMachineWide,
+        readonly: readonlyFlag ? true : undefined,
+      });
+
+      if (json) {
+        console.log(JSON.stringify(report, null, 2));
+      } else {
+        printHeader();
+        console.log(
+          `Subscription Quota Windows (schema v${report.schemaVersion}, ${report.elapsedMs}ms):\n`,
+        );
+        const repoEntries = Object.entries(report.repos);
+        if (repoEntries.length === 0) {
+          console.log("  No repositories matched.\n");
+        } else {
+          for (const [repoPath, subscription] of repoEntries) {
+            const u = subscription.repoUsage;
+            console.log(`  Repo: ${repoPath} [${subscription.billingMode}]`);
+            console.log(
+              `    Turns: ${u.measuredTurns} | EQTU: ${u.effectiveQuotaUnits} | Cache Hit: ${u.cacheHitRatioPct}% | Tier-1 Preserved: ${subscription.tier1QuotaPreservedPct}%`,
+            );
+            for (const win of subscription.providerWindowsRepo) {
+              console.log(
+                `    Provider ${win.provider}: 5h=${win.rolling5h.effectiveQuotaUnits} EQTU (${win.rolling5h.measuredTurns} turns) | 7d=${win.rolling7d.effectiveQuotaUnits} EQTU (${win.rolling7d.measuredTurns} turns)`,
+              );
+            }
+          }
+          console.log("");
+        }
+        if (report.machineWindows.length > 0) {
+          console.log("  Machine-Wide Windows:");
+          for (const win of report.machineWindows) {
+            console.log(
+              `    Provider ${win.provider}: 5h=${win.rolling5h.effectiveQuotaUnits} EQTU (${win.rolling5h.measuredTurns} turns) | 7d=${win.rolling7d.effectiveQuotaUnits} EQTU (${win.rolling7d.measuredTurns} turns)`,
+            );
+          }
+          console.log("");
+        }
+      }
+      break;
+    }
+
+    case "sync": {
+      let includeSessions = false;
+      for (const arg of args.slice(1)) {
+        if (arg === "--sessions") {
+          includeSessions = true;
+        } else if (arg.startsWith("-")) {
+          console.error(`[FAIL] Unknown telemetry sync flag: ${arg}\n`);
+          process.exit(1);
+        } else {
+          console.error(`[FAIL] Unexpected telemetry sync argument: ${arg}\n`);
+          process.exit(1);
+        }
+      }
+
+      printHeader();
+      if (isTelemetryGloballyDisabled()) {
+        console.log(
+          "[INFO] Local telemetry is disabled by environment flag (DO_NOT_TRACK / LOGNEXUS_TELEMETRY_DISABLED). No metrics or cursor files written.\n",
+        );
+        break;
+      }
+      const cwd = process.cwd();
+      if (!isTelemetryActive(cwd)) {
+        console.log(
+          "[INFO] Local telemetry is off (opt-in not active for this repository). No metrics or cursor files written.\n",
+        );
+        console.log(
+          "Run 'lognexus status' from an interactive terminal to opt in, or 'lognexus telemetry windows --readonly' for an in-memory view.\n",
+        );
+        break;
+      }
+      const store = syncTelemetryFromGitNotes(cwd);
+      console.log("[OK] Telemetry synced from Git Notes.");
+      console.log(`     Total Commits Monitored: ${store.summary.totalCommits}`);
+      if (includeSessions) {
+        const subscription = syncSessionUsage(cwd);
+        console.log(`     Billing Mode:            ${subscription.billingMode}`);
+        console.log(`     Measured Turns:          ${subscription.repoUsage.measuredTurns}`);
+        console.log(`     Effective Quota Units:   ${subscription.repoUsage.effectiveQuotaUnits}`);
+        console.log(`     Tier-1 Quota Preserved:  ${subscription.tier1QuotaPreservedPct}%`);
+      }
+      console.log("");
+      break;
+    }
+
     case "clear": {
       printHeader();
       clearTelemetry();
@@ -1667,6 +1814,8 @@ const VALUE_TAKING_FLAGS = new Set([
   "--discover",
   "--watermark",
   "--site-json",
+  "--repos-root",
+  "--dir",
   "--base",
   "--head",
   "--signers-from",

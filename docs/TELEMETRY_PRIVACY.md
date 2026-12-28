@@ -12,7 +12,7 @@ LogNexus operates under a **100% Offline / Local-Only** architecture.
 
 1. **Zero Network Transmissions:** LogNexus never sends telemetry anywhere. There is no ingestion endpoint, no remote collector, and no dispatch code in the shipped package.
 2. **Disabled by Default:** No metrics are recorded until a human operator explicitly accepts Policy `v2.0.0` via the one-time interactive `[y/N]` prompt (`init`, `status`, or `doctor`) or runs `lognexus telemetry enable` / `lognexus init --enable-telemetry` from a human terminal.
-3. **Strictly Local Storage:** Every metric lives in a single file inside your own working directory — `.lognexus/telemetry.json` — and never leaves that path.
+3. **Strictly Local Storage:** Passive recording writes `.lognexus/telemetry.json` only when active `Policy v2.0.0` consent is granted (and no kill-switch is set). Optional incremental session cursor caching writes `<git-common-dir>/lognexus/usage-cursors.json` only with active `Policy v2.0.0` consent, no kill-switch, and `readonly: false`, storing strictly SHA-256 key digests, numeric byte offsets, and current-repo numeric counters (zero file paths, zero `cwd`, zero branch names, zero cross-repo entries), and is deleted by `lognexus telemetry clear`.
 4. **Single Operating Level:** The only supported mode is `local`. The former `community` mode has been retired; the `--share` and `--accept-terms` flags no longer exist and fail with an explicit error.
 5. **Zero-PII Guarantee:** LogNexus **never** stores source code, file contents, file paths, commit messages, issue titles, author emails, or secrets in its telemetry store.
 
@@ -25,7 +25,7 @@ Full transparency about what the LogNexus process can touch:
 | Capability | Scope | Implementation |
 | :--- | :--- | :--- |
 | **`networkAccess`** | **0% — does not exist** | No `fetch`, `http`, `https`, `net`, or `dgram` calls anywhere in the telemetry subsystem. There is no endpoint constant and no URL override variable. |
-| **`filesystemAccess`** | Strictly the local working directory | Reads and writes are confined to `<cwd>/.lognexus/` (`state.json`, `telemetry.json`, `telemetry.md`). Nothing outside that directory tree is read or written. |
+| **`filesystemAccess`** | Local repo telemetry + opt-in local session log reads | Passive recording writes `<cwd>/.lognexus/telemetry.json` (plus on-demand `telemetry.md`) only with active `Policy v2.0.0` consent. `telemetry windows` (strictly in-memory, `0` writes) and `telemetry sync --sessions` (active consent only) stream numeric token counters read-only from `~/.claude/projects/**/*.jsonl` and `~/.codex/sessions/**/*.jsonl`. `<git-common-dir>/lognexus/usage-cursors.json` is written only with active `Policy v2.0.0` consent, no kill-switch, and `readonly: false`, storing only SHA-256 key digests, numeric offsets, and current-repo numeric events (zero file paths, zero `cwd`, zero branch names, zero cross-repo entries), and is removed by `lognexus telemetry clear`. |
 | **`shellAccess`** | Local binaries only, argument-safe | `execFileSync` with `shell: false` and array arguments. Only `git` and `gh` are invoked, to read branch, commit, diff, and PR metadata. No user-supplied string is ever interpolated into a shell. |
 | **`processAccess`** | Read-only environment lookups | Reads `DO_NOT_TRACK` and `LOGNEXUS_TELEMETRY_DISABLED` to honor opt-outs. No environment value is persisted or transmitted. |
 
@@ -75,10 +75,10 @@ LogNexus treats local performance recording as an explicit, human-confirmed opt-
 | Category | ✅ What Is Stored Locally (`local` mode only) | ❌ What Is Never Stored (Forbidden) |
 | :--- | :--- | :--- |
 | **Identity** | An anonymous, randomly generated `UUIDv4` (`anonymousProjectId`) scoped to the project. Diagnostic reports (`.lognexus/telemetry.md`) display **only** this `anonymousProjectId`, and `redactLocalProjectMetadata()` automatically strips the local repository folder name and absolute paths from custom notes when the report is regenerated. | Usernames, real names, email addresses, GitHub handles, hostnames, IP addresses, repository names, project codenames. |
-| **System** | OS platform (`win32`, `darwin`, `linux`), Node.js version (`v22.11.0`), LogNexus version (`1.8.3`). | Absolute file system paths, home directories, environment variable values. |
+| **System** | OS platform (`win32`, `darwin`, `linux`), Node.js version (`v22.11.0`), LogNexus version (`1.9.0`). | Absolute file system paths, home directories, environment variable values. |
 | **Project Stack** | Detected stack categories (e.g. `["typescript", "nodejs"]`) and file-extension counters (`.ts`, `.py`, `.ps1`). | Source code, file names, directory names, package names, internal library names. |
 | **AI Models** | Model family (`gemini`, `claude`, `deepseek`, `openai`, `kimi`, `xai`, `zai`, `qwen`) and operational tier (`tier-1`, `tier-2`, `tier-3`), derived from commit trailers. | Prompts, completions, reasoning tokens, system instructions, API keys. |
-| **Metrics** | Numeric counters: lines added, lines deleted, subtask duration in seconds, blocked review gate count, estimated % cost saved. | Commit subjects, commit bodies, diff contents, git branches, PR descriptions, secrets. |
+| **Metrics** | Numeric counters: lines added, lines deleted, subtask duration in seconds, blocked review gate count, estimated % cost saved, and numeric-only local session usage counters across 4 token/cache buckets (`uncachedInputTokens`, `cacheWriteTokens`, `cacheReadTokens`, `outputTokens`) plus pure Effective Quota Units (`EQTU`). | Commit subjects, commit bodies, diff contents, git branches, PR descriptions, secrets, prompts, tool arguments, `providerWindowsMachine`, or `devTelemetry`. |
 
 ---
 
@@ -104,7 +104,7 @@ Example payload:
   "environment": {
     "os": "win32",
     "nodeVersion": "v22.11.0",
-    "lognexusVersion": "1.8.3",
+    "lognexusVersion": "1.9.0",
     "detectedStacks": ["typescript", "nodejs"]
   },
   "summary": {
@@ -139,8 +139,18 @@ Since 2.0.0 every commit is priced by the lines it actually changed rather than 
 | `test` | `*.test.ts`, `*.spec.ts` | Priced at the source rate (same authoring effort). |
 | `docs` | `.md`, `.txt` | Cheapest — documentation churn is not engineering cost. |
 | `config` | `.json`, `.yml`, `.toml` | Cheapest — counted, never priced as logic. |
+| `serialized-asset` | `.uasset`, `.umap`, `.unity`, `.prefab`, `.tscn`, `.csv`, `.po` | Excluded from `sourceLinesAdded` so binary/asset churn never inflates source LOC metrics. |
 
 Only the resulting totals (`linesAdded`, `linesDeleted`, estimated tokens and cost per tier) are persisted. The file extensions are counted as a histogram; the file names they came from are discarded before the store is written.
+
+### 5.1.1 Numeric-Only Local Session Usage Counters & `EQTU` (v1.9.0)
+
+`lognexus telemetry windows` (strictly in-memory, `0` disk writes) and `lognexus telemetry sync --sessions` (active `Policy v2.0.0` consent only, suppressed by `DO_NOT_TRACK` / `LOGNEXUS_TELEMETRY_DISABLED`) perform strictly local, streaming reads over local Claude Code (`~/.claude/projects/**/*.jsonl`) and Codex CLI (`~/.codex/sessions/**/*.jsonl`) session logs to compute numeric-only usage counters without ever storing prompts, thinking blocks, tool arguments, or file contents:
+
+- **4 Token & Cache Buckets:** `uncachedInputTokens`, `cacheWriteTokens`, `cacheReadTokens`, and `outputTokens` (plus optional `reasoningTokens` and `measuredTurns`).
+- **Pure `EQTU` (Effective Quota Units):** Weighted numeric quota consumption derived solely from the 4 buckets (`uncachedInput + 1.25 * cacheWrite + 0.1 * cacheRead + 4.0 * output`) for rolling `5h` and `7d` subscription windows and Tier-1 quota preservation metrics.
+- **Incremental Cursor Cache:** `<git-common-dir>/lognexus/usage-cursors.json` is written ONLY when active `Policy v2.0.0` consent is present, no kill-switch (`DO_NOT_TRACK` / `LOGNEXUS_TELEMETRY_DISABLED`) is set, and `readonly: false`. It stores only SHA-256 key digests, numeric byte offsets, and current-repo numeric events — with zero file paths, zero `cwd`, zero branch names, and zero cross-repo entries — and is deleted by `lognexus telemetry clear`.
+- **Hard-Stripping on Export (`snapshot-v2.json` & additive `snapshot-v3.json`):** Zero-PII diagnostic payloads and snapshots (`snapshot-v2.json` and additive `snapshot-v3.json`) strictly hard-strip machine-wide usage aggregates (`providerWindowsMachine`) and local review diagnostics (`devTelemetry`) before serialization, ensuring exported snapshots contain zero host paths, zero repository names, and zero cross-repo leakage.
 
 ---
 
@@ -177,7 +187,7 @@ npx @digital-lake/lognexus telemetry benchmark --discover .. --watermark .lognex
 npx @digital-lake/lognexus telemetry benchmark --discover .. --site-json site/cohort-metrics.json
 ```
 
-- `snapshot` writes a validated, zero-PII JSON document confined to the scanned project. Before the file reaches disk, the serialized content is scanned for the local project folder name and for any absolute path, and the export aborts if either is found.
+- `snapshot` writes a validated, zero-PII JSON document (`snapshot-v2.json` and additive `snapshot-v3.json` with numeric-only subscription quota summaries) confined to the scanned project. Before the file reaches disk, `providerWindowsMachine` and `devTelemetry` are hard-stripped, the serialized content is scanned for the local project folder name and for any absolute path, and the export aborts if either is found.
 - `benchmark` reads only local `.json` files and performs scope-safe deduplication per `anonymousProjectId`: unscoped full-project snapshots take precedence over `--since` / `--issue` / `--branch` scoped projections, and ties compare `generatedAt` timestamps via numeric UTC `Date.parse()`. Output is either a Markdown table (`-o` / stdout) or the raw cohort JSON (`--json`); nothing is uploaded.
 - `--discover <dir>` performs a one-level, read-only scan of direct child repositories inside `<dir>`, reading each child repository's `.lognexus/snapshot-v2.json` (or `.lognexus/telemetry.json` when active consent is present) without mutating any scanned repository, and reads a sibling repository's live Git history (`refs/notes/lognexus` / commits for in-memory weekly backfill) **only when that sibling repository has active local telemetry consent** (`mode: "local"`, `consent.accepted: true` at the current `policyVersion`, and global kill-switches unset).
 - `--watermark <path>` / `--update-watermark` reads and optionally updates a strictly local watermark file such as `.lognexus/cohort-watermark.json` (git-ignored by `.lognexus/cohort*.json`). It stores `{ generatedAt, commits, costSavingsUsd, tokensSaved }` per `anonymousProjectId` solely to compute cohort deltas since `lastReviewedAt`.

@@ -60,10 +60,10 @@ Issues (Why & Goals) ──▶ Branches (Task Scopes) ──▶ Commits (Context
 - **Adaptive Ecosystem Routing & Native Swarm Coordination:** Declarative `.lognexus/routing.md` (`orchestration: auto | swarm | subagent | off`, `review_gate: auto | intra-fleet | cross-vendor | advisory | off`, `implementer: auto`, `reviewer: auto`) with Hard Turn-1 Discovery Probes (`> 3` files), immediate Swarm UI handoff, and native Swarm contract flags (`--assignee`, `--isolation swarm`, `--swarm-workers`, `--swarm-posts`).
 - **Atomic Commit Engine (`lognexus commit` & MCP `lognexus_commit`):** Validates subtask file contracts, verifies reviewer separation, injects authorship trailers, commits changes, marks subtasks completed, and attaches Git Notes in a single ~0.15s execution.
 - **Cross-Model & Intra-Fleet Distinct-Model Review Gates:** Non-negotiable review separation (`Authored-by:` vs `Reviewed-by:`) enforced both at pre-flight note attachment time and during branch audits. Supports cross-vendor review, intra-fleet distinct-model review (`Neon`/`Carbon` reviewing `Hydrogen`/`Helium`/`Flash`; `GPT-6.3 Astra` reviewing `Sol`/`Luna`; `Fable`/`Opus` reviewing `Sonnet`), shared-weights blocking (`Fable <-> Mythos`), and `advisory` / `off` modes for single-session ChatGPT or solo workflows—never forcing cross-vendor review—with strict anti-spoofing and mandatory `--no-ff` merges. CLI governance adds explicit `--role <orchestrator|builder|reviewer>` enforcement (`REVIEW_ROLE_FORBIDDEN`), `--legacy` opt-out against `SPLIT_SCOPE_ACTIVE`, `--ratify-protected` auto-OID computation on `review sign`/`seal`, and `overlappingBranchFiles` inside `[BASE DRIFT]`.
-- **Contract-First Subtasks & Alphanumeric Tickets:** Tasks are bounded by strict decision budgets, file allowlists, and stop conditions—supporting both GitHub issues (`feat(#42/T1)`) and Jira/Linear ticket schemes (`feat(SLM-201/T1)`).
+- **Contract-First Subtasks & Alphanumeric Tickets:** Tasks are bounded by strict decision budgets, file allowlists, and stop conditions—supporting `feat(#42/T1)`, `fix(#42/T1)`, and `security(#42/T1)` commit types alongside Jira/Linear ticket schemes (`feat(SLM-201/T1)`).
 - **Persistent State & Session Recovery:** Local session state engine (`.lognexus/state.json`) prevents amnesia across context compactations and conversation resets, retaining completed subtask metadata through the closing commit.
 - **Automated Context Handoff (`lognexus handoff`):** Regenerates a complete `.lognexus/handoff.md` from local state — cycle state, active subtask contract, live scope-drift report, completed-subtask table and next required action — so a fresh session (or a different model) resumes without re-deriving context. Auto-refreshed on `state set-task` and on every `--finish-task` commit.
-- **Live Scope-Drift & Environment Guard (`lognexus status` / `lognexus doctor`):** Diffs the working tree against the `allowedFiles` of the active contract on every status and diagnostic run, catching out-of-contract writes before they reach a commit. Supports `lognexus doctor --mcp` to validate cross-platform MCP client setups and `.lognexus/policy.json` schemas.
+- **Live Scope-Drift & Environment Guard (`lognexus status` / `lognexus doctor`):** Diffs the working tree against the `allowedFiles` of the active contract on every status and diagnostic run, catching out-of-contract writes before they reach a commit. Supports `lognexus doctor --mcp` to validate cross-platform MCP client setups, `.lognexus/policy.json` schemas, and advisory `recommendedVersion` notices (non-blocking upgrade guidance when a repository recommends a newer LogNexus version).
 - **Memory Recall & Notes Export (`lognexus note search` / `lognexus note export`):** Queries the LogNexus Git Notes history by file, model, issue or free text, returning the newest matches first, or exports causation-preserving JSONL notes (`note export`) for offline auditing and session handoffs.
 - **Startup Update & Legal Terms Gate:** A non-interactive gate surfaces update and legal-terms requirements at CLI startup, consulting the npm registry through `execFileSync` with `shell: false` and a 2500 ms timeout. The MCP transport is exempt.
 - **Git Notes Engine (Quiet Mode / `git-ai` v3):** Attaches structured session payloads and contracts to commits under `refs/notes/lognexus` without changing commit SHAs.
@@ -99,12 +99,14 @@ LogNexus adapts automatically to single-provider and multi-vendor toolstacks. Co
 routing: confirm
 orchestration: auto
 review_gate: auto
+billing_mode: subscription
 implementer: auto
 reviewer: auto
 ```
 
 - `orchestration`: `auto | swarm | subagent | off` (`auto` activates native `swarm` under Antigravity `Orchestrator` after plan confirmation).
 - `review_gate`: `auto | cross-vendor | intra-fleet | advisory | off` (`auto` resolves to `intra-fleet` distinct-model verification when running in a single-provider fleet; ChatGPT / OpenAI Codex workflows never force cross-vendor review, and single-session solo workflows may use `advisory` or `off`).
+- `billing_mode`: `subscription | api | hybrid` (defaults to `subscription`; controls whether telemetry highlights rolling 5h/7d subscription quota windows and Effective Quota Units (`EQTU`) or API-equivalent reference estimates).
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────────────────┐
@@ -209,7 +211,7 @@ npx @digital-lake/lognexus state set-task --stdin-json < .lognexus/task-t2.json
 npx @digital-lake/lognexus state finish-task T1
 ```
 
-Inspect linked-worktree Split-Scope contracts, schedule disjoint tasks, review snapshots, and run `v2` / `seal` gates:
+Inspect linked-worktree Split-Scope contracts, schedule disjoint tasks, review snapshots, and run `v2` / opt-in `seal` gates (`seal` and `sshsig` attestation remain 100% opt-in with `requireSshsig: false` by default unless configured on base or explicitly requested via `--require-sshsig`):
 ```bash
 npx @digital-lake/lognexus scope show
 npx @digital-lake/lognexus scope tasks
@@ -308,6 +310,13 @@ npx @digital-lake/lognexus telemetry benchmark ./snapshots -o .lognexus/cohort.m
 
 # Zero-token multi-repo cohort discovery, incremental watermark deltas & site JSON export
 npx @digital-lake/lognexus telemetry benchmark --discover .. --watermark .lognexus/cohort-watermark.json --update-watermark --site-json site/cohort-metrics.json
+
+# Inspect rolling 5h/7d subscription quota windows (read-only by default, zero network calls)
+npx @digital-lake/lognexus telemetry windows --readonly --json
+npx @digital-lake/lognexus telemetry windows --repos-root .. --machine --readonly --json
+
+# Refresh local telemetry from Git Notes and optional local session logs (4 cache buckets + EQTU)
+npx @digital-lake/lognexus telemetry sync --sessions
 ```
 - **`--discover <dir>`:** Scans immediate child repositories (skipping `.git`, `node_modules`, and hidden directories) read-only for `.lognexus/snapshot-v2.json` or `.lognexus/telemetry.json` without mutating any sibling repository.
 - **`--watermark <file>` & `--update-watermark`:** Computes incremental `delta` metrics (`newProjects`, `changedProjects`, `deltaCommits`, `deltaCostSavingsUsd`, `deltaTokensSaved`) since the last review without waking extra agent turns.

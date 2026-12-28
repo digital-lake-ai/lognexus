@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.9.0] - 2026-12-28
+
+### Security
+- **Cold-Boot / WSL `XDG_RUNTIME_DIR` Null-Hooks Fallback & Signed `devTelemetry` Verification (`src/git/git-safe.ts`, `src/audit/sshsig-review.ts`, `#175`, `#178`):** Hardened `getSafeNullHooksPath()` to fall back cleanly to `os.tmpdir()` whenever `XDG_RUNTIME_DIR` is missing or unwritable (such as WSL cold boots). Added sanitized, local-only review `devTelemetry` (`REVIEW_DEV_TELEMETRY_MAX_LENGTH`, `ReviewDevTelemetry`, `sanitizeReviewDevTelemetryField`) stripping C1 control characters and failing closed on unsigned `devTelemetry` during `verifyAttestationSignature()`, alongside worktree tracking (`lastWorktreePath`) and archived review lookup.
+- **TDQS Grade A in Security & Schema Integrity:** `0` changes to `src/mcp/tools.ts`, preserving `"lognexusPolicy.minCriticalVersion": "0.0.0"`, `Policy Version: 2.0.0`, and 100% opt-in `seal` / `sshsig` attestation (`requireSshsig: false` by default).
+- **Zero-PII Consent-Gated Usage Cursors (`src/telemetry/session-adapters.ts`, `src/telemetry/collector.ts`, `src/cli.ts`, `#181`):** Enforced global kill-switches (`DO_NOT_TRACK`, `LOGNEXUS_TELEMETRY_DISABLED`) and active `Policy v2.0.0` consent across `telemetry sync --sessions`, `telemetry windows`, and `usage-cursors.json` persistence, storing strictly repo-scoped SHA-256 key digests and numeric counters with zero file paths, `cwd`, branch names, or cross-repo entries, and deleting cursor caches on `lognexus telemetry clear`.
+
+### Added
+- **Subscription Usage Engine, 4 Cache Buckets & Batch Windows (`src/telemetry/schema.ts`, `src/telemetry/session-adapters.ts`, `src/telemetry/collector.ts`, `src/telemetry/benchmark.ts`, `src/telemetry/detector.ts`, `#177`, `#180`):** Added numeric-only Zero-PII local session usage adapters for Claude Code and Codex CLI tracking 4 token/cache buckets (`uncachedInputTokens`, `cacheWriteTokens`, `cacheReadTokens`, `outputTokens`) and pure Effective Quota Units (`EQTU`), rolling `5h`/`7d` windows (`getSubscriptionWindowReport`, `syncSessionUsage`), incremental cursor caching (`usage-cursors.json`, 0 writes in `readonly` mode), `serialized-asset` diff classification excluded from source LOC pricing, additive `snapshot-v3.json` alongside `snapshot-v2.json`, and hard-stripping of `providerWindowsMachine` and `devTelemetry` on export.
+- **CLI `telemetry windows` / `telemetry sync --sessions` & Public API Exports (`src/cli.ts`, `src/index.ts`, `src/pr/seal.ts`, `#181`):** Added `lognexus telemetry windows [--repos-root <dir>] [--dir <path>] [--machine] [--readonly] [--json]` and `lognexus telemetry sync [--sessions]`, wired best-effort `syncSessionUsage` inside post-`seal` refresh when telemetry is active, and exported `REVIEW_DEV_TELEMETRY_MAX_LENGTH`, `ReviewDevTelemetry`, `sanitizeReviewDevTelemetryField`, `compareSemver`, and `getRecommendedVersionWarning` from `src/index.ts`.
+- **`billing_mode`, OpenAI Sol/Terra Stems, `security` Commit Type & Advisory `recommendedVersion` (`src/routing/profile.ts`, `src/audit/audit.ts`, `src/audit/policy.ts`, `src/doctor.ts`, `src/status.ts`, `#176`, `#179`):** Added `billing_mode: subscription | api | hybrid` to `.lognexus/routing.md`, OpenAI Sol/Terra short-stem recognition, `security(#id/Tn):` commit type validation, and non-blocking advisory `recommendedVersion` checks (`compareSemver`, `getRecommendedVersionWarning`) surfaced by `lognexus doctor` and `lognexus status`.
+
+### Fixed
+- **Cross-File `requestId` Deduplication & Linear-Time Session Scanning (`src/telemetry/session-adapters.ts`, `#177`, `#180`, `#181`):** Deduplicated `requestId` across multiple JSONL session files in `scanAllSessionSources()` using `Math.max` semantics and cloned event objects without mutating cursor-cached `entry.events`, replaced polynomial slash-trimming regex with a linear `O(N)` loop in `normalizeAttributionPath()`, and made `streamNewLines()` linear for multi-megabyte JSONL lines.
+- **Hermetic `doctor --mcp` Test Isolation & Docs Cleanup (`tests/cli-help.test.ts`, `README.md`, `CLAUDE.md`, `#171`, `#172`, `#181`):** Isolated `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, and `XDG_CONFIG_HOME` in the `doctor --mcp` unit test so `npm test` passes reliably against real user environments, and aligned `README.md` Setup A box width and `CLAUDE.md` rule 6 wording.
+
+### Changed
+- **Tooling Upgrades, Documentation, Site Hub & Version Sync (`package.json`, `biome.json`, `docs/TELEMETRY_PRIVACY.md`, `README.md`, `site/`, `#181`):** Upgraded `typescript` to `^7.1.2` and `@biomejs/biome` to `^2.6.12` (superseding `#173` and `#174`), aligned `biome.json` `$schema` to `2.6.12`, added the neutral Latest Stable Release `v1.9.0` section to `site/index.html`, updated `site/llms.txt` and `site/sitemap.xml` metadata for `1.9.0`, and synchronized all `7` package/runtime manifests to `1.9.0`.
+
+---
+
 ## [1.8.3] - 2026-12-26
 
 ### Security
@@ -726,6 +747,7 @@ Official General Availability (GA) release of **LogNexus** — the universal, Gi
   - Strict linting and formatting via Biome.
   - Automated CI workflow on GitHub Actions.
 
+[1.9.0]: https://github.com/digital-lake-ai/lognexus/compare/v1.8.3...v1.9.0
 [1.8.3]: https://github.com/digital-lake-ai/lognexus/compare/v1.8.2...v1.8.3
 [1.8.2]: https://github.com/digital-lake-ai/lognexus/compare/v1.8.1...v1.8.2
 [1.8.1]: https://github.com/digital-lake-ai/lognexus/compare/v1.8.0...v1.8.1
