@@ -17,8 +17,83 @@ export const TelemetryConsentSchema = z.object({
 });
 export type TelemetryConsent = z.infer<typeof TelemetryConsentSchema>;
 
-export const DiffCategorySchema = z.enum(["source", "test", "docs", "config"]);
+export const DiffCategorySchema = z.enum(["source", "test", "docs", "config", "serialized-asset"]);
 export type DiffCategory = z.infer<typeof DiffCategorySchema>;
+
+export const BillingModeSchema = z.enum(["subscription", "api", "hybrid"]).default("subscription");
+export type BillingMode = z.infer<typeof BillingModeSchema>;
+
+export const MeasurementSourceSchema = z.enum([
+  "measured-local-log",
+  "estimated-git-diff",
+  "hybrid",
+]);
+export type MeasurementSource = z.infer<typeof MeasurementSourceSchema>;
+
+export const TokenUsageBucketsSchema = z.object({
+  uncachedInputTokens: z.number().nonnegative().default(0),
+  cacheWriteTokens: z.number().nonnegative().default(0),
+  cacheReadTokens: z.number().nonnegative().default(0),
+  outputTokens: z.number().nonnegative().default(0),
+  reasoningTokens: z.number().nonnegative().default(0),
+  totalRawTokens: z.number().nonnegative().default(0),
+  effectiveQuotaUnits: z.number().nonnegative().default(0),
+  cacheHitRatioPct: z.number().min(0).max(100).default(0),
+  measuredTurns: z.number().int().nonnegative().default(0),
+  measurementSource: MeasurementSourceSchema.default("measured-local-log"),
+});
+export type TokenUsageBuckets = z.infer<typeof TokenUsageBucketsSchema>;
+
+export const DEFAULT_TOKEN_USAGE_BUCKETS: TokenUsageBuckets = {
+  uncachedInputTokens: 0,
+  cacheWriteTokens: 0,
+  cacheReadTokens: 0,
+  outputTokens: 0,
+  reasoningTokens: 0,
+  totalRawTokens: 0,
+  effectiveQuotaUnits: 0,
+  cacheHitRatioPct: 0,
+  measuredTurns: 0,
+  measurementSource: "measured-local-log",
+};
+
+export const ProviderWindowUsageSchema = z.object({
+  provider: z.string(),
+  rolling5h: TokenUsageBucketsSchema,
+  rolling7d: TokenUsageBucketsSchema,
+  tier1EffectiveQuotaUnits7d: z.number().nonnegative().default(0),
+  offloadedEffectiveQuotaUnits7d: z.number().nonnegative().default(0),
+});
+export type ProviderWindowUsage = z.infer<typeof ProviderWindowUsageSchema>;
+
+export const SubscriptionTelemetryBlockSchema = z.object({
+  billingMode: BillingModeSchema,
+  repoUsage: TokenUsageBucketsSchema,
+  tier1QuotaPreservedPct: z.number().min(0).max(100).default(0),
+  handoffCacheSavedTokens: z.number().nonnegative().default(0),
+  apiEquivalentUsd: z.number().nonnegative().default(0),
+  referenceOnlyUsd: z.boolean().default(true),
+  providerWindowsRepo: z.array(ProviderWindowUsageSchema).default([]),
+  providerWindowsMachine: z.array(ProviderWindowUsageSchema).optional(),
+  updatedAt: z.string().default(() => new Date().toISOString()),
+});
+export type SubscriptionTelemetryBlock = z.infer<typeof SubscriptionTelemetryBlockSchema>;
+
+export const SubscriptionRepoWindowReportSchema = z.object({
+  repoPath: z.string(),
+  billingMode: BillingModeSchema,
+  subscription: SubscriptionTelemetryBlockSchema,
+});
+export type SubscriptionRepoWindowReport = z.infer<typeof SubscriptionRepoWindowReportSchema>;
+
+export const SubscriptionWindowsBatchReportSchema = z.object({
+  schemaVersion: z.literal("3.0.0"),
+  generatedAt: z.string(),
+  elapsedMs: z.number().nonnegative(),
+  machineWindows: z.array(ProviderWindowUsageSchema).default([]),
+  repos: z.array(SubscriptionRepoWindowReportSchema).default([]),
+});
+export type SubscriptionWindowsBatchReport = z.infer<typeof SubscriptionWindowsBatchReportSchema>;
 
 export const ExtensionStatSchema = z.object({
   ext: z.string(),
@@ -41,6 +116,7 @@ export const ModelStatSchema = z.object({
   estimatedInputTokens: z.number().default(0),
   estimatedOutputTokens: z.number().default(0),
   estimatedCostUsd: z.number().default(0),
+  usageBuckets: TokenUsageBucketsSchema.optional(),
 });
 export type ModelStat = z.infer<typeof ModelStatSchema>;
 
@@ -147,6 +223,7 @@ export const TelemetryStoreSchema = z.object({
   models: z.record(z.string(), ModelStatSchema).default({}),
   summary: TelemetrySummarySchema.default(DEFAULT_TELEMETRY_SUMMARY),
   weeklyBuckets: z.array(WeeklyTelemetryBucketSchema).optional(),
+  subscription: SubscriptionTelemetryBlockSchema.optional(),
   lastUpdated: z.string().default(() => new Date().toISOString()),
 });
 export type TelemetryStore = z.infer<typeof TelemetryStoreSchema>;
@@ -172,6 +249,7 @@ export const AnonymousDiagnosticPayloadSchema = z.object({
   languageBreakdown: z.array(ExtensionStatSchema),
   modelBreakdown: z.array(ModelStatSchema),
   weeklyBuckets: z.array(WeeklyTelemetryBucketSchema).optional(),
+  subscription: SubscriptionTelemetryBlockSchema.optional(),
   scope: AnonymousDiagnosticScopeSchema.optional(),
   generatedAt: z.string().default(() => new Date().toISOString()),
   dispatchedAt: z.string().optional(),

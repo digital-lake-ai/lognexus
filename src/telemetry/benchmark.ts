@@ -7,6 +7,7 @@ import {
   loadTelemetry,
   type ScopedTelemetryFilter,
   saveTelemetry,
+  syncSessionUsage,
   syncTelemetryFromGitNotes,
   toIsoWeekKey,
 } from "./collector.js";
@@ -24,6 +25,7 @@ import {
   CohortWatermarkSchema,
   type SiteCohortMetrics,
   SiteCohortMetricsSchema,
+  type SubscriptionTelemetryBlock,
   type WeeklyTelemetryBucket,
 } from "./schema.js";
 
@@ -87,6 +89,9 @@ const UNKNOWN_MODEL_FAMILY = "unknown/other";
 const BENCHMARK_SCAN_IGNORED_DIRS = new Set([".git", "node_modules", ".lognexus"]);
 
 const DEFAULT_SNAPSHOT_NAME = "snapshot-v2.json";
+const SNAPSHOT_V3_NAME = "snapshot-v3.json";
+
+const FORBIDDEN_EXPORT_FIELDS = ["providerWindowsMachine", "devTelemetry"] as const;
 
 /** Raised when a snapshot would publish a local path, address or private identifier. */
 export class ZeroPiiViolationError extends Error {
@@ -139,6 +144,8 @@ export function assertZeroPiiLeakage(serialized: string, forbiddenTokens: string
       throw new ZeroPiiViolationError("the payload contains an absolute system path");
     }
   }
+
+  assertNoForbiddenExportFields(serialized);
 
   const schemeSeparator = lowered.indexOf("://");
   if (schemeSeparator !== -1) {
@@ -261,8 +268,83 @@ function isTrustedLeafPath(path: string): boolean {
   if (path.startsWith("environment.detectedStacks[")) return true;
   if (path.startsWith("languageBreakdown[") && path.endsWith("].category")) return true;
   if (path.startsWith("modelBreakdown[") && path.endsWith("].tier")) return true;
+  if (path.startsWith("modelBreakdown[") && path.endsWith("].usageBuckets.measurementSource")) {
+    return true;
+  }
+  if (path === "subscription.billingMode") return true;
+  if (path === "subscription.repoUsage.measurementSource") return true;
+  if (path === "subscription.updatedAt") return true;
+  if (
+    path.startsWith("subscription.providerWindowsRepo[") &&
+    (path.endsWith("].provider") ||
+      path.endsWith("].rolling5h.measurementSource") ||
+      path.endsWith("].rolling7d.measurementSource"))
+  ) {
+    return true;
+  }
 
   return false;
+}
+
+function assertNoForbiddenExportFields(serialized: string): void {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(serialized);
+  } catch {
+    const lowered = serialized.toLowerCase();
+    for (const field of FORBIDDEN_EXPORT_FIELDS) {
+      if (lowered.includes(field.toLowerCase())) {
+        throw new ZeroPiiViolationError(
+          `the payload contains forbidden local-only field "${field}"`,
+        );
+      }
+    }
+    return;
+  }
+
+  const stack: unknown[] = [parsed];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (Array.isArray(current)) {
+      for (const item of current) {
+        if (item !== null && typeof item === "object") stack.push(item);
+      }
+      continue;
+    }
+    if (current !== null && typeof current === "object") {
+      for (const [key, value] of Object.entries(current as Record<string, unknown>)) {
+        const lowerKey = key.toLowerCase();
+        for (const field of FORBIDDEN_EXPORT_FIELDS) {
+          if (lowerKey.includes(field.toLowerCase())) {
+            throw new ZeroPiiViolationError(
+              `the payload contains forbidden local-only field "${field}"`,
+            );
+          }
+        }
+        if (value !== null && typeof value === "object") {
+          stack.push(value);
+        }
+      }
+    }
+  }
+}
+
+function stripForbiddenExportFields(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripForbiddenExportFields(item));
+  }
+  if (value !== null && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+      const lowerKey = key.toLowerCase();
+      if (FORBIDDEN_EXPORT_FIELDS.some((field) => lowerKey.includes(field.toLowerCase()))) {
+        continue;
+      }
+      out[key] = stripForbiddenExportFields(child);
+    }
+    return out;
+  }
+  return value;
 }
 
 /** True when a `modelBreakdown` family belongs to the closed, published vocabulary. */
@@ -342,29 +424,64 @@ function saveTelemetryIdentity(targetDir: string, anonymousProjectId: string): v
   saveTelemetry(store, targetDir);
 }
 
+export interface ExportTelemetrySnapshotOptions extends ScopedTelemetryFilter {
+  schemaVersion?: "2.0.0" | "3.0.0";
+  includeSubscription?: boolean;
+  subscription?: SubscriptionTelemetryBlock;
+  claudeProjectsDir?: string;
+  codexSessionsDir?: string;
+  nowMs?: number;
+}
+
 /**
  * Writes a validated, zero-PII diagnostic snapshot of the scanned history.
  *
- * The snapshot is confined to the target directory and sanitised before it ever reaches
- * disk, so an exported file is safe to hand to another machine unmodified.
+ * Supports backwards-compatible `snapshot-v2.json` and additive `snapshot-v3.json`
+ * (including `subscription` when present while ALWAYS stripping `providerWindowsMachine`
+ * and `devTelemetry` before serializing).
  */
 export function exportTelemetrySnapshot(
   targetDir: string = process.cwd(),
   outputPath?: string,
-  filter?: ScopedTelemetryFilter,
+  filter?: ExportTelemetrySnapshotOptions,
 ): { filePath: string; payload: AnonymousDiagnosticPayload } {
   const store = syncTelemetryFromGitNotes(targetDir, filter);
-  const payload = AnonymousDiagnosticPayloadSchema.parse(
-    buildAnonymousDiagnosticPayload(store, filter),
-  );
+  const rawPayload = buildAnonymousDiagnosticPayload(store, filter);
+
+  const wantsV3 =
+    filter?.schemaVersion === "3.0.0" ||
+    filter?.includeSubscription === true ||
+    filter?.subscription !== undefined ||
+    (outputPath !== undefined && basename(outputPath) === SNAPSHOT_V3_NAME);
+
+  let subscription = filter?.subscription ?? rawPayload.subscription;
+  if (subscription === undefined && filter?.includeSubscription === true) {
+    subscription = syncSessionUsage(targetDir, {
+      readonly: true,
+      claudeProjectsDir: filter.claudeProjectsDir,
+      codexSessionsDir: filter.codexSessionsDir,
+      nowMs: filter.nowMs,
+    });
+  }
+
+  const candidatePayload: Record<string, unknown> = {
+    ...rawPayload,
+    ...(wantsV3 ? { schemaVersion: "3.0.0" } : {}),
+    ...(subscription !== undefined ? { subscription } : {}),
+  };
+
+  // Strictly strip local-only fields (`providerWindowsMachine`, `devTelemetry`) before validation/serialization.
+  const sanitizedCandidate = stripForbiddenExportFields(candidatePayload);
+  const payload = AnonymousDiagnosticPayloadSchema.parse(sanitizedCandidate);
 
   // Pin the identity so a later export of the same repository is recognisable, and so a cohort
   // can deduplicate two snapshots instead of counting one repository twice.
   saveTelemetryIdentity(targetDir, store.anonymousProjectId);
 
+  const defaultFileName = wantsV3 ? SNAPSHOT_V3_NAME : DEFAULT_SNAPSHOT_NAME;
   const resolvedOut = confineSnapshotPath(
     targetDir,
-    outputPath ?? join(".lognexus", DEFAULT_SNAPSHOT_NAME),
+    outputPath ?? join(".lognexus", defaultFileName),
   );
 
   const serialized = `${JSON.stringify(payload, null, 2)}\n`;
@@ -513,7 +630,9 @@ function discoverChildRepoPayloads(
       if (visitedRepos.has(repoDir)) continue;
       visitedRepos.add(repoDir);
 
-      const snapshotPath = join(repoDir, ".lognexus", DEFAULT_SNAPSHOT_NAME);
+      const snapshotPathV3 = join(repoDir, ".lognexus", SNAPSHOT_V3_NAME);
+      const snapshotPathV2 = join(repoDir, ".lognexus", DEFAULT_SNAPSHOT_NAME);
+      const snapshotPath = existsSync(snapshotPathV3) ? snapshotPathV3 : snapshotPathV2;
       if (existsSync(snapshotPath)) {
         const snapshot = readSnapshot(snapshotPath);
         if (snapshot !== null && snapshot.summary.totalCommits > 0) {

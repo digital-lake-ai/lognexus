@@ -45,11 +45,27 @@ const CONFIG_PATH_PREFIXES = [
 
 const GOVERNANCE_DOC_BASENAMES = new Set(["claude.md", "agents.md", "gemini.md"]);
 
+const SERIALIZED_ASSET_EXTENSIONS = new Set([
+  ".uasset",
+  ".umap",
+  ".uproject",
+  ".uplugin",
+  ".po",
+  ".pot",
+  ".locres",
+  ".upk",
+  ".unity",
+  ".prefab",
+  ".tscn",
+  ".tres",
+  ".csv",
+]);
+
 /**
  * Buckets a changed file into a diff category without recording its path anywhere.
  *
  * Test lines are priced like source lines because they carry the same authoring effort,
- * while docs and config lines are priced as cheap boilerplate by the ROI estimator.
+ * while docs, config, and serialized engine/bulk data assets are kept out of source LOC.
  */
 export function classifyFileCategory(filePath: string): DiffCategory {
   const normalized = filePath.trim().replace(/\\/g, "/").toLowerCase();
@@ -59,6 +75,8 @@ export function classifyFileCategory(filePath: string): DiffCategory {
   const base = segments[segments.length - 1] ?? "";
   const baseWithoutExt = base.includes(".") ? base.slice(0, base.lastIndexOf(".")) : base;
   const ext = base.includes(".") ? base.slice(base.lastIndexOf(".")) : "";
+
+  if (SERIALIZED_ASSET_EXTENSIONS.has(ext)) return "serialized-asset";
 
   if (TEST_PATH_PREFIXES.some((prefix) => normalized.startsWith(prefix))) return "test";
   if (normalized.includes(".test.") || normalized.includes(".spec.")) return "test";
@@ -895,6 +913,8 @@ const TIER_2_MARKERS = [
   "sonnet",
   "openai/sol",
   "sol",
+  "openai/terra",
+  "terra",
   "gpt-4o",
   "openai/gpt",
 ];
