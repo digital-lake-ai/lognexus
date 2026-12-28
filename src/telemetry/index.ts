@@ -60,7 +60,6 @@ export {
   AnonymousCommunityPayloadSchema,
   type AnonymousDiagnosticPayload,
   AnonymousDiagnosticPayloadSchema,
-  type BillingMode,
   BillingModeSchema,
   COHORT_MEDIANS_DEFAULT,
   COHORT_TOTALS_DEFAULT,

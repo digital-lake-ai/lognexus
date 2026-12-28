@@ -472,7 +472,8 @@ function streamNewLines(
   }
   let pos = startOffset;
   let consumed = startOffset;
-  let leftover: Buffer = Buffer.alloc(0);
+  let pendingParts: Buffer[] = [];
+  let pendingBytes = 0;
   const buf = Buffer.allocUnsafe(CHUNK_BYTES);
   try {
     while (pos < stat.size) {
@@ -480,25 +481,37 @@ function streamNewLines(
       if (n <= 0) break;
       pos += n;
       const chunk = buf.subarray(0, n);
-      const data = leftover.length > 0 ? Buffer.concat([leftover, chunk]) : chunk;
       let start = 0;
-      let nl = data.indexOf(0x0a, start);
+      let nl = chunk.indexOf(0x0a, start);
       while (nl !== -1) {
-        consumed += nl - start + 1;
-        if (nl > start) onLine(data.subarray(start, nl).toString("utf8"));
+        const segLen = nl - start;
+        consumed += pendingBytes + segLen + 1;
+        if (pendingParts.length > 0) {
+          if (segLen > 0) pendingParts.push(Buffer.from(chunk.subarray(start, nl)));
+          onLine(Buffer.concat(pendingParts, pendingBytes + segLen).toString("utf8"));
+          pendingParts = [];
+          pendingBytes = 0;
+        } else if (segLen > 0) {
+          onLine(chunk.subarray(start, nl).toString("utf8"));
+        }
         start = nl + 1;
-        nl = data.indexOf(0x0a, start);
+        nl = chunk.indexOf(0x0a, start);
       }
-      leftover = start < data.length ? Buffer.from(data.subarray(start)) : Buffer.alloc(0);
+      if (start < n) {
+        pendingParts.push(Buffer.from(chunk.subarray(start, n)));
+        pendingBytes += n - start;
+      }
     }
-    if (leftover.length > 0) {
-      const tail = leftover.toString("utf8").trim();
-      if (!tail) consumed += leftover.length;
+    if (pendingBytes > 0) {
+      const tailBuf =
+        pendingParts.length === 1 ? pendingParts[0] : Buffer.concat(pendingParts, pendingBytes);
+      const tail = tailBuf.toString("utf8").trim();
+      if (!tail) consumed += pendingBytes;
       else {
         try {
           JSON.parse(tail);
           onLine(tail);
-          consumed += leftover.length;
+          consumed += pendingBytes;
         } catch {
           // Wait for remaining bytes on next incremental read.
         }

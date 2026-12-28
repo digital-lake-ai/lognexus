@@ -467,4 +467,41 @@ describe("Subscription Usage Engine — T2 collector & batch windows", () => {
     expect(trailingOnly.endsWith("/")).toBe(false);
     expect(normalizeAttributionPath("/".repeat(50_000))).toBe("/");
   });
+
+  it("streams multi-megabyte JSONL lines in linear O(N) time without quadratic copying", () => {
+    const base = tmpDir("lognexus-long-jsonl-");
+    const repo = join(base, "repo");
+    const dir = join(base, "claude", encodeClaudeProjectDirName(repo));
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, "long-lines.jsonl");
+
+    // 2.5 MB user line (> 40x the 64 KB stream chunk size) + large multi-chunk assistant line.
+    const hugeBlob = "A".repeat(2_500_000);
+    const largeAssistant = mkC(
+      repo,
+      "req_huge_1",
+      "claude-sonnet-4-6",
+      [150, 200, 3000, 90],
+      "2026-12-28T11:30:00Z",
+      [{ type: "text", text: "B".repeat(200_000) }],
+    );
+    const content = `${JSON.stringify({ type: "user", cwd: repo, message: { content: hugeBlob } })}\n${largeAssistant}\n`;
+    writeFileSync(file, content, "utf8");
+
+    const store = createEmptyUsageCursorStore();
+    const start = performance.now();
+    const res = scanClaudeSessionFile(file, store, encodeClaudeProjectDirName(repo));
+    const elapsedMs = performance.now() - start;
+
+    expect(elapsedMs).toBeLessThan(500);
+    expect(res.bytesRead).toBe(Buffer.byteLength(content, "utf8"));
+    const b = buildTokenUsageBuckets(res.events);
+    expect(b.measuredTurns).toBe(1);
+    expect(b.uncachedInputTokens).toBe(150);
+    expect(b.cacheWriteTokens).toBe(200);
+    expect(b.cacheReadTokens).toBe(3000);
+    expect(b.outputTokens).toBe(90);
+    expect(JSON.stringify(store)).not.toContain("AAAAAAAAAAAA");
+    expect(JSON.stringify(store)).not.toContain("BBBBBBBBBBBB");
+  });
 });
