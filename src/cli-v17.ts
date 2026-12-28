@@ -511,7 +511,17 @@ export async function handleReviewCli(args: readonly string[]): Promise<number> 
     case "prepare": {
       const parsed = parseCliFlags(
         rest,
-        new Set(["--task", "--verdict", "--summary", "--reviewer", "--scope", "--role"]),
+        new Set([
+          "--task",
+          "--verdict",
+          "--summary",
+          "--reviewer",
+          "--scope",
+          "--role",
+          "--cli-friction",
+          "--contract-drift",
+          "--template-ux",
+        ]),
         new Set(["--all-commits"]),
         "review prepare",
       );
@@ -535,9 +545,12 @@ export async function handleReviewCli(args: readonly string[]): Promise<number> 
       ) {
         throw new SplitScopeError(
           "REVIEW_INVALID_STATE",
-          "Usage: lognexus review prepare <taskId> --verdict <APPROVED|CHANGES_REQUESTED> --summary <text> --reviewer <identity> [--all-commits] [--scope <key>]",
+          "Usage: lognexus review prepare <taskId> --verdict <APPROVED|CHANGES_REQUESTED> --summary <text> --reviewer <identity> [--all-commits] [--cli-friction <text>] [--contract-drift <text>] [--template-ux <text>] [--scope <key>]",
         );
       }
+      const cliFriction = getLastFlagValue(parsed, "--cli-friction");
+      const contractDrift = getLastFlagValue(parsed, "--contract-drift");
+      const templateUx = getLastFlagValue(parsed, "--template-ux");
       const pending = await prepareTaskReview({
         cwd: process.cwd(),
         explicitScope: getLastFlagValue(parsed, "--scope"),
@@ -546,6 +559,9 @@ export async function handleReviewCli(args: readonly string[]): Promise<number> 
         summary,
         reviewer,
         allRangeCommits: parsed.booleans.has("--all-commits"),
+        ...(cliFriction !== undefined ? { cliFriction } : {}),
+        ...(contractDrift !== undefined ? { contractDrift } : {}),
+        ...(templateUx !== undefined ? { templateUx } : {}),
       });
       console.log(JSON.stringify(pending, null, 2));
       return 0;

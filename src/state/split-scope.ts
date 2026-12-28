@@ -30,6 +30,12 @@ import {
 } from "../utils/ntfs-io.js";
 import type { ScopeStateV2, TaskContract } from "./upstream-adapter.js";
 
+declare module "./upstream-adapter.js" {
+  interface ScopeStateV2 {
+    lastWorktreePath?: string;
+  }
+}
+
 export * from "./upstream-adapter.js";
 export {
   execGitSafe,
@@ -1173,6 +1179,7 @@ export async function initializeScopeState(params: {
     const now = new Date().toISOString();
     const linkedIssueId = params.linkedIssueId ?? existing?.linkedIssueId;
     const plannedBy = rawPlannedBy ?? existing?.plannedBy;
+    const lastWorktreePath = ws.isLinkedWorktree ? ws.worktreeRoot : existing?.lastWorktreePath;
     const guardHashes = existing?.guardHashes ?? computeLocalGuardHashes(ws.worktreeRoot);
     await atomicWriteJson(paths.stateFilePath, {
       schemaVersion: 2,
@@ -1181,6 +1188,7 @@ export async function initializeScopeState(params: {
       baseSha,
       ...(linkedIssueId !== undefined ? { linkedIssueId } : {}),
       ...(plannedBy !== undefined ? { plannedBy } : {}),
+      ...(lastWorktreePath !== undefined ? { lastWorktreePath } : {}),
       guardHashes,
       status: "ACTIVE",
       activeTask: null,
@@ -1459,6 +1467,19 @@ export async function bindWorktreeToScope(params: {
     reason: params.reason,
   };
   await atomicWriteJson(getBindingFilePath(ws), binding);
+  if (ws.isLinkedWorktree) {
+    const paths = getScopePaths(ws, scopeKey);
+    if (fs.existsSync(paths.stateFilePath)) {
+      await withScopeLock(paths.lockFilePath, scopeKey, "bind-worktree", async () => {
+        const fresh = await readJsonResilient<ScopeStateV2>(paths.stateFilePath);
+        if (!fresh || fresh.status === "ARCHIVED") return;
+        if (fresh.lastWorktreePath === ws.worktreeRoot) return;
+        fresh.lastWorktreePath = ws.worktreeRoot;
+        fresh.updatedAt = new Date().toISOString();
+        await atomicWriteJson(paths.stateFilePath, fresh);
+      });
+    }
+  }
   return binding;
 }
 
