@@ -1137,4 +1137,56 @@ describe("Audit V2 Invariant Engine (src/audit/audit-v2.ts)", () => {
       ),
     ).toBe(true);
   }, 120_000);
+
+  it("T6 (#181): passes INV-4 on a governed commit with security(#1/T1) subject prefix", async () => {
+    const fixture = await createAuditV2Repo({ withSigners: false });
+    const scopeBaseSha = git(["rev-parse", "HEAD"], fixture.repoDir);
+
+    git(["checkout", "-b", "security/1-verify-prefix", scopeBaseSha], fixture.repoDir);
+    const s1 = await initializeScopeState({
+      cwd: fixture.repoDir,
+      branch: "security/1-verify-prefix",
+      baseRefOrSha: scopeBaseSha,
+      linkedIssueId: 1,
+    });
+    if (s1.kind !== "SCOPED") throw new Error("expected SCOPED");
+    await mutateScopeState(s1, "set-t1", (st) => {
+      st.tasks.T1 = {
+        id: "T1",
+        title: "Verify security prefix",
+        allowedFiles: ["src/**"],
+        forbiddenFiles: [],
+        decisionBudget: "none",
+        decisionsUsed: 0,
+      };
+      st.activeTask = "T1";
+      return st;
+    });
+
+    await fsp.mkdir(path.join(fixture.repoDir, "src"), { recursive: true });
+    await fsp.writeFile(
+      path.join(fixture.repoDir, "src", "hardening.ts"),
+      "export const hardened = true;\n",
+      "utf8",
+    );
+    git(["add", "src/hardening.ts"], fixture.repoDir);
+    git(
+      [
+        "commit",
+        "-m",
+        "security(#1/T1): verify security prefix",
+        "-m",
+        "Authored-by: google/gemini-4-hydrogen-high (antigravity)",
+      ],
+      fixture.repoDir,
+    );
+
+    const audit = await runAuditV2({
+      cwd: fixture.repoDir,
+      baseRefOrSha: "main",
+      headRefOrSha: "HEAD",
+    });
+    expect(audit.valid).toBe(true);
+    expect(audit.checks.find((c) => c.id === "INV-4")?.passed).toBe(true);
+  }, 60_000);
 });
