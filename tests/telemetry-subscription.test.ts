@@ -6,11 +6,19 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import {
+  getSubscriptionWindowReport,
+  getTelemetryPath,
+  resolveBillingMode,
+  syncSessionUsage,
+  syncTelemetryFromGitNotes,
+} from "../src/telemetry/collector.js";
 import { classifyFileCategory, inferTierFromAuthor } from "../src/telemetry/detector.js";
 import {
   BillingModeSchema,
@@ -300,5 +308,149 @@ describe("Subscription Usage Engine — T1", () => {
     };
     const claudeEntry = Object.entries(saved.files).find(([k]) => k.startsWith("claude:"))?.[1];
     expect(claudeEntry?.seenRequestIds).toEqual(["r1", "r2"]);
+  });
+});
+
+describe("Subscription Usage Engine — T2 collector & batch windows", () => {
+  it("resolves billing_mode from .lognexus/routing.md and excludes serialized-asset from source LOC", () => {
+    const repo = tmpDir("lognexus-billing-loc-");
+    initRepo(repo);
+    expect(resolveBillingMode(repo)).toBe("subscription");
+
+    mkdirSync(join(repo, ".lognexus"), { recursive: true });
+    writeFileSync(join(repo, ".lognexus", "routing.md"), "routing: confirm\nbilling_mode: api\n");
+    expect(resolveBillingMode(repo)).toBe("api");
+    writeFileSync(join(repo, ".lognexus", "routing.md"), "# comment\nbilling_mode: hybrid\n");
+    expect(resolveBillingMode(repo)).toBe("hybrid");
+    writeFileSync(join(repo, ".lognexus", "routing.md"), "billing_mode: invalid\n");
+    expect(resolveBillingMode(repo)).toBe("subscription");
+
+    const csv = Array.from({ length: 300 }, (_, i) => `r${i},v${i}`).join("\n");
+    writeFileSync(join(repo, "catalog.csv"), `${csv}\n`);
+    git(repo, ["add", "catalog.csv"]);
+    git(repo, ["commit", "-m", "chore(#177/T2): add bulk csv asset"]);
+    const store = syncTelemetryFromGitNotes(repo, { persist: false });
+    expect(store.summary.sourceLinesAdded).toBe(0);
+    expect(store.extensions[".csv"]?.category).toBe("serialized-asset");
+  });
+
+  it("syncSessionUsage respects readonly: true and computes subscription quota metrics", () => {
+    const base = tmpDir("lognexus-sync-usage-");
+    const repo = join(base, "repo");
+    const claudeDir = join(base, "claude");
+    const codexDir = join(base, "codex");
+    initRepo(repo);
+    const pDir = join(claudeDir, encodeClaudeProjectDirName(repo));
+    mkdirSync(pDir, { recursive: true });
+    writeFileSync(
+      join(pDir, "mix.jsonl"),
+      `${[
+        mkC(repo, "r1", "claude-opus-4-6", [100, 0, 1000, 50], "2026-12-28T11:00:00Z"),
+        mkC(repo, "r2", "claude-sonnet-4-6", [200, 0, 4000, 150], "2026-12-28T11:10:00Z"),
+      ].join("\n")}\n`,
+    );
+
+    const nowMs = Date.parse("2026-12-28T12:00:00Z");
+    const attr = collectRepoAttributionPaths(repo);
+    if (!attr.gitCommonDir) throw new Error("expected gitCommonDir");
+    const cursorPath = getUsageCursorsPath(attr.gitCommonDir);
+    const ro = syncSessionUsage(repo, {
+      readonly: true,
+      claudeProjectsDir: claudeDir,
+      codexSessionsDir: codexDir,
+      nowMs,
+    });
+    expect(existsSync(cursorPath)).toBe(false);
+    expect(existsSync(getTelemetryPath(repo))).toBe(false);
+    expect(ro.billingMode).toBe("subscription");
+    expect(ro.referenceOnlyUsd).toBe(true);
+    expect(ro.handoffCacheSavedTokens).toBe(5000);
+    expect(ro.tier1QuotaPreservedPct).toBeGreaterThan(0);
+    expect(ro.providerWindowsMachine).toBeUndefined();
+
+    const rw = syncSessionUsage(repo, {
+      readonly: false,
+      claudeProjectsDir: claudeDir,
+      codexSessionsDir: codexDir,
+      nowMs,
+    });
+    expect(existsSync(cursorPath)).toBe(true);
+    expect(rw.repoUsage.effectiveQuotaUnits).toBe(ro.repoUsage.effectiveQuotaUnits);
+  });
+
+  it("getSubscriptionWindowReport does single-pass reposRoot scan, ignores symlinks, and does 0 readonly writes", () => {
+    const base = tmpDir("lognexus-batch-");
+    const root = join(base, "repos");
+    const alpha = join(root, "alpha");
+    const beta = join(root, "beta");
+    const extRepo = join(base, "ext-repo");
+    const claudeDir = join(base, "claude");
+    const codexDir = join(base, "codex");
+    initRepo(alpha);
+    initRepo(beta);
+    initRepo(extRepo);
+    symlinkSync(extRepo, join(root, "linked-ext"), "dir");
+
+    mkdirSync(join(beta, ".lognexus"), { recursive: true });
+    writeFileSync(join(beta, ".lognexus", "routing.md"), "billing_mode: api\n");
+
+    const alphaDir = join(claudeDir, encodeClaudeProjectDirName(alpha));
+    mkdirSync(alphaDir, { recursive: true });
+    writeFileSync(
+      join(alphaDir, "a.jsonl"),
+      `${mkC(alpha, "a1", "claude-sonnet-4-6", [300, 200, 1000, 100], "2026-12-28T10:30:00Z")}\n`,
+    );
+
+    mkdirSync(codexDir, { recursive: true });
+    const metaBeta = JSON.stringify({
+      timestamp: "2026-12-28T11:00:00Z",
+      type: "session_meta",
+      payload: { cwd: beta, model: "openai/terra" },
+    });
+    const metaExt = JSON.stringify({
+      timestamp: "2026-12-28T11:15:00Z",
+      type: "session_meta",
+      payload: { cwd: extRepo, model: "gpt-5.4" },
+    });
+    writeFileSync(
+      join(codexDir, "b.jsonl"),
+      `${[metaBeta, mkX("2026-12-28T11:05:00Z", [800, 300, 120, 20])].join("\n")}\n`,
+    );
+    writeFileSync(
+      join(codexDir, "ext.jsonl"),
+      `${[metaExt, mkX("2026-12-28T11:20:00Z", [1000, 0, 200, 50])].join("\n")}\n`,
+    );
+
+    const nowMs = Date.parse("2026-12-28T12:00:00Z");
+    const rep = getSubscriptionWindowReport({
+      reposRoot: root,
+      readonly: true,
+      claudeProjectsDir: claudeDir,
+      codexSessionsDir: codexDir,
+      nowMs,
+    });
+    const parsed = SubscriptionWindowsBatchReportSchema.parse(rep);
+    expect(parsed.schemaVersion).toBe("3.0.0");
+    expect(parsed.machineWindows).toEqual([]);
+    expect(parsed.repos).toHaveLength(2);
+    expect(parsed.repos.find((r) => r.repoPath.endsWith("/alpha"))?.billingMode).toBe(
+      "subscription",
+    );
+    expect(parsed.repos.find((r) => r.repoPath.endsWith("/beta"))?.billingMode).toBe("api");
+    expect(existsSync(join(alpha, ".git", "lognexus", "usage-cursors.json"))).toBe(false);
+    expect(existsSync(join(beta, ".git", "lognexus", "usage-cursors.json"))).toBe(false);
+
+    const machine = getSubscriptionWindowReport({
+      reposRoot: root,
+      includeMachineWide: true,
+      readonly: true,
+      claudeProjectsDir: claudeDir,
+      codexSessionsDir: codexDir,
+      nowMs,
+    });
+    expect(machine.machineWindows).toHaveLength(2);
+    expect(
+      machine.machineWindows.find((w) => w.provider === "openai")?.rolling5h.measuredTurns,
+    ).toBe(2);
   });
 });

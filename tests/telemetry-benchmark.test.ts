@@ -1011,4 +1011,121 @@ describe("Zero-PII Snapshot Exporter & Cohort Benchmark", () => {
       expect(cohort.weekly?.reduce((s, b) => s + b.commits, 0)).toBe(3);
     });
   });
+
+  describe("v3 subscription snapshots and Zero-PII machine/devTelemetry guards", () => {
+    it("assertZeroPiiLeakage rejects providerWindowsMachine and devTelemetry fields", () => {
+      const withMachine = JSON.stringify({
+        schemaVersion: "3.0.0",
+        subscription: {
+          billingMode: "subscription",
+          providerWindowsMachine: [{ provider: "anthropic" }],
+        },
+      });
+      expect(() => assertZeroPiiLeakage(withMachine)).toThrow(ZeroPiiViolationError);
+
+      const withDevTelemetry = JSON.stringify({
+        schemaVersion: "3.0.0",
+        devTelemetry: { localNotes: "private" },
+      });
+      expect(() => assertZeroPiiLeakage(withDevTelemetry)).toThrow(ZeroPiiViolationError);
+
+      // Non-JSON fallback also rejects forbidden local-only field names.
+      expect(() => assertZeroPiiLeakage("not-json providerWindowsMachine=1")).toThrow(
+        ZeroPiiViolationError,
+      );
+      expect(() => assertZeroPiiLeakage("not-json devTelemetry=1")).toThrow(ZeroPiiViolationError);
+    });
+
+    it("exports additive snapshot-v3.json stripping providerWindowsMachine/devTelemetry while preserving v2+v3 cohort compatibility", () => {
+      const projectV2 = makeProject("cohort-v2-compat", "package.json", 40);
+      const projectV3 = makeProject("cohort-v3-compat", "package.json", 60);
+      const cohortDir = mkdtempSync(join(tmpdir(), "lognexus-cohort-v2-v3-"));
+      created.push(cohortDir);
+
+      // Export legacy v2 snapshot.
+      const v2Export = exportTelemetrySnapshot(projectV2);
+      expect(v2Export.filePath.endsWith("snapshot-v2.json")).toBe(true);
+      expect(v2Export.payload.schemaVersion).toBe("2.0.0");
+      writeFileSync(join(cohortDir, "p-v2.json"), readFileSync(v2Export.filePath, "utf8"), "utf8");
+
+      // Export additive v3 snapshot with injected local-only fields that MUST be stripped.
+      const dirtySubscription = {
+        billingMode: "subscription" as const,
+        repoUsage: {
+          uncachedInputTokens: 400,
+          cacheWriteTokens: 100,
+          cacheReadTokens: 2000,
+          outputTokens: 150,
+          reasoningTokens: 0,
+          totalRawTokens: 2650,
+          effectiveQuotaUnits: 1325,
+          cacheHitRatioPct: 80,
+          measuredTurns: 2,
+          measurementSource: "measured-local-log" as const,
+        },
+        tier1QuotaPreservedPct: 75,
+        handoffCacheSavedTokens: 2000,
+        apiEquivalentUsd: 0.05,
+        referenceOnlyUsd: true,
+        providerWindowsRepo: [],
+        providerWindowsMachine: [
+          {
+            provider: "anthropic",
+            rolling5h: {
+              uncachedInputTokens: 1,
+              cacheWriteTokens: 0,
+              cacheReadTokens: 0,
+              outputTokens: 1,
+              reasoningTokens: 0,
+              totalRawTokens: 2,
+              effectiveQuotaUnits: 5,
+              cacheHitRatioPct: 0,
+              measuredTurns: 1,
+              measurementSource: "measured-local-log" as const,
+            },
+            rolling7d: {
+              uncachedInputTokens: 1,
+              cacheWriteTokens: 0,
+              cacheReadTokens: 0,
+              outputTokens: 1,
+              reasoningTokens: 0,
+              totalRawTokens: 2,
+              effectiveQuotaUnits: 5,
+              cacheHitRatioPct: 0,
+              measuredTurns: 1,
+              measurementSource: "measured-local-log" as const,
+            },
+            tier1EffectiveQuotaUnits7d: 5,
+            offloadedEffectiveQuotaUnits7d: 0,
+          },
+        ],
+        devTelemetry: { privateFlag: true },
+        updatedAt: "2026-12-28T12:00:00.000Z",
+      };
+
+      const v3Export = exportTelemetrySnapshot(projectV3, undefined, {
+        schemaVersion: "3.0.0",
+        subscription: dirtySubscription,
+      });
+
+      expect(v3Export.filePath.endsWith("snapshot-v3.json")).toBe(true);
+      expect(v3Export.payload.schemaVersion).toBe("3.0.0");
+      expect(v3Export.payload.subscription).toBeDefined();
+      expect(v3Export.payload.subscription?.providerWindowsMachine).toBeUndefined();
+
+      const rawV3 = readFileSync(v3Export.filePath, "utf8");
+      expect(rawV3).not.toContain("providerWindowsMachine");
+      expect(rawV3).not.toContain("devTelemetry");
+      expect(() => assertZeroPiiLeakage(rawV3)).not.toThrow();
+
+      writeFileSync(join(cohortDir, "p-v3.json"), rawV3, "utf8");
+
+      // Cohort aggregator seamlessly merges snapshot-v2.json and snapshot-v3.json.
+      const cohort = aggregateBenchmarkCohort([cohortDir]);
+      expect(cohort.cohortSize).toBe(2);
+      expect(cohort.totals.commits).toBe(
+        v2Export.payload.summary.totalCommits + v3Export.payload.summary.totalCommits,
+      );
+    });
+  });
 });

@@ -1,7 +1,15 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  type Dirent,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { join, resolve } from "node:path";
 import { extractTrailers, SUBJECT_TASK_PATTERN } from "../audit/audit.js";
 import { validateGitReference } from "../git/safe.js";
 import { parseNoteRecords } from "../notes/ndjson-notes.js";
@@ -18,16 +26,35 @@ import {
 } from "./detector.js";
 import {
   type AnonymousDiagnosticPayload,
+  type BillingMode,
+  BillingModeSchema,
   DEFAULT_TELEMETRY_SUMMARY,
   type DiffCategory,
   type ExtensionStat,
   type ModelStat,
+  type SubscriptionRepoWindowReport,
+  type SubscriptionTelemetryBlock,
+  SubscriptionTelemetryBlockSchema,
+  type SubscriptionWindowsBatchReport,
+  SubscriptionWindowsBatchReportSchema,
   TELEMETRY_POLICY_VERSION,
   type TelemetryMode,
   type TelemetryStore,
   TelemetryStoreSchema,
   type WeeklyTelemetryBucket,
 } from "./schema.js";
+import {
+  buildProviderWindowUsages,
+  buildTokenUsageBuckets,
+  collectRepoAttributionPaths,
+  eventMatchesAttribution,
+  loadUsageCursors,
+  matchEventToBestRepo,
+  type RepoAttributionInfo,
+  type SessionUsageEvent,
+  saveUsageCursors,
+  scanAllSessionSources,
+} from "./session-adapters.js";
 
 /**
  * Restricts a telemetry recomputation to a single issue, date range or branch.
@@ -196,7 +223,7 @@ function accumulateModelPricing(
     const added = Number.isFinite(lines) ? (lines ?? 0) : 0;
     if (category === "source" || category === "test") {
       model.sourceLinesAdded += added;
-    } else {
+    } else if (category === "docs" || category === "config") {
       model.docsLinesAdded += added;
     }
   }
@@ -258,6 +285,9 @@ function accumulateCategoryLines(
     summary.docsLinesAdded += linesAdded;
   } else if (category === "config") {
     summary.configLinesAdded += linesAdded;
+  } else if (category === "serialized-asset") {
+    // Serialized/engine/bulk data assets are non-source and excluded from source LOC/USD heuristics.
+    return;
   } else {
     summary.sourceLinesAdded += linesAdded;
     summary.sourceLinesDeleted += linesDeleted;
@@ -1397,6 +1427,12 @@ export function buildAnonymousDiagnosticPayload(
   filter?: ScopedTelemetryFilter,
 ): AnonymousDiagnosticPayload {
   const timestamp = new Date().toISOString();
+  let safeSubscription: SubscriptionTelemetryBlock | undefined;
+  if (store.subscription !== undefined) {
+    const { providerWindowsMachine: _omitted, ...repoOnlySubscription } = store.subscription;
+    safeSubscription = repoOnlySubscription;
+  }
+
   const payload: AnonymousDiagnosticPayload = {
     schemaVersion: "2.0.0",
     anonymousProjectId: store.anonymousProjectId,
@@ -1413,6 +1449,7 @@ export function buildAnonymousDiagnosticPayload(
     ...(store.weeklyBuckets !== undefined && store.weeklyBuckets.length > 0
       ? { weeklyBuckets: store.weeklyBuckets.slice(-12) }
       : {}),
+    ...(safeSubscription !== undefined ? { subscription: safeSubscription } : {}),
     generatedAt: timestamp,
     dispatchedAt: timestamp,
   };
@@ -1429,3 +1466,274 @@ export function buildAnonymousDiagnosticPayload(
 }
 
 export const buildAnonymousCommunityPayload = buildAnonymousDiagnosticPayload;
+
+const BILLING_MODE_LINE_PATTERN = /^\s*(?:-\s*)?billing_mode\s*:\s*["']?([a-zA-Z_-]+)["']?/i;
+
+/**
+ * Reads `billing_mode:` directly from `.lognexus/routing.md` without external dependencies.
+ * Defaults to `"subscription"` when absent or unrecognized.
+ */
+export function resolveBillingMode(targetDir: string = process.cwd()): BillingMode {
+  const routingPath = join(targetDir, ".lognexus", "routing.md");
+  if (!existsSync(routingPath)) return "subscription";
+
+  try {
+    const stat = lstatSync(routingPath);
+    if (stat.isSymbolicLink() || !stat.isFile()) return "subscription";
+    const content = readFileSync(routingPath, "utf8");
+    const lines = content.split(/\r?\n/);
+    for (const rawLine of lines) {
+      const trimmed = rawLine.trim();
+      if (trimmed.startsWith("#")) continue;
+      const match = trimmed.match(BILLING_MODE_LINE_PATTERN);
+      if (!match?.[1]) continue;
+      const parsed = BillingModeSchema.safeParse(match[1].toLowerCase());
+      if (parsed.success) return parsed.data;
+    }
+  } catch {
+    // Fall back to default billing mode on unreadable routing file.
+  }
+
+  return "subscription";
+}
+
+const REFERENCE_USD_PER_MTOK: Record<
+  "tier-1" | "tier-2" | "tier-3",
+  { input: number; output: number }
+> = {
+  "tier-1": { input: 15, output: 75 },
+  "tier-2": { input: 3, output: 15 },
+  "tier-3": { input: 0.8, output: 4 },
+};
+
+function computeApiEquivalentUsd(events: readonly SessionUsageEvent[]): number {
+  let totalUsd = 0;
+  for (const event of events) {
+    const rates = REFERENCE_USD_PER_MTOK[event.tier] ?? REFERENCE_USD_PER_MTOK["tier-2"];
+    const effectiveInputTokens =
+      event.uncachedInputTokens + 1.25 * event.cacheWriteTokens + 0.1 * event.cacheReadTokens;
+    const inputUsd = (effectiveInputTokens / 1_000_000) * rates.input;
+    const outputUsd = (event.outputTokens / 1_000_000) * rates.output;
+    totalUsd += inputUsd + outputUsd;
+  }
+  return round6(totalUsd);
+}
+
+function buildSubscriptionTelemetryBlock(
+  events: readonly SessionUsageEvent[],
+  billingMode: BillingMode,
+  nowMs: number,
+): SubscriptionTelemetryBlock {
+  const repoUsage = buildTokenUsageBuckets(events, "measured-local-log");
+  const providerWindowsRepo = buildProviderWindowUsages(events, nowMs);
+
+  let tier1Eqtu7d = 0;
+  let offloadedEqtu7d = 0;
+  for (const pw of providerWindowsRepo) {
+    tier1Eqtu7d += pw.tier1EffectiveQuotaUnits7d;
+    offloadedEqtu7d += pw.offloadedEffectiveQuotaUnits7d;
+  }
+
+  let tier1QuotaPreservedPct = 0;
+  const total7d = tier1Eqtu7d + offloadedEqtu7d;
+  if (total7d > 0) {
+    tier1QuotaPreservedPct = Number(((offloadedEqtu7d / total7d) * 100).toFixed(2));
+  } else if (events.length > 0) {
+    let tier1All = 0;
+    let offloadedAll = 0;
+    for (const ev of events) {
+      if (ev.tier === "tier-1") tier1All += ev.effectiveQuotaUnits;
+      else offloadedAll += ev.effectiveQuotaUnits;
+    }
+    const totalAll = tier1All + offloadedAll;
+    if (totalAll > 0) {
+      tier1QuotaPreservedPct = Number(((offloadedAll / totalAll) * 100).toFixed(2));
+    }
+  }
+
+  return SubscriptionTelemetryBlockSchema.parse({
+    billingMode,
+    repoUsage,
+    tier1QuotaPreservedPct: Math.min(100, Math.max(0, tier1QuotaPreservedPct)),
+    handoffCacheSavedTokens: repoUsage.cacheReadTokens,
+    apiEquivalentUsd: computeApiEquivalentUsd(events),
+    referenceOnlyUsd: billingMode !== "api",
+    providerWindowsRepo,
+    updatedAt: new Date(nowMs).toISOString(),
+  });
+}
+
+export interface SyncSessionUsageOptions {
+  readonly?: boolean;
+  includeWorktrees?: boolean;
+  claudeProjectsDir?: string;
+  codexSessionsDir?: string;
+  nowMs?: number;
+}
+
+/**
+ * Synchronizes local session token usage (Claude Code & Codex CLI) for a single repository
+ * and its attributed worktrees. Performs 0 filesystem writes when `readonly: true`.
+ */
+export function syncSessionUsage(
+  targetDir: string = process.cwd(),
+  options: SyncSessionUsageOptions = {},
+): SubscriptionTelemetryBlock {
+  const readonly = options.readonly === true;
+  const nowMs = options.nowMs ?? Date.now();
+  const billingMode = resolveBillingMode(targetDir);
+  const attribution = collectRepoAttributionPaths(targetDir, {
+    includeWorktrees: options.includeWorktrees !== false,
+  });
+
+  const cursorStore = loadUsageCursors(attribution.gitCommonDir);
+  const scan = scanAllSessionSources({
+    claudeProjectsDir: options.claudeProjectsDir,
+    codexSessionsDir: options.codexSessionsDir,
+    readonly,
+    cursorStore,
+  });
+
+  if (!readonly && scan.cursorsModified) {
+    saveUsageCursors(attribution.gitCommonDir, scan.cursorStore, false);
+  }
+
+  const repoEvents = scan.events.filter((ev) => eventMatchesAttribution(ev, attribution));
+  return buildSubscriptionTelemetryBlock(repoEvents, billingMode, nowMs);
+}
+
+export interface SubscriptionWindowReportOptions {
+  dirs?: string[];
+  reposRoot?: string;
+  includeMachineWide?: boolean;
+  readonly?: boolean;
+  claudeProjectsDir?: string;
+  codexSessionsDir?: string;
+  nowMs?: number;
+}
+
+function discoverChildGitRepos(reposRoot: string): string[] {
+  const resolvedRoot = resolve(reposRoot);
+  if (!existsSync(resolvedRoot)) return [];
+
+  let rootStat: ReturnType<typeof lstatSync>;
+  try {
+    rootStat = lstatSync(resolvedRoot);
+    if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return [];
+  } catch {
+    return [];
+  }
+
+  let entries: Dirent[];
+  try {
+    entries = readdirSync(resolvedRoot, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  const repos: string[] = [];
+  for (const entry of entries) {
+    if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+    if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
+    const childDir = join(resolvedRoot, entry.name);
+    const gitMarker = join(childDir, ".git");
+    if (!existsSync(gitMarker)) continue;
+    try {
+      const markerStat = lstatSync(gitMarker);
+      if (markerStat.isSymbolicLink()) continue;
+      if (markerStat.isDirectory() || markerStat.isFile()) {
+        repos.push(childDir);
+      }
+    } catch {
+      // Ignore unreadable child markers.
+    }
+  }
+  return repos;
+}
+
+/**
+ * Single-pass batch report of rolling 5h/7d subscription windows across multiple repositories.
+ * Scans configured session JSONL directories once, skips symlinks when discovering child repos
+ * under `reposRoot`, and performs 0 filesystem writes when `readonly: true` (default).
+ */
+export function getSubscriptionWindowReport(
+  options: SubscriptionWindowReportOptions = {},
+): SubscriptionWindowsBatchReport {
+  const startedAt = Date.now();
+  const nowMs = options.nowMs ?? startedAt;
+  const readonly = options.readonly ?? true;
+
+  const candidateDirs: string[] = [];
+  if (options.dirs) {
+    for (const dir of options.dirs) {
+      candidateDirs.push(resolve(dir));
+    }
+  }
+  if (options.reposRoot) {
+    for (const childRepo of discoverChildGitRepos(options.reposRoot)) {
+      candidateDirs.push(childRepo);
+    }
+  }
+
+  const attributionByRoot = new Map<string, RepoAttributionInfo>();
+  for (const dir of candidateDirs) {
+    if (!existsSync(dir)) continue;
+    try {
+      const stat = lstatSync(dir);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) continue;
+    } catch {
+      continue;
+    }
+    const attr = collectRepoAttributionPaths(dir, { includeWorktrees: true });
+    if (!attributionByRoot.has(attr.mainRepoRoot)) {
+      attributionByRoot.set(attr.mainRepoRoot, attr);
+    }
+  }
+
+  const attributions = [...attributionByRoot.values()].sort((a, b) =>
+    a.mainRepoRoot.localeCompare(b.mainRepoRoot),
+  );
+
+  // Single pass over all session JSONL sources.
+  const scan = scanAllSessionSources({
+    claudeProjectsDir: options.claudeProjectsDir,
+    codexSessionsDir: options.codexSessionsDir,
+    readonly,
+  });
+
+  const eventsByRepo = new Map<string, SessionUsageEvent[]>();
+  for (const attr of attributions) {
+    eventsByRepo.set(attr.mainRepoRoot, []);
+  }
+
+  for (const event of scan.events) {
+    const matched = matchEventToBestRepo(event, attributions);
+    if (matched) {
+      eventsByRepo.get(matched.mainRepoRoot)?.push(event);
+    }
+  }
+
+  const repos: SubscriptionRepoWindowReport[] = [];
+  for (const attr of attributions) {
+    const repoEvents = eventsByRepo.get(attr.mainRepoRoot) ?? [];
+    const billingMode = resolveBillingMode(attr.mainRepoRoot);
+    const subscription = buildSubscriptionTelemetryBlock(repoEvents, billingMode, nowMs);
+    repos.push({
+      repoPath: attr.mainRepoRoot,
+      billingMode,
+      subscription,
+    });
+  }
+
+  const machineWindows =
+    options.includeMachineWide === true ? buildProviderWindowUsages(scan.events, nowMs) : [];
+
+  const elapsedMs = Math.max(0, Date.now() - startedAt);
+  return SubscriptionWindowsBatchReportSchema.parse({
+    schemaVersion: "3.0.0",
+    generatedAt: new Date(nowMs).toISOString(),
+    elapsedMs,
+    machineWindows,
+    repos,
+  });
+}
