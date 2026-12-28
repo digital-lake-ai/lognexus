@@ -8,6 +8,7 @@ import {
   parseRoutingGatePolicy,
   prepareTaskReview,
   REVIEW_DEV_TELEMETRY_MAX_LENGTH,
+  type ReviewAttestationV1,
   readPendingReview,
   readRangeCommits,
   resolveEnforcedGateFromRef,
@@ -529,12 +530,17 @@ describe("Opt-In sshsig Review Attestation Engine (src/audit/sshsig-review.ts)",
   it("T2 (#175): sanitizes devTelemetry (500-char cap), keeps Zero OSS Note Leak, resolves archived reviews and tipSha, and tracks lastWorktreePath", async () => {
     const { repo, keyPath } = await setupReviewFixtureRepo();
 
-    // Sanitization & 500-char cap
+    // Sanitization (C0, DEL, ANSI CSI/OSC, and C1 controls U+0080-U+009F) & 500-char cap
     expect(
       sanitizeReviewDevTelemetryField("  \u001b[31mflag\u001b[0m\x00\x07\n\tneeds   cleanup\x7f  "),
     ).toBe("flag needs cleanup");
     expect(
-      sanitizeReviewDevTelemetryField("\u001b]0;title\u0007\u001b[1;32m  \n\t\x01  "),
+      sanitizeReviewDevTelemetryField(
+        "c1\u0080\u0085\u008f\u0090\u009b31m-clean-\u009c\u009d\u009fend",
+      ),
+    ).toBe("c1-clean-end");
+    expect(
+      sanitizeReviewDevTelemetryField("\u001b]0;title\u0007\u001b[1;32m\u0080\u009f  \n\t\x01  "),
     ).toBeNull();
     const oversized = `prefix ${"x".repeat(600)}`;
     const capped = sanitizeReviewDevTelemetryField(oversized);
@@ -584,12 +590,19 @@ describe("Opt-In sshsig Review Attestation Engine (src/audit/sshsig-review.ts)",
       [TEST_TTY_BYPASS_SYMBOL]: true,
     });
     expect("devTelemetry" in (attestation as unknown as Record<string, unknown>)).toBe(false);
-    const canonicalPayload = buildCanonicalReviewPayload({
-      ...attestation,
-      ...({ devTelemetry: pendingWithTelemetry.devTelemetry } as Record<string, unknown>),
-    });
+    const canonicalPayload = buildCanonicalReviewPayload(attestation);
     expect(canonicalPayload).not.toContain("devTelemetry");
     expect(canonicalPayload).not.toContain("Extra flag needed on retry");
+
+    // T3 (#175): injecting unsigned devTelemetry into a signed attestation must NOT verify
+    const injectedAttestation = {
+      ...attestation,
+      ...({ devTelemetry: pendingWithTelemetry.devTelemetry } as Record<string, unknown>),
+    } as ReviewAttestationV1;
+    expect(buildCanonicalReviewPayload(injectedAttestation)).toContain("devTelemetry");
+    const allowedSigners = fs.readFileSync(path.join(repo, ".lognexus", "allowed_signers"), "utf8");
+    const injectedCheck = await verifyAttestationSignature(injectedAttestation, allowedSigners);
+    expect(injectedCheck.valid).toBe(false);
 
     const storedNotes = readCommitNotes(repo, pendingWithTelemetry.tipSha, REVIEWS_NOTES_REF);
     expect(storedNotes.records).toHaveLength(1);
@@ -606,6 +619,28 @@ describe("Opt-In sshsig Review Attestation Engine (src/audit/sshsig-review.ts)",
       env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
     });
     expect(verified.valid).toBe(true);
+
+    // Tampered note with unsigned devTelemetry fails verifyBranchReviews fail-closed
+    const tamperedReviewNotes = new Map([
+      [
+        pendingWithTelemetry.tipSha,
+        {
+          records: [injectedAttestation],
+          malformedLines: [],
+          isLegacyMultiline: false,
+        },
+      ],
+    ]);
+    const tamperedBranchVerify = await verifyBranchReviews({
+      cwd: repo,
+      baseRefOrSha: "main",
+      headRefOrSha: "HEAD",
+      signersFromRef: "main",
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+      preloaded: { reviewNotes: tamperedReviewNotes },
+    });
+    expect(tamperedBranchVerify.valid).toBe(false);
+    expect(tamperedBranchVerify.errors.some((e) => e.includes("devTelemetry"))).toBe(true);
 
     // Linked worktree persists lastWorktreePath on scope state and survives archiving
     const wtParent = await makeTempDir("lognexus-review-wt-");

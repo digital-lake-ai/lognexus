@@ -406,7 +406,7 @@ export function sanitizeReviewDevTelemetryField(raw: string | null | undefined):
       out += " ";
       continue;
     }
-    if (code <= 0x1f || code === 0x7f) {
+    if (code <= 0x1f || code === 0x7f || (code >= 0x80 && code <= 0x9f)) {
       continue;
     }
     out += raw[i];
@@ -802,7 +802,6 @@ export function buildCanonicalReviewPayload(
 ): string {
   const clone: Record<string, unknown> = { ...(attestation as Record<string, unknown>) };
   delete clone.sig;
-  delete clone.devTelemetry;
   return canonicalizeJson(clone);
 }
 
@@ -1151,6 +1150,9 @@ export async function verifyAttestationSignature(
   allowedSignersContent: string,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<{ valid: boolean; error?: string }> {
+  if (Object.hasOwn(attestation, "devTelemetry")) {
+    return { valid: false, error: "Attestation must not contain devTelemetry." };
+  }
   if (!attestation.sig || !attestation.signer) {
     return { valid: false, error: "Attestation missing signer or sig." };
   }
