@@ -20,6 +20,7 @@ import {
   isInvalidPlaceholderIdentity,
   isValidFullBlobOid,
   isValidRatifiedValue,
+  parseScopeIdentifier,
   resolveScope,
 } from "../state/split-scope.js";
 import {
@@ -56,6 +57,14 @@ export type ReviewVerdict = "APPROVED" | "CHANGES_REQUESTED";
 export type ReviewGateMode = "intra-fleet" | "cross-vendor" | "advisory" | "off";
 export type ReviewGatePolicy = ReviewGateMode | "auto";
 
+export const REVIEW_DEV_TELEMETRY_MAX_LENGTH = 500;
+
+export interface ReviewDevTelemetry {
+  cliFriction: string | null;
+  contractDrift: string | null;
+  templateUx: string | null;
+}
+
 export interface PendingReviewRecord {
   v: 1;
   scope: string;
@@ -76,6 +85,7 @@ export interface PendingReviewRecord {
   enforcedGate?: ReviewGateMode;
   observedPairing?: ObservedReviewPairing;
   preparedAt: string;
+  devTelemetry?: ReviewDevTelemetry | null;
 }
 
 export interface ReviewAttestationV1 {
@@ -326,6 +336,109 @@ export function assertCleanCommitMetadata(commit: ParsedCommitMeta): string {
   return author;
 }
 
+/** Sanitizes a local review dev-telemetry field to a single safe line capped at 500 chars. */
+export function sanitizeReviewDevTelemetryField(raw: string | null | undefined): string | null {
+  if (typeof raw !== "string") return null;
+  let out = "";
+  const len = raw.length;
+  for (let i = 0; i < len; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code === 0x1b) {
+      const next = i + 1 < len ? raw.charCodeAt(i + 1) : -1;
+      if (next === 0x5b) {
+        // CSI: ESC [ ... final byte (0x40-0x7e)
+        i += 2;
+        while (i < len) {
+          const c = raw.charCodeAt(i);
+          if (c >= 0x40 && c <= 0x7e) break;
+          i += 1;
+        }
+        continue;
+      }
+      if (next === 0x5d) {
+        // OSC: ESC ] ... (BEL or ST)
+        i += 2;
+        while (i < len) {
+          const c = raw.charCodeAt(i);
+          if (c === 0x07) break;
+          if (c === 0x1b && i + 1 < len && raw.charCodeAt(i + 1) === 0x5c) {
+            i += 1;
+            break;
+          }
+          i += 1;
+        }
+        continue;
+      }
+      if (next === 0x50 || next === 0x58 || next === 0x5e || next === 0x5f) {
+        // DCS/SOS/PM/APC: ESC <type> ... ST
+        i += 2;
+        while (i < len) {
+          if (raw.charCodeAt(i) === 0x1b && i + 1 < len && raw.charCodeAt(i + 1) === 0x5c) {
+            i += 1;
+            break;
+          }
+          i += 1;
+        }
+        continue;
+      }
+      if (next >= 0x20 && next <= 0x7e) {
+        i += 1;
+        if (next <= 0x2f) {
+          while (i + 1 < len) {
+            const c = raw.charCodeAt(i + 1);
+            i += 1;
+            if (c >= 0x30 && c <= 0x7e) break;
+          }
+        }
+      }
+      continue;
+    }
+    if (code === 0x9b) {
+      i += 1;
+      while (i < len) {
+        const c = raw.charCodeAt(i);
+        if (c >= 0x40 && c <= 0x7e) break;
+        i += 1;
+      }
+      continue;
+    }
+    if (code >= 0x09 && code <= 0x0d) {
+      out += " ";
+      continue;
+    }
+    if (code <= 0x1f || code === 0x7f || (code >= 0x80 && code <= 0x9f)) {
+      continue;
+    }
+    out += raw[i];
+  }
+  const collapsed = out.replace(/\s+/g, " ").trim();
+  if (!collapsed) return null;
+  return collapsed.length > REVIEW_DEV_TELEMETRY_MAX_LENGTH
+    ? collapsed.slice(0, REVIEW_DEV_TELEMETRY_MAX_LENGTH).trimEnd()
+    : collapsed;
+}
+
+function normalizeReviewDevTelemetry(params: {
+  cliFriction?: string | null;
+  contractDrift?: string | null;
+  templateUx?: string | null;
+  devTelemetry?: Partial<ReviewDevTelemetry> | null;
+}): ReviewDevTelemetry | undefined {
+  const cliFriction = sanitizeReviewDevTelemetryField(
+    params.cliFriction !== undefined ? params.cliFriction : params.devTelemetry?.cliFriction,
+  );
+  const contractDrift = sanitizeReviewDevTelemetryField(
+    params.contractDrift !== undefined ? params.contractDrift : params.devTelemetry?.contractDrift,
+  );
+  const templateUx = sanitizeReviewDevTelemetryField(
+    params.templateUx !== undefined ? params.templateUx : params.devTelemetry?.templateUx,
+  );
+  if (cliFriction === null && contractDrift === null && templateUx === null) {
+    return undefined;
+  }
+  return { cliFriction, contractDrift, templateUx };
+}
+
 /** Prepares `<scopeDir>/reviews/<taskId>.pending.json` after validating role, commits, and review gate. */
 export async function prepareTaskReview(params: {
   cwd?: string;
@@ -336,6 +449,10 @@ export async function prepareTaskReview(params: {
   reviewer: string;
   allRangeCommits?: boolean;
   gateMode?: ReviewGateMode;
+  cliFriction?: string | null;
+  contractDrift?: string | null;
+  templateUx?: string | null;
+  devTelemetry?: Partial<ReviewDevTelemetry> | null;
   env?: NodeJS.ProcessEnv;
 }): Promise<PendingReviewRecord> {
   const env = params.env ?? process.env;
@@ -414,6 +531,7 @@ export async function prepareTaskReview(params: {
   const observedPairing = classifyReviewPairing(rawCommitAuthors, params.reviewer);
   const firstCommit = taskCommits[0] as ParsedCommitMeta;
   const lastCommit = taskCommits[taskCommits.length - 1] as ParsedCommitMeta;
+  const devTelemetry = normalizeReviewDevTelemetry(params);
   const pending: PendingReviewRecord = {
     v: 1,
     scope: resolved.scopeKey,
@@ -437,6 +555,7 @@ export async function prepareTaskReview(params: {
     enforcedGate,
     observedPairing,
     preparedAt: new Date().toISOString(),
+    ...(devTelemetry ? { devTelemetry } : {}),
   };
 
   await withScopeLock(
@@ -466,58 +585,214 @@ export async function readPendingReview(params: {
   return readJsonResilient<PendingReviewRecord>(pendingPath);
 }
 
-/**
- * Resolves the pending review for `taskId` when specified, or scans `<scopeDir>/reviews/*.pending.json`
- * and returns the newest valid pending review in reverse natural task ID order (`T10 > T2 > T1`).
- */
-export async function resolveLatestPendingReview(
-  params: { cwd?: string; explicitScope?: string; taskId?: string; env?: NodeJS.ProcessEnv } = {},
-): Promise<PendingReviewRecord | null> {
-  if (params.taskId !== undefined) {
-    return readPendingReview({
-      cwd: params.cwd,
-      explicitScope: params.explicitScope,
-      taskId: params.taskId,
-      env: params.env,
-    });
+function parsePreparedAtMs(value: unknown): number {
+  if (typeof value !== "string") return Number.NEGATIVE_INFINITY;
+  const ms = Date.parse(value);
+  return Number.isNaN(ms) ? Number.NEGATIVE_INFINITY : ms;
+}
+
+function comparePendingRecordsNewestFirst(a: PendingReviewRecord, b: PendingReviewRecord): number {
+  const timeDiff = parsePreparedAtMs(b.preparedAt) - parsePreparedAtMs(a.preparedAt);
+  if (timeDiff !== 0) return timeDiff;
+  const taskDiff = compareTaskIdsNatural(b.task, a.task);
+  if (taskDiff !== 0) return taskDiff;
+  return a.scope.localeCompare(b.scope, "en");
+}
+
+async function collectPendingReviewsFromScopeDir(
+  scopeDir: string,
+  filter: { taskId?: string; tipShaLower?: string },
+): Promise<PendingReviewRecord[]> {
+  const reviewsDir = path.resolve(scopeDir, "reviews");
+  let stat: fs.Stats;
+  try {
+    stat = await fsp.lstat(reviewsDir);
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+    throw err;
+  }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) return [];
+
+  const matchesFilter = (rec: PendingReviewRecord | null): rec is PendingReviewRecord => {
+    if (!rec || typeof rec.task !== "string" || typeof rec.tipSha !== "string") return false;
+    if (filter.tipShaLower && rec.tipSha.toLowerCase() !== filter.tipShaLower) return false;
+    return true;
+  };
+
+  if (filter.taskId !== undefined) {
+    const { pendingPath } = resolvePendingReviewPath(scopeDir, filter.taskId);
+    const rec = await readJsonResilient<PendingReviewRecord>(pendingPath).catch(() => null);
+    return matchesFilter(rec) ? [rec] : [];
   }
 
-  const resolved = await resolveScope({
-    cwd: params.cwd,
-    explicitScope: params.explicitScope,
-    env: params.env,
-  });
-  if (resolved.kind !== "SCOPED") {
-    throw new SplitScopeError("SCOPE_UNSCOPED", "No active scope.");
-  }
-
-  const reviewsDir = path.resolve(resolved.scopeDir, "reviews");
   let entries: fs.Dirent[];
   try {
     entries = await fsp.readdir(reviewsDir, { withFileTypes: true });
   } catch (err: unknown) {
-    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
-      return null;
-    }
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return [];
     throw err;
   }
 
-  const taskIds: string[] = [];
+  const out: PendingReviewRecord[] = [];
   for (const entry of entries) {
-    if (!entry.isFile() || !entry.name.endsWith(".pending.json")) continue;
+    if (entry.isSymbolicLink() || !entry.isFile() || !entry.name.endsWith(".pending.json")) {
+      continue;
+    }
     const candidateId = entry.name.slice(0, -".pending.json".length);
     if (!TASK_ID_REGEX.test(candidateId)) continue;
-    taskIds.push(candidateId);
+    const rec = await readJsonResilient<PendingReviewRecord>(
+      path.join(reviewsDir, entry.name),
+    ).catch(() => null);
+    if (matchesFilter(rec)) out.push(rec);
   }
-  if (taskIds.length === 0) return null;
+  return out;
+}
 
-  taskIds.sort((a, b) => compareTaskIdsNatural(b, a));
-  for (const candidateId of taskIds) {
-    const pending = await readJsonResilient<PendingReviewRecord>(
-      path.join(reviewsDir, `${candidateId}.pending.json`),
-    );
-    if (pending) return pending;
+async function collectPendingReviewsAcrossRoot(
+  rootDir: string,
+  options: {
+    requireArchiveDelimiter: boolean;
+    explicitScopeKey?: string;
+    taskId?: string;
+    tipShaLower?: string;
+  },
+): Promise<PendingReviewRecord[]> {
+  let rootStat: fs.Stats;
+  try {
+    rootStat = await fsp.lstat(rootDir);
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+    throw err;
   }
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return [];
+
+  const entries = await fsp.readdir(rootDir, { withFileTypes: true });
+  const records: PendingReviewRecord[] = [];
+  for (const entry of entries) {
+    if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+    if (options.requireArchiveDelimiter) {
+      if (!entry.name.includes("__")) continue;
+      if (options.explicitScopeKey && !entry.name.startsWith(`${options.explicitScopeKey}__`)) {
+        continue;
+      }
+    } else if (options.explicitScopeKey && entry.name !== options.explicitScopeKey) {
+      continue;
+    }
+    const found = await collectPendingReviewsFromScopeDir(path.join(rootDir, entry.name), {
+      taskId: options.taskId,
+      tipShaLower: options.tipShaLower,
+    });
+    records.push(...found);
+  }
+  return records;
+}
+
+/**
+ * Resolves the pending review for `taskId` when specified, or scans pending review files:
+ * - Default single-scope mode: scans `<scopeDir>/reviews/*.pending.json` in reverse natural task ID order (`T10 > T2 > T1`).
+ * - Spanning/filtered mode (`tipSha` or `includeArchived`): searches `<gitCommonDir>/lognexus/scopes/*\/reviews/*.pending.json`
+ *   first and, when `includeArchived: true`, also `<gitCommonDir>/lognexus/archive/*__*\/reviews/*.pending.json`
+ *   (sorted newest `preparedAt` first when spanning scopes, filtering by `rec.tipSha === tipSha` when provided).
+ */
+export async function resolveLatestPendingReview(
+  params: {
+    cwd?: string;
+    explicitScope?: string;
+    taskId?: string;
+    tipSha?: string;
+    includeArchived?: boolean;
+    env?: NodeJS.ProcessEnv;
+  } = {},
+): Promise<PendingReviewRecord | null> {
+  const validatedTaskId = params.taskId !== undefined ? validateTaskId(params.taskId) : undefined;
+  const tipShaLower = params.tipSha?.trim().toLowerCase() || undefined;
+  const spanningLookup = Boolean(params.includeArchived) || tipShaLower !== undefined;
+
+  if (!spanningLookup) {
+    if (validatedTaskId !== undefined) {
+      return readPendingReview({
+        cwd: params.cwd,
+        explicitScope: params.explicitScope,
+        taskId: validatedTaskId,
+        env: params.env,
+      });
+    }
+
+    const resolved = await resolveScope({
+      cwd: params.cwd,
+      explicitScope: params.explicitScope,
+      env: params.env,
+    });
+    if (resolved.kind !== "SCOPED") {
+      throw new SplitScopeError("SCOPE_UNSCOPED", "No active scope.");
+    }
+
+    const reviewsDir = path.resolve(resolved.scopeDir, "reviews");
+    let entries: fs.Dirent[];
+    try {
+      entries = await fsp.readdir(reviewsDir, { withFileTypes: true });
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+        return null;
+      }
+      throw err;
+    }
+
+    const taskIds: string[] = [];
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith(".pending.json")) continue;
+      const candidateId = entry.name.slice(0, -".pending.json".length);
+      if (!TASK_ID_REGEX.test(candidateId)) continue;
+      taskIds.push(candidateId);
+    }
+    if (taskIds.length === 0) return null;
+
+    taskIds.sort((a, b) => compareTaskIdsNatural(b, a));
+    for (const candidateId of taskIds) {
+      const pending = await readJsonResilient<PendingReviewRecord>(
+        path.join(reviewsDir, `${candidateId}.pending.json`),
+      );
+      if (pending) return pending;
+    }
+    return null;
+  }
+
+  const ws = resolveGitWorkspace(params.cwd);
+  let explicitScopeKey: string | undefined;
+  if (params.explicitScope?.trim()) {
+    try {
+      explicitScopeKey = parseScopeIdentifier(params.explicitScope).scopeKey;
+    } catch {
+      explicitScopeKey = params.explicitScope.trim().replace("/", "__");
+    }
+  }
+
+  const scopesRoot = path.join(ws.gitCommonDir, "lognexus", "scopes");
+  const activeRecords = await collectPendingReviewsAcrossRoot(scopesRoot, {
+    requireArchiveDelimiter: false,
+    explicitScopeKey,
+    taskId: validatedTaskId,
+    tipShaLower,
+  });
+  if (activeRecords.length > 0) {
+    activeRecords.sort(comparePendingRecordsNewestFirst);
+    return activeRecords[0] ?? null;
+  }
+
+  if (params.includeArchived) {
+    const archiveRoot = path.join(ws.gitCommonDir, "lognexus", "archive");
+    const archivedRecords = await collectPendingReviewsAcrossRoot(archiveRoot, {
+      requireArchiveDelimiter: true,
+      explicitScopeKey,
+      taskId: validatedTaskId,
+      tipShaLower,
+    });
+    if (archivedRecords.length > 0) {
+      archivedRecords.sort(comparePendingRecordsNewestFirst);
+      return archivedRecords[0] ?? null;
+    }
+  }
+
   return null;
 }
 
@@ -875,6 +1150,9 @@ export async function verifyAttestationSignature(
   allowedSignersContent: string,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<{ valid: boolean; error?: string }> {
+  if (Object.hasOwn(attestation, "devTelemetry")) {
+    return { valid: false, error: "Attestation must not contain devTelemetry." };
+  }
   if (!attestation.sig || !attestation.signer) {
     return { valid: false, error: "Attestation missing signer or sig." };
   }

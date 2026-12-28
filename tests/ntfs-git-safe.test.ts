@@ -187,7 +187,14 @@ describe("Hermetic Git execution and worktree path resolution (src/git/git-safe.
       const tempProbe = path.join(emptyHooks, "rogue-hook-probe");
       await fsp.writeFile(tempProbe, "exit 1\n", "utf8");
       try {
-        expect(() => getSafeNullHooksPath()).toThrowError(SplitScopeError);
+        let caught: unknown;
+        try {
+          getSafeNullHooksPath();
+        } catch (err: unknown) {
+          caught = err;
+        }
+        expect(caught).toBeInstanceOf(SplitScopeError);
+        expect((caught as SplitScopeError).code).toBe("HOOKS_DIR_COMPROMISED");
       } finally {
         await fsp.unlink(tempProbe).catch(() => undefined);
       }
@@ -198,6 +205,81 @@ describe("Hermetic Git execution and worktree path resolution (src/git/git-safe.
       else process.env.XDG_RUNTIME_DIR = prevXdgRuntimeDir;
     }
   });
+
+  it.skipIf(process.platform === "win32")(
+    "falls back to os.tmpdir() when XDG_RUNTIME_DIR is missing, unwritable, or symlinked (#175)",
+    async () => {
+      const scratch = await makeTempDir("lognexus-xdg-fallback-");
+      const prevXdgRuntimeDir = process.env.XDG_RUNTIME_DIR;
+      const expectedFallback = path.join(
+        os.tmpdir(),
+        `lognexus-empty-hooks-${process.getuid?.() ?? "user"}`,
+      );
+      const unwritableDir = path.join(scratch, "unwritable-runtime");
+      const symlinkTarget = path.join(scratch, "real-runtime-target");
+      const symlinkDir = path.join(scratch, "symlink-runtime");
+      const validDir = path.join(scratch, "valid-runtime");
+
+      await fsp.mkdir(unwritableDir, { mode: 0o700 });
+      await fsp.mkdir(symlinkTarget, { mode: 0o700 });
+      await fsp.mkdir(validDir, { mode: 0o700 });
+      await fsp.symlink(symlinkTarget, symlinkDir);
+
+      try {
+        // (a1) Missing XDG_RUNTIME_DIR falls back to os.tmpdir() without EACCES
+        process.env.XDG_RUNTIME_DIR = path.join(scratch, "does-not-exist");
+        const fromMissing = getSafeNullHooksPath();
+        expect(fromMissing).toBe(expectedFallback);
+        expect(fs.lstatSync(fromMissing).mode & 0o777).toBe(0o700);
+
+        // (a2) Unwritable XDG_RUNTIME_DIR falls back to os.tmpdir() without EACCES
+        await fsp.chmod(unwritableDir, 0o500);
+        process.env.XDG_RUNTIME_DIR = unwritableDir;
+        if (process.getuid?.() === 0) {
+          vi.spyOn(fs, "accessSync").mockImplementationOnce(() => {
+            throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+          });
+        }
+        const fromUnwritable = getSafeNullHooksPath();
+        expect(fromUnwritable).toBe(expectedFallback);
+        expect(await fsp.readdir(unwritableDir)).toEqual([]);
+
+        // (b) Symlinked XDG_RUNTIME_DIR falls back safely without writing through symlink
+        process.env.XDG_RUNTIME_DIR = symlinkDir;
+        const fromSymlink = getSafeNullHooksPath();
+        expect(fromSymlink).toBe(expectedFallback);
+        expect(await fsp.readdir(symlinkTarget)).toEqual([]);
+
+        // (c) Valid owned writable XDG_RUNTIME_DIR is used as before
+        process.env.XDG_RUNTIME_DIR = validDir;
+        const fromValid = getSafeNullHooksPath();
+        expect(fromValid).toBe(
+          path.join(validDir, `lognexus-empty-hooks-${process.getuid?.() ?? "user"}`),
+        );
+        expect(fs.lstatSync(fromValid).mode & 0o777).toBe(0o700);
+
+        // (d) Rogue file inside the hooks dir still throws SplitScopeError("HOOKS_DIR_COMPROMISED")
+        const rogue = path.join(fromValid, "rogue-hook");
+        await fsp.writeFile(rogue, "#!/bin/sh\nexit 1\n", "utf8");
+        try {
+          let caught: unknown;
+          try {
+            getSafeNullHooksPath();
+          } catch (err: unknown) {
+            caught = err;
+          }
+          expect(caught).toBeInstanceOf(SplitScopeError);
+          expect((caught as SplitScopeError).code).toBe("HOOKS_DIR_COMPROMISED");
+        } finally {
+          await fsp.unlink(rogue).catch(() => undefined);
+        }
+      } finally {
+        await fsp.chmod(unwritableDir, 0o700).catch(() => undefined);
+        if (prevXdgRuntimeDir === undefined) delete process.env.XDG_RUNTIME_DIR;
+        else process.env.XDG_RUNTIME_DIR = prevXdgRuntimeDir;
+      }
+    },
+  );
 
   it("executes git hermetically ignoring failing repository hooks", async () => {
     const repo = await makeTempDir("lognexus-git-hermetic-");

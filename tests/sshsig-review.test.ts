@@ -1,20 +1,25 @@
 import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  buildCanonicalReviewPayload,
   classifyReviewPairing,
   parseRoutingGatePolicy,
   prepareTaskReview,
+  REVIEW_DEV_TELEMETRY_MAX_LENGTH,
+  type ReviewAttestationV1,
   readPendingReview,
   readRangeCommits,
   resolveEnforcedGateFromRef,
   resolveLatestPendingReview,
+  sanitizeReviewDevTelemetryField,
   signTaskReview,
   TEST_TTY_BYPASS_SYMBOL,
   verifyAttestationSignature,
   verifyBranchReviews,
 } from "../src/audit/sshsig-review.js";
+import { handleReviewCli } from "../src/cli-v17.js";
 import {
   appendCanonicalNote,
   REVIEWS_NOTES_REF,
@@ -22,7 +27,9 @@ import {
   readCommitNotesBatch,
 } from "../src/notes/ndjson-notes.js";
 import {
+  bindWorktreeToScope,
   detectBranchRangeDrift,
+  gcOrphanScopes,
   initializeScopeState,
   resolveGitWorkspace,
   resolveScope,
@@ -518,5 +525,279 @@ describe("Opt-In sshsig Review Attestation Engine (src/audit/sshsig-review.ts)",
     expect(latest?.task).toBe("T10");
     const explicit = await resolveLatestPendingReview({ cwd: repo, taskId: "T2" });
     expect(explicit?.task).toBe("T2");
+  }, 120_000);
+
+  it("T2 (#175): sanitizes devTelemetry (500-char cap), keeps Zero OSS Note Leak, resolves archived reviews and tipSha, and tracks lastWorktreePath", async () => {
+    const { repo, keyPath } = await setupReviewFixtureRepo();
+
+    // Sanitization (C0, DEL, ANSI CSI/OSC, and C1 controls U+0080-U+009F) & 500-char cap
+    expect(
+      sanitizeReviewDevTelemetryField("  \u001b[31mflag\u001b[0m\x00\x07\n\tneeds   cleanup\x7f  "),
+    ).toBe("flag needs cleanup");
+    expect(
+      sanitizeReviewDevTelemetryField(
+        "c1\u0080\u0085\u008f\u0090\u009b31m-clean-\u009c\u009d\u009fend",
+      ),
+    ).toBe("c1-clean-end");
+    expect(
+      sanitizeReviewDevTelemetryField("\u001b]0;title\u0007\u001b[1;32m\u0080\u009f  \n\t\x01  "),
+    ).toBeNull();
+    const oversized = `prefix ${"x".repeat(600)}`;
+    const capped = sanitizeReviewDevTelemetryField(oversized);
+    expect(capped).not.toBeNull();
+    expect(capped?.length).toBe(REVIEW_DEV_TELEMETRY_MAX_LENGTH);
+
+    // Omitted / whitespace-only fields omit devTelemetry completely from .pending.json
+    const emptyPending = await prepareTaskReview({
+      cwd: repo,
+      taskId: "T1",
+      verdict: "APPROVED",
+      summary: "No dev telemetry",
+      reviewer: "google/gemini-4-neon-high (antigravity)",
+      cliFriction: "  \u001b[31m\n\t\x00  ",
+      env: {},
+    });
+    expect("devTelemetry" in emptyPending).toBe(false);
+
+    // Non-empty devTelemetry is sanitized and persisted in .pending.json
+    const pendingWithTelemetry = await prepareTaskReview({
+      cwd: repo,
+      taskId: "T1",
+      verdict: "APPROVED",
+      summary: "T1 approved with local dev telemetry",
+      reviewer: "google/gemini-4-neon-high (antigravity)",
+      cliFriction: "\u001b[33mExtra flag\u001b[0m\nneeded\x00 on retry",
+      contractDrift: "y".repeat(620),
+      templateUx: "   ",
+      env: {},
+    });
+    expect(pendingWithTelemetry.devTelemetry).toEqual({
+      cliFriction: "Extra flag needed on retry",
+      contractDrift: "y".repeat(500),
+      templateUx: null,
+    });
+    const reread = await readPendingReview({ cwd: repo, taskId: "T1" });
+    expect(reread?.devTelemetry).toEqual(pendingWithTelemetry.devTelemetry);
+
+    // CRITICAL (Zero OSS Note Leak): devTelemetry MUST be absent from ReviewAttestationV1,
+    // buildCanonicalReviewPayload(), and refs/notes/lognexus-reviews
+    const attestation = await signTaskReview({
+      cwd: repo,
+      taskId: "T1",
+      keyPath,
+      signer: "reviewer@example.com",
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+      [TEST_TTY_BYPASS_SYMBOL]: true,
+    });
+    expect("devTelemetry" in (attestation as unknown as Record<string, unknown>)).toBe(false);
+    const canonicalPayload = buildCanonicalReviewPayload(attestation);
+    expect(canonicalPayload).not.toContain("devTelemetry");
+    expect(canonicalPayload).not.toContain("Extra flag needed on retry");
+
+    // T3 (#175): injecting unsigned devTelemetry into a signed attestation must NOT verify
+    const injectedAttestation = {
+      ...attestation,
+      ...({ devTelemetry: pendingWithTelemetry.devTelemetry } as Record<string, unknown>),
+    } as ReviewAttestationV1;
+    expect(buildCanonicalReviewPayload(injectedAttestation)).toContain("devTelemetry");
+    const allowedSigners = fs.readFileSync(path.join(repo, ".lognexus", "allowed_signers"), "utf8");
+    const injectedCheck = await verifyAttestationSignature(injectedAttestation, allowedSigners);
+    expect(injectedCheck.valid).toBe(false);
+
+    const storedNotes = readCommitNotes(repo, pendingWithTelemetry.tipSha, REVIEWS_NOTES_REF);
+    expect(storedNotes.records).toHaveLength(1);
+    const serializedNote = JSON.stringify(storedNotes.records[0]);
+    expect(serializedNote).not.toContain("devTelemetry");
+    expect(serializedNote).not.toContain("Extra flag needed on retry");
+    expect(serializedNote).not.toContain("y".repeat(50));
+
+    const verified = await verifyBranchReviews({
+      cwd: repo,
+      baseRefOrSha: "main",
+      headRefOrSha: "HEAD",
+      signersFromRef: "main",
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+    });
+    expect(verified.valid).toBe(true);
+
+    // Tampered note with unsigned devTelemetry fails verifyBranchReviews fail-closed
+    const tamperedReviewNotes = new Map([
+      [
+        pendingWithTelemetry.tipSha,
+        {
+          records: [injectedAttestation],
+          malformedLines: [],
+          isLegacyMultiline: false,
+        },
+      ],
+    ]);
+    const tamperedBranchVerify = await verifyBranchReviews({
+      cwd: repo,
+      baseRefOrSha: "main",
+      headRefOrSha: "HEAD",
+      signersFromRef: "main",
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+      preloaded: { reviewNotes: tamperedReviewNotes },
+    });
+    expect(tamperedBranchVerify.valid).toBe(false);
+    expect(tamperedBranchVerify.errors.some((e) => e.includes("devTelemetry"))).toBe(true);
+
+    // Linked worktree persists lastWorktreePath on scope state and survives archiving
+    const wtParent = await makeTempDir("lognexus-review-wt-");
+    const wtDir = path.join(wtParent, "wt-bind");
+    git(["worktree", "add", "--detach", wtDir, "HEAD"], repo);
+    try {
+      const wtReal = fs.realpathSync.native(wtDir);
+      await bindWorktreeToScope({
+        cwd: wtDir,
+        scope: "issue__125-sshsig-engine",
+      });
+      const afterBind = await resolveScope({
+        cwd: repo,
+        explicitScope: "issue__125-sshsig-engine",
+      });
+      expect(afterBind.kind).toBe("SCOPED");
+      if (afterBind.kind === "SCOPED") {
+        expect(afterBind.state?.lastWorktreePath).toBe(wtReal);
+      }
+
+      // Also verify initializeScopeState from a linked worktree sets lastWorktreePath
+      git(["checkout", "-b", "issue/129-wt-init", "main"], wtDir);
+      const wtInit = await initializeScopeState({
+        cwd: wtDir,
+        branch: "issue/129-wt-init",
+        baseRefOrSha: "main",
+        linkedIssueId: 129,
+      });
+      expect(wtInit.state?.lastWorktreePath).toBe(wtReal);
+    } finally {
+      git(["worktree", "remove", "--force", wtDir], repo);
+    }
+
+    // Merge branch into main and archive scope -> <gitCommonDir>/lognexus/archive/<scopeKey>__merged-.../
+    const t1TipSha = pendingWithTelemetry.tipSha;
+    git(["checkout", "main"], repo);
+    git(["merge", "--no-ff", "issue/125-sshsig-engine", "-m", "Merge issue/125"], repo);
+    const gcRes = await gcOrphanScopes({ cwd: repo, baseBranch: "main", pruneBranches: false });
+    expect(gcRes.archived).toContain("issue__125-sshsig-engine");
+
+    const ws = resolveGitWorkspace(repo);
+    const archiveRoot = path.join(ws.gitCommonDir, "lognexus", "archive");
+    const archiveDirs = (await fsp.readdir(archiveRoot)).filter((d) =>
+      d.startsWith("issue__125-sshsig-engine__merged-"),
+    );
+    expect(archiveDirs.length).toBe(1);
+    const archivedState = JSON.parse(
+      await fsp.readFile(path.join(archiveRoot, archiveDirs[0] as string, "state.json"), "utf8"),
+    ) as { lastWorktreePath?: string };
+    expect(typeof archivedState.lastWorktreePath).toBe("string");
+
+    // Without includeArchived, archived tipSha is not found
+    expect(
+      await resolveLatestPendingReview({ cwd: repo, tipSha: t1TipSha, includeArchived: false }),
+    ).toBeNull();
+
+    // With includeArchived: true, finds archived pending review and filters by tipSha
+    const archivedFound = await resolveLatestPendingReview({
+      cwd: repo,
+      tipSha: t1TipSha,
+      includeArchived: true,
+    });
+    expect(archivedFound).not.toBeNull();
+    expect(archivedFound?.task).toBe("T1");
+    expect(archivedFound?.tipSha).toBe(t1TipSha);
+    expect(archivedFound?.devTelemetry?.cliFriction).toBe("Extra flag needed on retry");
+
+    // Non-matching tipSha returns null even with includeArchived: true
+    expect(
+      await resolveLatestPendingReview({
+        cwd: repo,
+        tipSha: "f".repeat(40),
+        includeArchived: true,
+      }),
+    ).toBeNull();
+
+    // Spanning archived scopes sorts newest preparedAt first
+    const newerArchiveDir = path.join(
+      archiveRoot,
+      "issue__130-newer__merged-2026-12-28T23-59-59-000Z",
+      "reviews",
+    );
+    await fsp.mkdir(newerArchiveDir, { recursive: true });
+    await fsp.writeFile(
+      path.join(newerArchiveDir, "T2.pending.json"),
+      JSON.stringify({
+        ...pendingWithTelemetry,
+        scope: "issue__130-newer",
+        task: "T2",
+        tipSha: "a".repeat(40),
+        preparedAt: "2099-01-01T00:00:00.000Z",
+      }),
+      "utf8",
+    );
+    const newestArchived = await resolveLatestPendingReview({
+      cwd: repo,
+      includeArchived: true,
+    });
+    expect(newestArchived?.scope).toBe("issue__130-newer");
+    expect(newestArchived?.task).toBe("T2");
+    const pinnedOldByTip = await resolveLatestPendingReview({
+      cwd: repo,
+      tipSha: t1TipSha,
+      includeArchived: true,
+    });
+    expect(pinnedOldByTip?.scope).toBe("issue__125-sshsig-engine");
+
+    // CLI review prepare flags & builder role guard
+    await expect(
+      handleReviewCli([
+        "prepare",
+        "T1",
+        "--verdict",
+        "APPROVED",
+        "--summary",
+        "blocked",
+        "--reviewer",
+        "google/gemini-4-neon-high (antigravity)",
+        "--role",
+        "builder",
+        "--cli-friction",
+        "blocked",
+      ]),
+    ).rejects.toMatchObject({ code: "REVIEW_ROLE_FORBIDDEN" });
+
+    // CLI review prepare passes --cli-friction, --contract-drift, --template-ux to prepareTaskReview
+    const cliFixture = await setupReviewFixtureRepo();
+    const prevCwd = process.cwd();
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    try {
+      process.chdir(cliFixture.repo);
+      const exitCode = await handleReviewCli([
+        "prepare",
+        "T1",
+        "--verdict",
+        "APPROVED",
+        "--summary",
+        "CLI telemetry pass-through",
+        "--reviewer",
+        "google/gemini-4-neon-high (antigravity)",
+        "--cli-friction",
+        "\u001b[31mcli flag friction\u001b[0m",
+        "--contract-drift",
+        "minor\ndrift",
+        "--template-ux",
+        "clear\tprompt",
+      ]);
+      expect(exitCode).toBe(0);
+      const cliPending = await readPendingReview({ cwd: cliFixture.repo, taskId: "T1" });
+      expect(cliPending?.devTelemetry).toEqual({
+        cliFriction: "cli flag friction",
+        contractDrift: "minor drift",
+        templateUx: "clear prompt",
+      });
+    } finally {
+      process.chdir(prevCwd);
+      logSpy.mockRestore();
+    }
   }, 120_000);
 });
