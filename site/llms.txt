@@ -9,7 +9,7 @@ LogNexus transforms Git and GitHub into a persistent, traceable knowledge graph.
 - npm Package: https://www.npmjs.com/package/@digital-lake/lognexus
 - PyPI Package: https://pypi.org/project/lognexus-mcp/
 - Glama Server Hub: https://glama.ai/mcp/servers/digital-lake-ai/lognexus
-- Software Version: 1.8.3
+- Software Version: 1.9.0
 - Architecture: 100% Local-First, Zero Network Egress, Privacy-Preserving
 
 ## Packages & Launch Commands
@@ -67,6 +67,13 @@ LogNexus exposes a standard JSON-RPC 2.0 stdio interface compatible with Claude 
 ### Prompts (2 Prompts)
 - `lognexus-plan`: Decompose requirements into structured subtasks (T1..Tn) bounded by file allowlists and decision budgets.
 - `lognexus-review`: Independent reviewer checklist ensuring verification gates and non-self-approval enforcement.
+
+## Latest Stable Release (v1.9.0)
+
+- **Subscription Quota & Cache-Bucket Telemetry:** Streaming Zero-PII session adapters (4 cache buckets + pure `EQTU`), `serialized-asset` classification, additive `snapshot-v3.json`, and hard-stripping of machine-wide windows and local `devTelemetry`.
+- **Telemetry CLI:** `lognexus telemetry windows [--repos-root <dir>] [--dir <path>] [--machine] [--readonly] [--json]` and `lognexus telemetry sync [--sessions]`.
+- **Governance & Hardening:** `billing_mode: subscription | api | hybrid`, `security(#id/Tn):` commit type, non-blocking advisory `recommendedVersion` in `doctor`/`status`, cold-boot / WSL null-hooks `tmpdir` fallback, opt-in `seal` / `sshsig`, and TypeScript 7.1.2 + Biome 2.6.12.
+- **Full History:** https://github.com/digital-lake-ai/lognexus/blob/main/CHANGELOG.md
 
 ## Multi-Worktree Split-Scope & Deterministic Seal CLI
 
