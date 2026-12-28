@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, posix } from "node:path";
-import { loadAuditPolicy } from "./audit/policy.js";
+import { getRecommendedVersionWarning, loadAuditPolicy } from "./audit/policy.js";
 import { resolveRoutingProfile } from "./routing/profile.js";
 import { hasLegacyClaudeDenyRules } from "./scaffold.js";
 import {
@@ -11,6 +11,7 @@ import {
   detectProjectManifestVersions,
   getScopeDrift,
 } from "./status.js";
+import { getCliVersion } from "./version.js";
 
 export interface DiagnosticCheck {
   name: string;
@@ -121,9 +122,14 @@ export function checkRulesConfig(targetDir: string = process.cwd()): DiagnosticC
     }
 
     const policySuffix = auditPolicy.exists ? `, policy: ${auditPolicy.profile}` : "";
+    const recommendedVersionWarning = getRecommendedVersionWarning(auditPolicy, getCliVersion());
     const profile = resolveRoutingProfile(targetDir);
     if (profile.hasRoutingFile) {
-      const warnings = [...profile.warnings, ...(legacyShieldWarning ? [legacyShieldWarning] : [])];
+      const warnings = [
+        ...profile.warnings,
+        ...(legacyShieldWarning ? [legacyShieldWarning] : []),
+        ...(recommendedVersionWarning ? [recommendedVersionWarning] : []),
+      ];
       if (warnings.length > 0) {
         return {
           name: "LogNexus Rules",
@@ -137,11 +143,16 @@ export function checkRulesConfig(targetDir: string = process.cwd()): DiagnosticC
         message: `Found .lognexus/ (routing mode: ${profile.routingMode}, orchestration: ${profile.orchestrationMode}, review_gate: ${profile.effectiveReviewGate})${policySuffix}`,
       };
     }
-    const legacySuffix = legacyShieldWarning ? ` — warning(s): ${legacyShieldWarning}` : "";
+    const extraWarnings = [
+      ...(legacyShieldWarning ? [legacyShieldWarning] : []),
+      ...(recommendedVersionWarning ? [recommendedVersionWarning] : []),
+    ];
+    const extraSuffix =
+      extraWarnings.length > 0 ? ` — warning(s): ${extraWarnings.join("; ")}` : "";
     return {
       name: "LogNexus Rules",
       status: "warn",
-      message: `Found .lognexus/ directory, but routing.md is missing (run 'lognexus init')${policySuffix}${legacySuffix}`,
+      message: `Found .lognexus/ directory, but routing.md is missing (run 'lognexus init')${policySuffix}${extraSuffix}`,
     };
   }
 

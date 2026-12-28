@@ -1,20 +1,24 @@
 import { execFileSync } from "node:child_process";
 import { type Dirent, existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { getRecommendedVersionWarning, loadAuditPolicy } from "./audit/policy.js";
 import { extractIssueNumber } from "./branch.js";
 import {
   type AgentEcosystemId,
+  type BillingMode,
   type EffectiveReviewGateMode,
   type OrchestrationMode,
   resolveRoutingProfile,
 } from "./routing/profile.js";
 import { detectRustVerificationCommand } from "./telemetry/detector.js";
+import { getCliVersion } from "./version.js";
 
 export interface ProjectStatus {
   branch: string;
   isInsideGit: boolean;
   activeIssue: string | null;
   routingMode: string;
+  billingMode: BillingMode;
   orchestrationMode: OrchestrationMode;
   recommendedTier: string;
   ecosystemProfile: string;
@@ -23,6 +27,7 @@ export interface ProjectStatus {
   projectVersion: string | null;
   publishedReleases: number;
   rustVerificationCmd: string | null;
+  recommendedVersionWarning?: string;
 }
 
 export interface ScopeDrift {
@@ -372,6 +377,8 @@ export function getProjectStatus(targetDir: string = process.cwd()): ProjectStat
 
   const profile = resolveRoutingProfile(targetDir);
   const routingMode = profile.hasRoutingFile ? profile.routingMode : "not configured";
+  const auditPolicy = loadAuditPolicy(targetDir);
+  const recommendedVersionWarning = getRecommendedVersionWarning(auditPolicy, getCliVersion());
 
   const singleEcosystem =
     profile.ecosystems.strong.length === 1 ? profile.ecosystems.strong[0] : null;
@@ -387,6 +394,7 @@ export function getProjectStatus(targetDir: string = process.cwd()): ProjectStat
     isInsideGit,
     activeIssue,
     routingMode,
+    billingMode: profile.billingMode,
     orchestrationMode: profile.orchestrationMode,
     recommendedTier,
     ecosystemProfile: profile.ecosystems.profileLabel,
@@ -397,5 +405,6 @@ export function getProjectStatus(targetDir: string = process.cwd()): ProjectStat
     projectVersion: detectHostProjectVersion(targetDir),
     publishedReleases: isInsideGit ? countPublishedReleases(targetDir) : 0,
     rustVerificationCmd: detectRustVerificationCommand(targetDir),
+    ...(recommendedVersionWarning ? { recommendedVersionWarning } : {}),
   };
 }
