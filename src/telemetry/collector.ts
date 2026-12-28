@@ -7,6 +7,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
@@ -46,7 +47,9 @@ import {
   buildProviderWindowUsages,
   buildTokenUsageBuckets,
   collectRepoAttributionPaths,
+  createEmptyUsageCursorStore,
   eventMatchesAttribution,
+  getUsageCursorsPath,
   loadUsageCursors,
   matchEventToBestRepo,
   type RepoAttributionInfo,
@@ -519,6 +522,17 @@ export function clearTelemetry(targetDir: string = process.cwd()): void {
     };
   }
   saveTelemetry(store, targetDir);
+  try {
+    const { gitCommonDir } = collectRepoAttributionPaths(targetDir, { includeWorktrees: false });
+    if (gitCommonDir) {
+      const cursorPath = getUsageCursorsPath(gitCommonDir);
+      if (existsSync(cursorPath)) {
+        unlinkSync(cursorPath);
+      }
+    }
+  } catch {
+    // Ignore ENOENT or cursor cleanup errors.
+  }
 }
 
 export function recordTaskStart(taskId: string, targetDir: string = process.cwd()): void {
@@ -1597,23 +1611,29 @@ export function syncSessionUsage(
   targetDir: string = process.cwd(),
   options: SyncSessionUsageOptions = {},
 ): SubscriptionTelemetryBlock {
-  const readonly = options.readonly === true;
   const nowMs = options.nowMs ?? Date.now();
   const billingMode = resolveBillingMode(targetDir);
+  if (isTelemetryGloballyDisabled()) {
+    return buildSubscriptionTelemetryBlock([], billingMode, nowMs);
+  }
+
   const attribution = collectRepoAttributionPaths(targetDir, {
     includeWorktrees: options.includeWorktrees !== false,
   });
-
-  const cursorStore = loadUsageCursors(attribution.gitCommonDir);
+  const canPersistCursors = options.readonly !== true && isTelemetryActive(targetDir);
+  const cursorStore = canPersistCursors
+    ? loadUsageCursors(attribution.gitCommonDir)
+    : createEmptyUsageCursorStore();
   const scan = scanAllSessionSources({
     claudeProjectsDir: options.claudeProjectsDir,
     codexSessionsDir: options.codexSessionsDir,
-    readonly,
+    readonly: !canPersistCursors,
     cursorStore,
+    attribution,
   });
 
-  if (!readonly && scan.cursorsModified) {
-    saveUsageCursors(attribution.gitCommonDir, scan.cursorStore, false);
+  if (canPersistCursors && scan.cursorsModified) {
+    saveUsageCursors(attribution.gitCommonDir, scan.cursorStore, false, attribution);
   }
 
   const repoEvents = scan.events.filter((ev) => eventMatchesAttribution(ev, attribution));
@@ -1679,7 +1699,16 @@ export function getSubscriptionWindowReport(
 ): SubscriptionWindowsBatchReport {
   const startedAt = Date.now();
   const nowMs = options.nowMs ?? startedAt;
-  const readonly = options.readonly ?? true;
+
+  if (isTelemetryGloballyDisabled()) {
+    return SubscriptionWindowsBatchReportSchema.parse({
+      schemaVersion: "3.0.0",
+      generatedAt: new Date(nowMs).toISOString(),
+      elapsedMs: 0,
+      machineWindows: [],
+      repos: {},
+    });
+  }
 
   const candidateDirs: string[] = [];
   if (options.dirs) {
@@ -1716,7 +1745,7 @@ export function getSubscriptionWindowReport(
   const scan = scanAllSessionSources({
     claudeProjectsDir: options.claudeProjectsDir,
     codexSessionsDir: options.codexSessionsDir,
-    readonly,
+    readonly: true,
   });
 
   const eventsByRepo = new Map<string, SessionUsageEvent[]>();

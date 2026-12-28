@@ -15,6 +15,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { main as cliMain } from "../src/cli.js";
 import * as gitSafe from "../src/git/git-safe.js";
 import {
+  clearTelemetry,
+  declineTelemetry,
+  enableTelemetry,
   getSubscriptionWindowReport,
   getTelemetryPath,
   resolveBillingMode,
@@ -34,6 +37,7 @@ import {
   TokenUsageBucketsSchema,
 } from "../src/telemetry/schema.js";
 import {
+  buildCursorFileKey,
   buildProviderWindowUsages,
   buildTokenUsageBuckets,
   collectRepoAttributionPaths,
@@ -372,6 +376,16 @@ describe("Subscription Usage Engine — T2 collector & batch windows", () => {
     expect(ro.tier1QuotaPreservedPct).toBeGreaterThan(0);
     expect(ro.providerWindowsMachine).toBeUndefined();
 
+    const rwUnconsented = syncSessionUsage(repo, {
+      readonly: false,
+      claudeProjectsDir: claudeDir,
+      codexSessionsDir: codexDir,
+      nowMs,
+    });
+    expect(existsSync(cursorPath)).toBe(false);
+    expect(rwUnconsented.repoUsage.effectiveQuotaUnits).toBe(ro.repoUsage.effectiveQuotaUnits);
+
+    enableTelemetry({ cwd: repo, acceptTerms: true });
     const rw = syncSessionUsage(repo, {
       readonly: false,
       claudeProjectsDir: claudeDir,
@@ -552,9 +566,7 @@ describe("Subscription Usage Engine — T2 collector & batch windows", () => {
     );
 
     // Cursor-cached entry.events for session-a.jsonl must remain untouched (not mutated in place).
-    const cachedA = Object.entries(cursorStore.files).find(([k]) =>
-      k.endsWith("session-a.jsonl"),
-    )?.[1];
+    const cachedA = cursorStore.files[buildCursorFileKey("claude", f1)];
     expect(cachedA?.events[0]?.outputTokens).toBe(120);
     expect(cachedA?.events[0]?.cacheReadTokens).toBe(4000);
 
@@ -622,6 +634,14 @@ describe("Subscription Usage Engine — T2 collector & batch windows", () => {
       expect(existsSync(join(repo, ".git", "lognexus", "usage-cursors.json"))).toBe(false);
 
       logs.length = 0;
+      const syncOffCode = await cliMain(["telemetry", "sync", "--sessions"]);
+      expect(syncOffCode).toBe(0);
+      expect(errors).toEqual([]);
+      expect(logs.join("\n")).toContain("Local telemetry is off");
+      expect(existsSync(join(repo, ".git", "lognexus", "usage-cursors.json"))).toBe(false);
+
+      enableTelemetry({ cwd: repo, acceptTerms: true });
+      logs.length = 0;
       const syncCode = await cliMain(["telemetry", "sync", "--sessions"]);
       expect(syncCode).toBe(0);
       expect(errors).toEqual([]);
@@ -673,6 +693,201 @@ describe("Subscription Usage Engine — T2 collector & batch windows", () => {
       expect(wtAttr.normalizedPaths).toContain(normalizeAttributionPath(linkedWt));
     } finally {
       wsSpy.mockRestore();
+    }
+  });
+
+  it("enforces kill-switches, consent gate, Zero-PII repo-scoped usage cursors, incremental Codex attribution, and clearTelemetry cleanup", async () => {
+    const base = tmpDir("lognexus-t7-zero-pii-");
+    const repoA = join(base, "repo-alpha");
+    const repoB = join(base, "repo-beta");
+    const fakeHome = join(base, "fake-home");
+    const claudeDir = join(fakeHome, ".claude", "projects");
+    const codexDir = join(fakeHome, ".codex", "sessions");
+    initRepo(repoA);
+    initRepo(repoB);
+
+    const claudeDirA = join(claudeDir, encodeClaudeProjectDirName(repoA));
+    const claudeDirB = join(claudeDir, encodeClaudeProjectDirName(repoB));
+    mkdirSync(claudeDirA, { recursive: true });
+    mkdirSync(claudeDirB, { recursive: true });
+    mkdirSync(codexDir, { recursive: true });
+
+    writeFileSync(
+      join(claudeDirA, "a1.jsonl"),
+      `${mkC(repoA, "req_a1", "claude-sonnet-4-6", [100, 200, 1000, 50], "2026-12-28T11:00:00Z")}\n`,
+    );
+    const repoBClaudeLine = JSON.stringify({
+      type: "assistant",
+      timestamp: "2026-12-28T11:05:00Z",
+      cwd: repoB,
+      gitBranch: "feature/private-b",
+      requestId: "req_b1",
+      message: {
+        id: "m_req_b1",
+        model: "claude-opus-4-6",
+        content: [],
+        usage: {
+          input_tokens: 900,
+          cache_creation_input_tokens: 0,
+          cache_read_input_tokens: 2000,
+          output_tokens: 400,
+        },
+      },
+    });
+    writeFileSync(join(claudeDirB, "b1.jsonl"), `${repoBClaudeLine}\n`);
+
+    const codexFileA = join(codexDir, "codex-a.jsonl");
+    writeFileSync(
+      codexFileA,
+      `${[
+        JSON.stringify({
+          timestamp: "2026-12-28T11:10:00Z",
+          type: "session_meta",
+          payload: { cwd: repoA, model: "gpt-5.4" },
+        }),
+        mkX("2026-12-28T11:11:00Z", [500, 200, 100, 20]),
+      ].join("\n")}\n`,
+    );
+    writeFileSync(
+      join(codexDir, "codex-b.jsonl"),
+      `${[
+        JSON.stringify({
+          timestamp: "2026-12-28T11:12:00Z",
+          type: "session_meta",
+          payload: { cwd: repoB, model: "gpt-5.4" },
+        }),
+        mkX("2026-12-28T11:13:00Z", [700, 100, 250, 30]),
+      ].join("\n")}\n`,
+    );
+
+    const nowMs = Date.parse("2026-12-28T12:00:00Z");
+    const cursorPathA = join(repoA, ".git", "lognexus", "usage-cursors.json");
+
+    const savedCwd = process.cwd();
+    const savedHome = process.env.HOME;
+    const savedUserProfile = process.env.USERPROFILE;
+    const savedCodexHome = process.env.CODEX_HOME;
+    const savedDnt = process.env.DO_NOT_TRACK;
+    const savedDisabled = process.env.LOGNEXUS_TELEMETRY_DISABLED;
+
+    process.env.HOME = fakeHome;
+    process.env.USERPROFILE = fakeHome;
+    process.env.CODEX_HOME = join(fakeHome, ".codex");
+    delete process.env.DO_NOT_TRACK;
+    delete process.env.LOGNEXUS_TELEMETRY_DISABLED;
+    process.chdir(repoA);
+
+    const logs: string[] = [];
+    const logSpy = vi.spyOn(console, "log").mockImplementation((...parts: unknown[]) => {
+      logs.push(parts.map(String).join(" "));
+    });
+
+    try {
+      // 1a. Unanswered consent: 0 cursor writes via API or CLI
+      syncSessionUsage(repoA, {
+        readonly: false,
+        claudeProjectsDir: claudeDir,
+        codexSessionsDir: codexDir,
+        nowMs,
+      });
+      expect(existsSync(cursorPathA)).toBe(false);
+      await cliMain(["telemetry", "sync", "--sessions"]);
+      expect(existsSync(cursorPathA)).toBe(false);
+
+      // 1b. Declined consent: 0 cursor writes
+      declineTelemetry(repoA);
+      syncSessionUsage(repoA, {
+        readonly: false,
+        claudeProjectsDir: claudeDir,
+        codexSessionsDir: codexDir,
+        nowMs,
+      });
+      expect(existsSync(cursorPathA)).toBe(false);
+      await cliMain(["telemetry", "sync", "--sessions"]);
+      expect(existsSync(cursorPathA)).toBe(false);
+
+      // 1c & 1d. Kill-switches override active consent (DO_NOT_TRACK=1 & LOGNEXUS_TELEMETRY_DISABLED=1)
+      enableTelemetry({ cwd: repoA, acceptTerms: true });
+      for (const envKey of ["DO_NOT_TRACK", "LOGNEXUS_TELEMETRY_DISABLED"] as const) {
+        process.env[envKey] = "1";
+        const killedBlock = syncSessionUsage(repoA, {
+          readonly: false,
+          claudeProjectsDir: claudeDir,
+          codexSessionsDir: codexDir,
+          nowMs,
+        });
+        expect(killedBlock.repoUsage.measuredTurns).toBe(0);
+        expect(existsSync(cursorPathA)).toBe(false);
+
+        logs.length = 0;
+        await cliMain(["telemetry", "sync", "--sessions"]);
+        expect(logs.join("\n")).toContain("disabled by environment flag");
+        expect(existsSync(cursorPathA)).toBe(false);
+
+        logs.length = 0;
+        await cliMain(["telemetry", "windows", "--dir", repoA, "--machine", "--json"]);
+        const killedWin = SubscriptionWindowsBatchReportSchema.parse(JSON.parse(logs.join("\n")));
+        expect(killedWin.repos).toEqual({});
+        expect(killedWin.machineWindows).toEqual([]);
+        expect(existsSync(cursorPathA)).toBe(false);
+        delete process.env[envKey];
+      }
+
+      // 2. Consented repoA writes Zero-PII, repo-scoped usage-cursors.json
+      const synced1 = syncSessionUsage(repoA, {
+        readonly: false,
+        claudeProjectsDir: claudeDir,
+        codexSessionsDir: codexDir,
+        nowMs,
+      });
+      expect(synced1.repoUsage.measuredTurns).toBe(2);
+      expect(existsSync(cursorPathA)).toBe(true);
+
+      const rawCursorJson = readFileSync(cursorPathA, "utf8");
+      expect(rawCursorJson).not.toContain(repoA);
+      expect(rawCursorJson).not.toContain(repoB);
+      expect(rawCursorJson).not.toContain("repo-alpha");
+      expect(rawCursorJson).not.toContain("repo-beta");
+      expect(rawCursorJson).not.toContain(fakeHome);
+      expect(rawCursorJson).not.toContain("fake-home");
+      expect(rawCursorJson).not.toContain("private-b");
+      expect(rawCursorJson).not.toContain('"gitBranch"');
+      expect(rawCursorJson).not.toContain('"encodedProjectDir"');
+
+      const parsedCursors = JSON.parse(rawCursorJson) as {
+        files: Record<string, { events: Array<{ requestId?: string; outputTokens: number }> }>;
+      };
+      expect(Object.keys(parsedCursors.files)).toHaveLength(2);
+      expect(rawCursorJson).not.toContain("req_b1");
+      expect(Object.values(parsedCursors.files).flatMap((f) => f.events)).toHaveLength(2);
+
+      // Incremental append to Codex session (no new session_meta) still attributes to repoA
+      appendFileSync(codexFileA, `${mkX("2026-12-28T11:20:00Z", [900, 400, 220, 40])}\n`);
+      const synced2 = syncSessionUsage(repoA, {
+        readonly: false,
+        claudeProjectsDir: claudeDir,
+        codexSessionsDir: codexDir,
+        nowMs,
+      });
+      expect(synced2.repoUsage.measuredTurns).toBe(3);
+      expect(synced2.repoUsage.outputTokens).toBe(50 + 100 + 120);
+
+      // 3. clearTelemetry removes usage-cursors.json
+      clearTelemetry(repoA);
+      expect(existsSync(cursorPathA)).toBe(false);
+    } finally {
+      logSpy.mockRestore();
+      process.chdir(savedCwd);
+      if (savedHome === undefined) delete process.env.HOME;
+      else process.env.HOME = savedHome;
+      if (savedUserProfile === undefined) delete process.env.USERPROFILE;
+      else process.env.USERPROFILE = savedUserProfile;
+      if (savedCodexHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = savedCodexHome;
+      if (savedDnt === undefined) delete process.env.DO_NOT_TRACK;
+      else process.env.DO_NOT_TRACK = savedDnt;
+      if (savedDisabled === undefined) delete process.env.LOGNEXUS_TELEMETRY_DISABLED;
+      else process.env.LOGNEXUS_TELEMETRY_DISABLED = savedDisabled;
     }
   });
 });

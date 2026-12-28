@@ -62,6 +62,7 @@ import {
   enableTelemetry,
   getSubscriptionWindowReport,
   getTelemetryConsentState,
+  isTelemetryActive,
   isTelemetryGloballyDisabled,
   LOCAL_ONLY_TELEMETRY_ERROR,
   loadTelemetry,
@@ -1670,6 +1671,14 @@ async function handleTelemetry(args: string[]) {
         }
       }
 
+      if (!json && isTelemetryGloballyDisabled()) {
+        printHeader();
+        console.log(
+          "[INFO] Local telemetry is disabled by environment flag (DO_NOT_TRACK / LOGNEXUS_TELEMETRY_DISABLED).\n",
+        );
+        break;
+      }
+
       const effectiveDirs =
         dirs.length > 0 ? dirs : reposRoot !== undefined ? undefined : [process.cwd()];
       const report = getSubscriptionWindowReport({
@@ -1732,7 +1741,22 @@ async function handleTelemetry(args: string[]) {
       }
 
       printHeader();
+      if (isTelemetryGloballyDisabled()) {
+        console.log(
+          "[INFO] Local telemetry is disabled by environment flag (DO_NOT_TRACK / LOGNEXUS_TELEMETRY_DISABLED). No metrics or cursor files written.\n",
+        );
+        break;
+      }
       const cwd = process.cwd();
+      if (!isTelemetryActive(cwd)) {
+        console.log(
+          "[INFO] Local telemetry is off (opt-in not active for this repository). No metrics or cursor files written.\n",
+        );
+        console.log(
+          "Run 'lognexus status' from an interactive terminal to opt in, or 'lognexus telemetry windows --readonly' for an in-memory view.\n",
+        );
+        break;
+      }
       const store = syncTelemetryFromGitNotes(cwd);
       console.log("[OK] Telemetry synced from Git Notes.");
       console.log(`     Total Commits Monitored: ${store.summary.totalCommits}`);

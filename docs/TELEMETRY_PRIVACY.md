@@ -12,7 +12,7 @@ LogNexus operates under a **100% Offline / Local-Only** architecture.
 
 1. **Zero Network Transmissions:** LogNexus never sends telemetry anywhere. There is no ingestion endpoint, no remote collector, and no dispatch code in the shipped package.
 2. **Disabled by Default:** No metrics are recorded until a human operator explicitly accepts Policy `v2.0.0` via the one-time interactive `[y/N]` prompt (`init`, `status`, or `doctor`) or runs `lognexus telemetry enable` / `lognexus init --enable-telemetry` from a human terminal.
-3. **Strictly Local Storage:** Every metric lives in a single file inside your own working directory — `.lognexus/telemetry.json` — and never leaves that path.
+3. **Strictly Local Storage:** Passive recording writes `.lognexus/telemetry.json` only when active `Policy v2.0.0` consent is granted (and no kill-switch is set). Optional incremental session cursor caching writes `<git-common-dir>/lognexus/usage-cursors.json` only with active `Policy v2.0.0` consent, no kill-switch, and `readonly: false`, storing strictly SHA-256 key digests, numeric byte offsets, and current-repo numeric counters (zero file paths, zero `cwd`, zero branch names, zero cross-repo entries), and is deleted by `lognexus telemetry clear`.
 4. **Single Operating Level:** The only supported mode is `local`. The former `community` mode has been retired; the `--share` and `--accept-terms` flags no longer exist and fail with an explicit error.
 5. **Zero-PII Guarantee:** LogNexus **never** stores source code, file contents, file paths, commit messages, issue titles, author emails, or secrets in its telemetry store.
 
@@ -25,7 +25,7 @@ Full transparency about what the LogNexus process can touch:
 | Capability | Scope | Implementation |
 | :--- | :--- | :--- |
 | **`networkAccess`** | **0% — does not exist** | No `fetch`, `http`, `https`, `net`, or `dgram` calls anywhere in the telemetry subsystem. There is no endpoint constant and no URL override variable. |
-| **`filesystemAccess`** | Strictly the local working directory | Reads and writes are confined to `<cwd>/.lognexus/` (`state.json`, `telemetry.json`, `telemetry.md`). Nothing outside that directory tree is read or written. |
+| **`filesystemAccess`** | Local repo telemetry + opt-in local session log reads | Passive recording writes `<cwd>/.lognexus/telemetry.json` (plus on-demand `telemetry.md`) only with active `Policy v2.0.0` consent. `telemetry windows` (strictly in-memory, `0` writes) and `telemetry sync --sessions` (active consent only) stream numeric token counters read-only from `~/.claude/projects/**/*.jsonl` and `~/.codex/sessions/**/*.jsonl`. `<git-common-dir>/lognexus/usage-cursors.json` is written only with active `Policy v2.0.0` consent, no kill-switch, and `readonly: false`, storing only SHA-256 key digests, numeric offsets, and current-repo numeric events (zero file paths, zero `cwd`, zero branch names, zero cross-repo entries), and is removed by `lognexus telemetry clear`. |
 | **`shellAccess`** | Local binaries only, argument-safe | `execFileSync` with `shell: false` and array arguments. Only `git` and `gh` are invoked, to read branch, commit, diff, and PR metadata. No user-supplied string is ever interpolated into a shell. |
 | **`processAccess`** | Read-only environment lookups | Reads `DO_NOT_TRACK` and `LOGNEXUS_TELEMETRY_DISABLED` to honor opt-outs. No environment value is persisted or transmitted. |
 
@@ -145,11 +145,11 @@ Only the resulting totals (`linesAdded`, `linesDeleted`, estimated tokens and co
 
 ### 5.1.1 Numeric-Only Local Session Usage Counters & `EQTU` (v1.9.0)
 
-`lognexus telemetry windows` and `lognexus telemetry sync --sessions` perform strictly local, streaming reads over local Claude Code (`~/.claude/projects/**/*.jsonl`) and Codex CLI (`~/.codex/sessions/**/*.jsonl`) session logs to compute numeric-only usage counters without ever storing prompts, thinking blocks, tool arguments, or file contents:
+`lognexus telemetry windows` (strictly in-memory, `0` disk writes) and `lognexus telemetry sync --sessions` (active `Policy v2.0.0` consent only, suppressed by `DO_NOT_TRACK` / `LOGNEXUS_TELEMETRY_DISABLED`) perform strictly local, streaming reads over local Claude Code (`~/.claude/projects/**/*.jsonl`) and Codex CLI (`~/.codex/sessions/**/*.jsonl`) session logs to compute numeric-only usage counters without ever storing prompts, thinking blocks, tool arguments, or file contents:
 
 - **4 Token & Cache Buckets:** `uncachedInputTokens`, `cacheWriteTokens`, `cacheReadTokens`, and `outputTokens` (plus optional `reasoningTokens` and `measuredTurns`).
-- **Pure `EQTU` (Effective Quota Units):** Weighted numeric quota consumption derived solely from the 4 buckets (`uncachedInput + 1.25 * cacheWrite + 0.1 * cacheRead + 5 * output`) for rolling `5h` and `7d` subscription windows and Tier-1 quota preservation metrics.
-- **Incremental Cursor Cache:** Persisted locally in `<git-common-dir>/lognexus/usage-cursors.json` only when running in writable mode (`readonly: true` performs `0` filesystem writes).
+- **Pure `EQTU` (Effective Quota Units):** Weighted numeric quota consumption derived solely from the 4 buckets (`uncachedInput + 1.25 * cacheWrite + 0.1 * cacheRead + 4.0 * output`) for rolling `5h` and `7d` subscription windows and Tier-1 quota preservation metrics.
+- **Incremental Cursor Cache:** `<git-common-dir>/lognexus/usage-cursors.json` is written ONLY when active `Policy v2.0.0` consent is present, no kill-switch (`DO_NOT_TRACK` / `LOGNEXUS_TELEMETRY_DISABLED`) is set, and `readonly: false`. It stores only SHA-256 key digests, numeric byte offsets, and current-repo numeric events — with zero file paths, zero `cwd`, zero branch names, and zero cross-repo entries — and is deleted by `lognexus telemetry clear`.
 - **Hard-Stripping on Export (`snapshot-v2.json` & additive `snapshot-v3.json`):** Zero-PII diagnostic payloads and snapshots (`snapshot-v2.json` and additive `snapshot-v3.json`) strictly hard-strip machine-wide usage aggregates (`providerWindowsMachine`) and local review diagnostics (`devTelemetry`) before serialization, ensuring exported snapshots contain zero host paths, zero repository names, and zero cross-repo leakage.
 
 ---
